@@ -1,0 +1,500 @@
+<?php
+namespace BackupEase\StorageProviders;
+
+use WP_Error;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Google Drive REST API Wrapper
+ * Lightweight implementation using WordPress HTTP API
+ */
+class GoogleDriveAPI {
+	private const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+	private const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
+	private const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+	private const ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
+
+	private string $access_token = '';
+	private string $refresh_token = '';
+	private string $client_id = '';
+	private string $client_secret = '';
+
+	/**
+	 * Set credentials
+	 *
+	 * @param array $credentials Credentials array
+	 *
+	 * @return void
+	 */
+	public function set_credentials( array $credentials ): void {
+		$this->access_token = $credentials['access_token'] ?? '';
+		$this->refresh_token = $credentials['refresh_token'] ?? '';
+		$this->client_id = $credentials['client_id'] ?? '';
+		$this->client_secret = $credentials['client_secret'] ?? '';
+	}
+
+	/**
+	 * Exchange authorization code for tokens
+	 *
+	 * @param string $code Authorization code
+	 * @param string $redirect_uri Redirect URI
+	 *
+	 * @return array|WP_Error Token data or error
+	 */
+	public function exchange_code( string $code, string $redirect_uri ) {
+		$response = wp_remote_post( self::TOKEN_URL, [
+			'body' => [
+				'code' => $code,
+				'client_id' => $this->client_id,
+				'client_secret' => $this->client_secret,
+				'redirect_uri' => $redirect_uri,
+				'grant_type' => 'authorization_code',
+			],
+			'timeout' => 30,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$body = wp_remote_retrieve_body( $response );
+		$data = json_decode( $body, true );
+
+		if ( isset( $data['error'] ) ) {
+			return new WP_Error(
+				'token_exchange_failed',
+				$data['error_description'] ?? $data['error']
+			);
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Refresh access token
+	 *
+	 * @return array|WP_Error New token data or error
+	 */
+	public function refresh_access_token() {
+		if ( empty( $this->refresh_token ) ) {
+			return new WP_Error(
+				'no_refresh_token',
+				__( 'No refresh token available', 'backupease' )
+			);
+		}
+
+		$response = wp_remote_post( self::TOKEN_URL, [
+			'body' => [
+				'refresh_token' => $this->refresh_token,
+				'client_id' => $this->client_id,
+				'client_secret' => $this->client_secret,
+				'grant_type' => 'refresh_token',
+			],
+			'timeout' => 30,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$body = wp_remote_retrieve_body( $response );
+		$data = json_decode( $body, true );
+
+		if ( isset( $data['error'] ) ) {
+			return new WP_Error(
+				'token_refresh_failed',
+				$data['error_description'] ?? $data['error']
+			);
+		}
+
+		// Update access token
+		$this->access_token = $data['access_token'];
+
+		return $data;
+	}
+
+	/**
+	 * Get user info and storage quota
+	 *
+	 * @return array|WP_Error User info or error
+	 */
+	public function get_about() {
+		$response = wp_remote_get( self::ABOUT_URL . '?fields=user,storageQuota', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+			],
+			'timeout' => 30,
+		] );
+
+		return $this->handle_response( $response );
+	}
+
+	/**
+	 * Upload file (simple upload for files < 5MB)
+	 *
+	 * @param string $file_path Local file path
+	 * @param string $file_name Remote file name
+	 * @param string $folder_id Parent folder ID
+	 *
+	 * @return array|WP_Error File data or error
+	 */
+	public function upload_simple( string $file_path, string $file_name, string $folder_id = '' ) {
+		if ( ! file_exists( $file_path ) ) {
+			return new WP_Error(
+				'file_not_found',
+				__( 'File not found', 'backupease' )
+			);
+		}
+
+		$boundary = wp_generate_password( 32, false );
+		$metadata = [
+			'name' => $file_name,
+		];
+
+		if ( ! empty( $folder_id ) ) {
+			$metadata['parents'] = [ $folder_id ];
+		}
+
+		$mime_type = mime_content_type( $file_path );
+		$file_content = file_get_contents( $file_path );
+
+		$body = "--{$boundary}\r\n";
+		$body .= "Content-Type: application/json; charset=UTF-8\r\n\r\n";
+		$body .= wp_json_encode( $metadata ) . "\r\n";
+		$body .= "--{$boundary}\r\n";
+		$body .= "Content-Type: {$mime_type}\r\n\r\n";
+		$body .= $file_content . "\r\n";
+		$body .= "--{$boundary}--";
+
+		$response = wp_remote_post( self::UPLOAD_URL . '?uploadType=multipart&fields=id,name,size,createdTime', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+				'Content-Type' => 'multipart/related; boundary=' . $boundary,
+			],
+			'body' => $body,
+			'timeout' => 300,
+		] );
+
+		return $this->handle_response( $response );
+	}
+
+	/**
+	 * Start resumable upload session
+	 *
+	 * @param string $file_path Local file path
+	 * @param string $file_name Remote file name
+	 * @param string $folder_id Parent folder ID
+	 *
+	 * @return string|WP_Error Upload URL or error
+	 */
+	public function start_resumable_upload( string $file_path, string $file_name, string $folder_id = '' ) {
+		if ( ! file_exists( $file_path ) ) {
+			return new WP_Error(
+				'file_not_found',
+				__( 'File not found', 'backupease' )
+			);
+		}
+
+		$metadata = [
+			'name' => $file_name,
+		];
+
+		if ( ! empty( $folder_id ) ) {
+			$metadata['parents'] = [ $folder_id ];
+		}
+
+		// Get MIME type, fallback to application/octet-stream
+		if ( function_exists( 'mime_content_type' ) ) {
+			$mime_type = mime_content_type( $file_path );
+			if ( false === $mime_type ) {
+				$mime_type = 'application/octet-stream';
+			}
+		} else {
+			$mime_type = 'application/octet-stream';
+		}
+
+		$response = wp_remote_post( self::UPLOAD_URL . '?uploadType=resumable&fields=id,name,size,createdTime', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+				'Content-Type' => 'application/json; charset=UTF-8',
+				'X-Upload-Content-Type' => $mime_type,
+				'X-Upload-Content-Length' => filesize( $file_path ),
+			],
+			'body' => wp_json_encode( $metadata ),
+			'timeout' => 30,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$upload_url = wp_remote_retrieve_header( $response, 'location' );
+
+		if ( empty( $upload_url ) ) {
+			$body = wp_remote_retrieve_body( $response );
+			$data = json_decode( $body, true );
+
+			return new WP_Error(
+				'upload_start_failed',
+				$data['error']['message'] ?? __( 'Failed to start upload', 'backupease' )
+			);
+		}
+
+		return $upload_url;
+	}
+
+	/**
+	 * Upload chunk to resumable session
+	 *
+	 * @param string $upload_url Upload session URL
+	 * @param string $file_path Local file path
+	 * @param int $offset Byte offset
+	 * @param int $chunk_size Chunk size in bytes
+	 *
+	 * @return array|WP_Error Upload status or error
+	 */
+	public function upload_chunk( string $upload_url, string $file_path, int $offset, int $chunk_size ) {
+		$file_size = filesize( $file_path );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$handle = fopen( $file_path, 'rb' );
+
+		if ( false === $handle ) {
+			return new WP_Error(
+				'file_open_failed',
+				__( 'Failed to open file', 'backupease' )
+			);
+		}
+
+		fseek( $handle, $offset );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		$chunk = fread( $handle, $chunk_size );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $handle );
+
+		$chunk_end = min( $offset + $chunk_size - 1, $file_size - 1 );
+
+		$response = wp_remote_request( $upload_url, [
+			'method'  => 'PUT',
+			'headers' => [
+				'Content-Length' => strlen( $chunk ),
+				'Content-Range'  => "bytes {$offset}-{$chunk_end}/{$file_size}",
+			],
+			'body'    => $chunk,
+			'timeout' => 300,
+		] );
+
+		// Free the chunk buffer immediately — wp_remote_request already has its own copy.
+		unset( $chunk );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+
+		// 308 = Resume Incomplete
+		if ( 308 === $status_code ) {
+			$range = wp_remote_retrieve_header( $response, 'range' );
+			preg_match( '/bytes=0-(\d+)/', $range, $matches );
+			$uploaded_bytes = isset( $matches[1] ) ? (int) $matches[1] + 1 : $offset + strlen( $chunk );
+
+			return [
+				'complete' => false,
+				'uploaded' => $uploaded_bytes,
+				'total' => $file_size,
+				'progress' => ( $uploaded_bytes / $file_size ) * 100,
+			];
+		}
+
+		// 200 or 201 = Complete
+		if ( 200 === $status_code || 201 === $status_code ) {
+			$body = wp_remote_retrieve_body( $response );
+			$data = json_decode( $body, true );
+
+			return [
+				'complete' => true,
+				'uploaded' => $file_size,
+				'total' => $file_size,
+				'progress' => 100,
+				'file' => $data,
+			];
+		}
+
+		// Error
+		$body = wp_remote_retrieve_body( $response );
+		$data = json_decode( $body, true );
+
+		return new WP_Error(
+			'chunk_upload_failed',
+			$data['error']['message'] ?? __( 'Chunk upload failed', 'backupease' )
+		);
+	}
+
+	/**
+	 * Download file
+	 *
+	 * @param string $file_id File ID
+	 *
+	 * @return string|WP_Error File content or error
+	 */
+	public function download_file( string $file_id ) {
+		$response = wp_remote_get( self::FILES_URL . '/' . $file_id . '?alt=media', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+			],
+			'timeout' => 300,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+
+		if ( 200 !== $status_code ) {
+			$body = wp_remote_retrieve_body( $response );
+			$data = json_decode( $body, true );
+
+			return new WP_Error(
+				'download_failed',
+				$data['error']['message'] ?? __( 'Download failed', 'backupease' )
+			);
+		}
+
+		return wp_remote_retrieve_body( $response );
+	}
+
+	/**
+	 * Delete file
+	 *
+	 * @param string $file_id File ID
+	 *
+	 * @return bool|WP_Error True on success, error on failure
+	 */
+	public function delete_file( string $file_id ) {
+		$response = wp_remote_request( self::FILES_URL . '/' . $file_id, [
+			'method' => 'DELETE',
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+			],
+			'timeout' => 30,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+
+		if ( 204 !== $status_code ) {
+			$body = wp_remote_retrieve_body( $response );
+			$data = json_decode( $body, true );
+
+			return new WP_Error(
+				'delete_failed',
+				$data['error']['message'] ?? __( 'Delete failed', 'backupease' )
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * List files
+	 *
+	 * @param array $args Query arguments
+	 *
+	 * @return array|WP_Error Files array or error
+	 */
+	public function list_files( array $args = [] ) {
+		$defaults = [
+			'q' => "name contains 'backup' and trashed=false",
+			'pageSize' => 50,
+			'fields' => 'files(id,name,size,createdTime,mimeType)',
+			'orderBy' => 'createdTime desc',
+		];
+
+		$args = wp_parse_args( $args, $defaults );
+		$query = http_build_query( $args );
+
+		$response = wp_remote_get( self::FILES_URL . '?' . $query, [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+			],
+			'timeout' => 30,
+		] );
+
+		return $this->handle_response( $response );
+	}
+
+	/**
+	 * Get file metadata
+	 *
+	 * @param string $file_id File ID
+	 *
+	 * @return array|WP_Error File metadata or error
+	 */
+	public function get_file_metadata( string $file_id ) {
+		$response = wp_remote_get( self::FILES_URL . '/' . $file_id . '?fields=id,name,size,createdTime,modifiedTime,mimeType,md5Checksum', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+			],
+			'timeout' => 30,
+		] );
+
+		return $this->handle_response( $response );
+	}
+
+	/**
+	 * Handle API response
+	 *
+	 * @param array|WP_Error $response HTTP response
+	 *
+	 * @return array|WP_Error Parsed data or error
+	 */
+	private function handle_response( $response ) {
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+		$body = wp_remote_retrieve_body( $response );
+		$data = json_decode( $body, true );
+
+		if ( $status_code >= 200 && $status_code < 300 ) {
+			return $data;
+		}
+
+		return new WP_Error(
+			'api_error',
+			$data['error']['message'] ?? __( 'API request failed', 'backupease' ),
+			[ 'status' => $status_code ]
+		);
+	}
+
+	/**
+	 * Get authorization URL
+	 *
+	 * @param string $redirect_uri Redirect URI
+	 * @param array $scopes OAuth scopes
+	 *
+	 * @return string Authorization URL
+	 */
+	public function get_auth_url( string $redirect_uri, array $scopes = [] ): string {
+		if ( empty( $scopes ) ) {
+			$scopes = [ 'https://www.googleapis.com/auth/drive.file' ];
+		}
+
+		$params = [
+			'client_id' => $this->client_id,
+			'redirect_uri' => $redirect_uri,
+			'response_type' => 'code',
+			'scope' => implode( ' ', $scopes ),
+			'access_type' => 'offline',
+			'prompt' => 'consent',
+		];
+
+		return 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query( $params );
+	}
+}

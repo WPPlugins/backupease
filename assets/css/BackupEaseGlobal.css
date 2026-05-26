@@ -1,0 +1,37 @@
+/**
+ * BackupEase Global Styles
+ * Applied to all admin pages
+ */
+
+/* Menu icon */
+.toplevel_page_backupease .wp-menu-image img {
+	max-width: 22px;
+	max-height: 22px;
+	padding: 6px 0 0 0 !important;
+	opacity: 1 !important;
+}
+
+tr[data-plugin="backupease/backupease.php"] .plugin-title strong::before,
+tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before {
+	content: "";
+	display: inline-block;
+	width: 20px;
+	height: 20px;
+	margin: -4px 5px 0 0;
+	background: url(../img/backupease-logo.png) no-repeat center center;
+	background-size: contain;
+	vertical-align: middle;
+}
+
+[dir="rtl"] tr[data-plugin="backupease/backupease.php"] .plugin-title strong::before,
+[dir="rtl"] tr[data-plugin="backupease-pro/backupease.php-pro"] .plugin-title strong::before {
+	margin: -4px 0 0 5px;
+}
+
+tr[data-plugin="backupease/backupease.php"] .backupease-icon,
+tr[data-plugin="backupease-pro/backupease-pro.php"] .backupease-icon {
+	position: relative;
+	top: 5px;
+	width: 20px;
+	height: 20px;
+}

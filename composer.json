@@ -1,0 +1,22 @@
+{
+	"name": "precisionwp/backupease",
+	"description": "Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.",
+	"type": "wordpress-plugin",
+	"license": "GPL-2.0-or-later",
+	"authors": [
+		{
+			"name": "PrecisionWP",
+			"homepage": "https://precisionwp.net/"
+		}
+	],
+	"homepage": "https://precisionwp.net/product/backupease/",
+	"require": {
+		"php": ">=7.4",
+		"ext-openssl": "*"
+	},
+	"autoload": {
+		"psr-4": {
+			"BackupEase\\": "includes/"
+		}
+	}
+}
