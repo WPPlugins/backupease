@@ -29,8 +29,6 @@ final class BackupEngine {
 	 * Private constructor
 	 */
 	private function __construct() {
-		// Writable state always lives under wp_upload_dir() (Paths::get_staging_dir()),
-		// in compliance with the WordPress.org plugin guidelines.
 		$this->staging_dir = Paths::get_staging_dir();
 		$this->state_file  = $this->staging_dir . '/backup-state.json';
 	}
@@ -55,10 +53,17 @@ final class BackupEngine {
 	 * @param bool   $include_db Whether to include the database in the backup
 	 * @param bool   $include_files Whether to include files in the backup
 	 * @param string $trigger What triggered the backup: 'manual' or 'scheduled'
+	 * @param string $label Optional user-supplied label for this backup
+	 * @param array  $options Optional run-time overrides:
+	 *                       - 'exclusions'      array<string> Per-run file path exclusions (relative to ABSPATH).
+	 *                       - 'excluded_tables' array<string> Per-run excluded DB tables.
+	 *                       - 'schedule_id'     string        Originating schedule id (for logs / cleanup).
+	 *                       When 'exclusions' / 'excluded_tables' keys are absent, the global
+	 *                       Manual-Backup settings are used (legacy behaviour).
 	 *
 	 * @return array|WP_Error Backup start result or error
 	 */
-	public function start_backup( array $storage_destinations = [], bool $include_db = true, bool $include_files = true, string $trigger = 'manual' ) {
+	public function start_backup( array $storage_destinations = [], bool $include_db = true, bool $include_files = true, string $trigger = 'manual', string $label = '', array $options = [] ) {
 		// Check if a backup is already running
 		$current_state = $this->get_state();
 		if ( $current_state ) {
@@ -96,9 +101,26 @@ final class BackupEngine {
 		);
 		
 		// Pre-flight: verify enough disk space is available in the staging directory
-		$file_handler   = FileHandler::get_instance();
-		$settings       = Plugin::get_settings();
-		$exclusions     = $settings['exclusions'] ?? [];
+		$file_handler = FileHandler::get_instance();
+		$settings     = Plugin::get_settings();
+
+		// Resolve effective exclusions for this run.
+		// If $options['exclusions'] is provided (even as an empty array), it REPLACES the global list.
+		// DEFAULT_EXCLUSIONS (cache, staging dir) are always merged in for safety.
+		if ( array_key_exists( 'exclusions', $options ) ) {
+			$default_exclusions = Features\Exclusions::get_instance()->get_default_exclusions();
+			$exclusions         = array_values( array_unique( array_merge( $default_exclusions, (array) $options['exclusions'] ) ) );
+		} else {
+			$exclusions = $settings['exclusions'] ?? [];
+		}
+
+		// Resolve effective excluded tables similarly.
+		if ( array_key_exists( 'excluded_tables', $options ) ) {
+			$excluded_tables = array_values( (array) $options['excluded_tables'] );
+		} else {
+			$excluded_tables = $settings['excluded_tables'] ?? [];
+		}
+
 		$required_bytes = 0;
 		
 		if ( $include_db ) {
@@ -109,7 +131,7 @@ final class BackupEngine {
 		}
 		
 		if ( $include_files ) {
-			$files_size = $file_handler->get_directory_size( Paths::get_site_root(), $exclusions );
+			$files_size = $file_handler->get_directory_size( ABSPATH, $exclusions );
 			if ( ! is_wp_error( $files_size ) ) {
 				$required_bytes += $files_size;
 			}
@@ -140,6 +162,10 @@ final class BackupEngine {
 			'include_db'           => $include_db,
 			'include_files'        => $include_files,
 			'trigger'              => $trigger,
+			'label'                => $label,
+			'exclusions'           => $exclusions,
+			'excluded_tables'      => $excluded_tables,
+			'schedule_id'          => isset( $options['schedule_id'] ) ? (string) $options['schedule_id'] : '',
 		];
 		
 		$this->save_state( $initial_state );
@@ -214,15 +240,13 @@ final class BackupEngine {
 		// Build command based on platform
 		$is_windows = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
 		
-		$site_root = Paths::get_site_root();
-
 		if ( $is_windows ) {
 			// Windows: Use start /B for background execution
 			$command = sprintf(
 				'start /B %s %s backupease run_background --path=%s --allow-root > %s 2>&1',
 				escapeshellarg( $php_cli ),
 				$wpcli_path,
-				escapeshellarg( $site_root ),
+				escapeshellarg( ABSPATH ),
 				escapeshellarg( $log_file )
 			);
 		} else {
@@ -235,7 +259,7 @@ final class BackupEngine {
 				'(%s %s backupease run_background --path=%s --allow-root > %s 2>&1 &) && echo backupease_bg_launched',
 				escapeshellarg( $php_cli ),
 				$wpcli_path,
-				escapeshellarg( $site_root ),
+				escapeshellarg( ABSPATH ),
 				escapeshellarg( $log_file )
 			);
 		}
@@ -279,7 +303,7 @@ final class BackupEngine {
 				'%s %s backupease run_background --path=%s --allow-root',
 				escapeshellarg( $php_cli ),
 				$wpcli_path,
-				escapeshellarg( Paths::get_site_root() )
+				escapeshellarg( ABSPATH )
 			);
 			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open,Generic.PHP.ForbiddenFunctions.Found
 			$proc           = proc_open( 'sh -c ' . escapeshellarg( $bg_cmd . ' &' ), $descriptorspec, $pipes );
@@ -426,8 +450,10 @@ final class BackupEngine {
 				$state['progress'] = 35;
 				$this->save_state( $state );
 
-				$settings   = Plugin::get_settings();
-				$exclusions = $settings['exclusions'] ?? [];
+				$settings = Plugin::get_settings();
+				// Prefer per-run exclusions persisted to state (set by start_backup);
+				// fall back to global settings for legacy state files without the key.
+				$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
 
 				/** @var Backup\CompressionInterface $builder */
 				$builder  = apply_filters( 'backupease_make_archive_builder', new Backup\ArchiveBuilder(), $settings );
@@ -437,7 +463,7 @@ final class BackupEngine {
 				$this->save_state( $state );
 
 				// Force chunked mode to populate file list, then process_all()
-				$result = $builder->start_archive( $zip_file, Paths::get_site_root(), $exclusions, true );
+				$result = $builder->start_archive( $zip_file, ABSPATH, $exclusions, true );
 
 				if ( is_wp_error( $result ) ) {
 					throw new \Exception( $result->get_error_message() );
@@ -661,11 +687,13 @@ final class BackupEngine {
 			$builder->restore_state( $state['builder_state'] );
 		} else {
 			// Start new archive
-			$zip_file   = $this->staging_dir . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
-			$exclusions = $settings['exclusions'] ?? [];
-			
+			$zip_file = $this->staging_dir . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
+			// Prefer per-run exclusions persisted to state (set by start_backup);
+			// fall back to global settings for legacy state files without the key.
+			$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
+
 			// Force chunked mode for progress tracking during step-by-step processing
-			$result = $builder->start_archive( $zip_file, Paths::get_site_root(), $exclusions, true );
+			$result = $builder->start_archive( $zip_file, ABSPATH, $exclusions, true );
 			
 			if ( is_wp_error( $result ) ) {
 				Logger::error( 'File archive failed to start: ' . $result->get_error_message() );
@@ -889,6 +917,7 @@ final class BackupEngine {
 					'completed_at'            => $state['completed_at'],
 					'method'                  => $state['use_wpcli'] ? 'wpcli' : 'php',
 					'trigger'                 => $state['trigger'] ?? 'manual',
+					'label'                   => $state['label'] ?? '',
 					'db_file'                 => $state['db_file'] ?? '',
 					'zip_file'                => $state['zip_file'] ?? '',
 					'status'                  => 'complete',
@@ -905,7 +934,7 @@ final class BackupEngine {
 			// Allow Pro/extensions to act after a successful backup
 			do_action( 'backupease_after_backup_complete', $backup_id, $state );
 		}
-		
+
 		return $state;
 	}
 	
@@ -958,9 +987,26 @@ final class BackupEngine {
 		
 		// Upload database file
 		if ( ! empty( $state['db_file'] ) && empty( $state['db_uploaded'] ) ) {
+			$db_remote_name = basename( $state['db_file'] );
+
+			// Defend against duplicate uploads when the in-progress state has been
+			// lost (cron retry, manual rerun): if a file with the same name already
+			// exists in the destination folder, reuse it instead of re-uploading.
+			$existing_db_id = $drive->find_file_by_name( $db_remote_name );
+			if ( null !== $existing_db_id ) {
+				Logger::info( 'Google Drive: reusing existing database file (already present): ' . $db_remote_name );
+				$state['googledrive_db_file_id'] = $existing_db_id;
+				$state['db_uploaded']            = true;
+				$state['progress']               = $this->smooth_progress( (float) ( $db_slot['end_pct'] ?? 100.0 ), $state['progress'] ?? 0 );
+				$state['phase']                  = __( 'Uploading files archive...', 'backupease' );
+				$this->save_state( $state );
+
+				return $state;
+			}
+
 			$result = $drive->upload_file(
 				$state['db_file'],
-				basename( $state['db_file'] ),
+				$db_remote_name,
 				[
 					'progress_start' => $db_slot['start_pct'] ?? 75.0,
 					'progress_end'   => $db_slot['end_pct'] ?? 100.0,
@@ -995,9 +1041,25 @@ final class BackupEngine {
 
 		// Upload zip file
 		if ( ! empty( $state['zip_file'] ) && empty( $state['zip_uploaded'] ) ) {
+			$zip_remote_name = basename( $state['zip_file'] );
+
+			// Same dedupe guard as the database upload above.
+			$existing_zip_id = $drive->find_file_by_name( $zip_remote_name );
+			if ( null !== $existing_zip_id ) {
+				Logger::info( 'Google Drive: reusing existing files archive (already present): ' . $zip_remote_name );
+				$state['googledrive_zip_file_id'] = $existing_zip_id;
+				$state['zip_uploaded']            = true;
+				$state['progress']                = $this->smooth_progress( (float) ( $zip_slot['end_pct'] ?? 100.0 ), $state['progress'] ?? 0 );
+				$state['googledrive_complete']    = true;
+				$state['phase']                   = __( 'Google Drive upload complete', 'backupease' );
+				$this->save_state( $state );
+
+				return $state;
+			}
+
 			$result = $drive->upload_file(
 				$state['zip_file'],
-				basename( $state['zip_file'] ),
+				$zip_remote_name,
 				[
 					'progress_start' => $zip_slot['start_pct'] ?? 75.0,
 					'progress_end'   => $zip_slot['end_pct'] ?? 100.0,
@@ -1255,6 +1317,7 @@ final class BackupEngine {
 					'completed_at'        => $state['completed_at'],
 					'method'              => 'wpcli',
 					'trigger'             => $state['trigger'] ?? 'manual',
+					'label'               => $state['label'] ?? '',
 					'db_file'             => $state['db_file'] ?? '',
 					'zip_file'            => $state['zip_file'] ?? '',
 					'status'              => 'complete',
@@ -1291,6 +1354,7 @@ final class BackupEngine {
 	 * @return array|null State array or null if not found
 	 */
 	public function get_state(): ?array {
+		clearstatcache( true, $this->state_file );
 		if ( ! file_exists( $this->state_file ) ) {
 			return null;
 		}

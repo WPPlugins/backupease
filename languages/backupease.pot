@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: BackupEase\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-04-08 12:51+0000\n"
+"POT-Creation-Date: 2026-05-26 18:44+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: \n"
@@ -16,138 +16,184 @@ msgstr ""
 "X-Loco-Version: 2.8.3; wp-6.9.4; php-8.3.30\n"
 "X-Domain: backupease"
 
+#. 1: number of file paths, 2: number of database tables
+#: partials/dashboard.php:1316
+#, php-format
+msgid "%1$d files / %2$d tables excluded"
+msgstr ""
+
+#. 1: hours, 2: minutes
+#: includes/Features/Scheduler.php:957
+#, php-format
+msgid "%1$dh %2$02dm"
+msgstr ""
+
+#. 1: minutes, 2: seconds
+#: includes/Features/Scheduler.php:964
+#, php-format
+msgid "%1$dm %2$02ds"
+msgstr ""
+
 #. 1: provider name, 2: number of deleted backups, 3: number of kept backups
-#: includes/BackupHistory.php:571
+#: includes/BackupHistory.php:590
 #, php-format
 msgid "%1$s: Deleted %2$d old backup(s), kept %3$d backup(s)"
 msgstr ""
 
-#: partials/dashboard.php:446 partials/dashboard.php:736
-msgid "(Connect in Settings first)"
-msgstr ""
-
-#: partials/dashboard.php:1221
-msgid "(Save settings first to enable)"
+#. %d: seconds
+#: includes/Features/Scheduler.php:968
+msgid "%ds"
 msgstr ""
 
 #. %s: Site name
-#: includes/Features/Scheduler.php:322
+#: includes/Features/Scheduler.php:719
 #, php-format
-msgid "[%s] Scheduled Backup Completed"
+msgid "[%s] Backup Completed"
 msgstr ""
 
 #. %s: Site name
-#: includes/Features/Scheduler.php:309
+#: includes/Features/Scheduler.php:714
 #, php-format
-msgid "[%s] Scheduled Backup Failed"
+msgid "[%s] Backup Completed (with upload errors)"
 msgstr ""
 
-#: includes/BackupEngine.php:67
+#. %s: Site name
+#: includes/Features/Scheduler.php:700
+#, php-format
+msgid "[%s] Backup Failed"
+msgstr ""
+
+#: includes/BackupEngine.php:73
 msgid "A backup is already in progress"
 msgstr ""
 
-#: includes/BackupEngine.php:79
+#: includes/BackupEngine.php:85
 msgid "A migration is currently in progress. Please wait until it completes."
 msgstr ""
 
-#: partials/dashboard.php:1062
+#: partials/dashboard.php:1622
 msgid ""
 "Absolute path to the WP-CLI executable on this server (e.g. "
 "/usr/local/bin/wp)."
-msgstr ""
-
-#: oauth-callback.php:18
-msgid "Access Denied"
 msgstr ""
 
 #: includes/StorageProviders/GoogleDrive.php:88
 msgid "Access token expired and no refresh token available"
 msgstr ""
 
-#: includes/Plugin.php:1741 partials/dashboard.php:276
+#: partials/dashboard.php:336 partials/dashboard.php:1463
+#: partials/recent-backups-table.php:30
 msgid "Actions"
 msgstr ""
 
-#: partials/dashboard.php:966
+#: includes/Plugin.php:827 partials/dashboard.php:1286
+msgid "Active"
+msgstr ""
+
+#: partials/dashboard.php:1481
 msgid "Activity Log"
 msgstr ""
 
 #. %s: redirect URI
-#: partials/dashboard.php:1169
+#: partials/dashboard.php:1755
 #, php-format
 msgid "Add this as an authorized redirect URI: %s"
 msgstr ""
 
-#: partials/dashboard.php:612
+#: partials/license-upsell.php:34
+msgid "Advanced Scheduling"
+msgstr ""
+
+#: partials/dashboard.php:902
 msgid "After installation, verify WP-CLI is working:"
 msgstr ""
 
-#: includes/Features/Exclusions.php:270
+#: includes/Features/Exclusions.php:272
 msgid "Aggressive (Exclude Common Plugin Caches)"
 msgstr ""
 
+#: partials/dashboard.php:1440
+msgid "All Statuses"
+msgstr ""
+
+#: partials/dashboard.php:1446
+msgid "All Storage"
+msgstr ""
+
+#: partials/dashboard.php:582
+msgid "All tables, no files"
+msgstr ""
+
+#: partials/dashboard.php:1434
+msgid "All Types"
+msgstr ""
+
 #. 1: number of orphaned files removed, 2: total size freed (e.g. "45.3 MB")
-#: includes/BackupHistory.php:256
+#: includes/BackupHistory.php:275
 #, php-format
 msgid "Also removed %1$d orphaned file(s) (%2$s)."
 msgstr ""
 
-#: includes/Plugin.php:533
+#: includes/Plugin.php:816
 msgid "An unknown error occurred. Refresh the page and try again."
 msgstr ""
 
-#: includes/StorageProviders/GoogleDriveAPI.php:468
+#: includes/StorageProviders/GoogleDriveAPI.php:475
 msgid "API request failed"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:202
-#: includes/Backup/ArchiveBuilder.php:400
+#: includes/Backup/ArchiveBuilder.php:288
+#: includes/Backup/ArchiveBuilder.php:560
 msgid "Archive creation cancelled by user."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:629
+#: includes/Backup/ArchiveBuilder.php:774
 msgid "Archive creation complete"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:741
-#: includes/Backup/ArchiveBuilder.php:773
+#: includes/Backup/ArchiveBuilder.php:886
+#: includes/Backup/ArchiveBuilder.php:918
 msgid "Archive file not found"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:785
+#: includes/Backup/ArchiveBuilder.php:930
 #, php-format
 msgid "Archive verification failed. Error code: %s"
 msgstr ""
 
+#. %s: error message
+#: includes/BackupEngine.php:488 includes/BackupEngine.php:728
+#, php-format
+msgid "Archive verification failed: %s"
+msgstr ""
+
+#. 1: files done, 2: total files
 #. 1: files processed, 2: total files
-#: includes/Backup/ArchiveBuilder.php:467
-#: includes/Backup/ArchiveBuilder.php:644
+#: includes/Backup/ArchiveBuilder.php:347
+#: includes/Backup/ArchiveBuilder.php:621
+#: includes/Backup/ArchiveBuilder.php:789
 #, php-format
 msgid "Archiving files: %1$d / %2$d"
 msgstr ""
 
-#: includes/Plugin.php:540
+#: includes/Plugin.php:823
 msgid "Are you sure you want to permanently clear the log file?"
 msgstr ""
 
-#: includes/Plugin.php:649
+#: includes/Plugin.php:980
 msgid "At least one storage destination is required"
 msgstr ""
 
-#: partials/dashboard.php:650
-msgid "Automated Backup Schedule"
+#: partials/dashboard.php:1708
+msgid "Authorized redirect URI"
 msgstr ""
 
-#: partials/dashboard.php:1232 partials/dashboard.php:1315
-msgid "Automatic Cleanup"
-msgstr ""
-
-#: partials/dashboard.php:1238
+#: partials/dashboard.php:1844
 msgid "Automatically delete old backups from Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:1321
+#: partials/dashboard.php:1885
 msgid "Automatically delete old backups from local storage"
 msgstr ""
 
@@ -155,98 +201,130 @@ msgstr ""
 msgid "Backup"
 msgstr ""
 
-#: includes/BackupEngine.php:1333
+#: includes/BackupEngine.php:1551
 msgid ""
 "Backup cancel requested, but state file could not be removed. The backup "
 "process will stop at the next checkpoint."
 msgstr ""
 
-#: includes/BackupEngine.php:1332
+#: includes/BackupEngine.php:1550
 msgid "Backup canceled successfully"
 msgstr ""
 
-#: includes/BackupEngine.php:1284
+#: includes/BackupEngine.php:1502
 msgid ""
 "Backup cancellation requested. The background process will exit shortly."
 msgstr ""
 
-#: includes/BackupEngine.php:385 includes/BackupEngine.php:418
-#: includes/BackupEngine.php:457 includes/BackupEngine.php:483
+#: includes/BackupEngine.php:412 includes/BackupEngine.php:445
+#: includes/BackupEngine.php:502 includes/BackupEngine.php:528
 msgid "Backup cancelled by user"
 msgstr ""
 
-#: includes/BackupEngine.php:829
+#: includes/BackupEngine.php:893
 msgid "Backup complete"
 msgstr ""
 
-#: includes/Features/Scheduler.php:216
+#: includes/BackupEngine.php:1299
+msgid "Backup complete (recovered)"
+msgstr ""
+
+#: includes/Features/Scheduler.php:783
+msgid "Backup Completed"
+msgstr ""
+
+#: includes/Features/Scheduler.php:604
 msgid "Backup completed"
 msgstr ""
 
-#: includes/Plugin.php:535
+#: includes/Features/Scheduler.php:779
+msgid "Backup Completed (with upload errors)"
+msgstr ""
+
+#: includes/Plugin.php:818
 msgid "Backup completed successfully"
 msgstr ""
 
-#: partials/dashboard.php:414 partials/dashboard.php:708
-msgid "Backup Content"
-msgstr ""
-
 #. %s: storage provider label (e.g. "Local", "Google Drive")
-#: includes/Plugin.php:1692
+#: includes/Plugin.php:2624
 #, php-format
 msgid "Backup deleted successfully from %s"
 msgstr ""
 
-#: includes/Plugin.php:1666
+#: includes/Plugin.php:2598
 msgid "Backup deleted successfully from all storage locations"
 msgstr ""
 
-#: includes/BackupEngine.php:493 includes/Plugin.php:536
+#: includes/Plugin.php:2066
+msgid "Backup did not start. The schedule may be disabled or misconfigured."
+msgstr ""
+
+#: includes/Features/Scheduler.php:775
+msgid "Backup Failed"
+msgstr ""
+
+#: includes/BackupEngine.php:538 includes/Plugin.php:819
 msgid "Backup failed"
 msgstr ""
 
-#: includes/Plugin.php:1587
+#: includes/Plugin.php:2308
 msgid "Backup file is not readable"
 msgstr ""
 
-#: includes/Plugin.php:1574
+#: includes/Plugin.php:2295
 msgid "Backup file not found"
 msgstr ""
 
-#: includes/Plugin.php:2050
+#: includes/FileHandler.php:220
+msgid "Backup file not found or not readable."
+msgstr ""
+
+#: includes/Plugin.php:2994 includes/Plugin.php:3121
 msgid "Backup files not found"
 msgstr ""
 
-#: partials/dashboard.php:834
-msgid "Backup Frequency"
+#: includes/Plugin.php:2664
+msgid "Backup history pages"
 msgstr ""
 
-#: partials/dashboard.php:123 partials/dashboard.php:962
+#: partials/dashboard.php:599
+msgid "Backup Label"
+msgstr ""
+
+#: partials/dashboard.php:166 partials/dashboard.php:1405
 msgid "Backup Log"
 msgstr ""
 
-#: includes/Plugin.php:2038
+#: includes/Plugin.php:2987 includes/Plugin.php:3110
 msgid "Backup not found"
 msgstr ""
 
-#: partials/dashboard.php:136
+#: partials/dashboard.php:185
 msgid "Backup Overview"
 msgstr ""
 
-#: includes/Plugin.php:1289
-msgid "Backup scheduled successfully"
+#: includes/Features/Scheduler.php:462
+msgid "Backup Schedule"
 msgstr ""
 
-#: includes/Plugin.php:534
+#: includes/Plugin.php:817
 msgid "Backup started successfully"
 msgstr ""
 
-#: includes/BackupEngine.php:355
+#: includes/BackupEngine.php:382
 msgid "Backup started using PHP fallback (chunked mode)"
 msgstr ""
 
-#: includes/BackupEngine.php:304
+#: includes/BackupEngine.php:331
 msgid "Backup started using WP-CLI (background mode)"
+msgstr ""
+
+#: partials/dashboard.php:788
+msgid "Backup Summary"
+msgstr ""
+
+#: partials/dashboard.php:570 partials/dashboard.php:1077
+msgid "Backup Type"
 msgstr ""
 
 #. Name of the plugin
@@ -261,98 +339,114 @@ msgstr ""
 msgid "BackupEase isn't running because WordPress is outdated."
 msgstr ""
 
+#: partials/license-upsell.php:19
+msgid "BackupEase Pro"
+msgstr ""
+
 #: includes/BackupHistory.php:31
 msgid "Backups"
 msgstr ""
 
-#: partials/dashboard.php:616
+#: partials/dashboard.php:906
 msgid "Benefits of WP-CLI for Backups"
 msgstr ""
 
-#: partials/dashboard.php:590
+#: partials/dashboard.php:882
 msgid "Bluehost, HostGator, DreamHost:"
 msgstr ""
 
-#: partials/dashboard.php:1058
+#: includes/Plugin.php:930
+msgid "Both Client ID and Client Secret are required."
+msgstr ""
+
+#: partials/dashboard.php:1618
 msgid "Browse"
 msgstr ""
 
-#: partials/dashboard.php:179 partials/dashboard.php:208
+#: partials/dashboard.php:227 partials/dashboard.php:240
 msgid "Calculating..."
 msgstr ""
 
-#: partials/dashboard.php:95
+#: partials/dashboard.php:769 partials/dashboard.php:1386
 msgid "Cancel"
 msgstr ""
 
-#: includes/Plugin.php:1592
+#: includes/Plugin.php:2313
 msgid "Cannot determine file size"
 msgstr ""
 
-#: includes/Plugin.php:1984
+#: includes/Plugin.php:2930
 msgid "Cannot determine log file size"
 msgstr ""
 
-#: includes/Plugin.php:1617
+#: includes/Plugin.php:2410
 msgid "Cannot open backup file"
 msgstr ""
 
-#: includes/Plugin.php:2001
+#: includes/Plugin.php:2947
 msgid "Cannot open log file"
 msgstr ""
 
-#: partials/dashboard.php:1265
+#: partials/dashboard.php:1856
 msgid "Choose how to manage old Google Drive backups."
 msgstr ""
 
-#: partials/dashboard.php:1348
+#: partials/dashboard.php:1897
 msgid "Choose how to manage old local backups."
 msgstr ""
 
-#: partials/dashboard.php:429 partials/dashboard.php:723
+#: partials/dashboard.php:1965
 msgid ""
-"Choose where to store this backup. You can select multiple destinations."
+"Choose the archive format for backups. Zstandard (zstd) offers faster "
+"compression and smaller archives than ZIP, but requires the zstd binary or "
+"PHP extension on the server."
 msgstr ""
 
-#: partials/dashboard.php:515 partials/dashboard.php:804
+#: partials/dashboard.php:714
 msgid "Choose which database tables should be excluded from your backup."
 msgstr ""
 
-#: partials/dashboard.php:465 partials/dashboard.php:755
+#: partials/dashboard.php:670
 msgid ""
 "Choose which files and folders should be excluded from your backup. Click "
 "folders to expand and use checkboxes to select items."
 msgstr ""
 
-#: includes/StorageProviders/GoogleDriveAPI.php:327
+#: includes/StorageProviders/GoogleDriveAPI.php:330
 msgid "Chunk upload failed"
 msgstr ""
 
-#: partials/dashboard.php:1389
+#: partials/dashboard.php:1576 partials/dashboard.php:2016
 msgid "Cleanup"
 msgstr ""
 
-#: partials/dashboard.php:982
+#: partials/dashboard.php:1497
 msgid "Clear Log"
 msgstr ""
 
-#: partials/dashboard.php:1176
-msgid "Click \"Connect to Google Drive\" to authorize access"
+#: partials/dashboard.php:1234
+msgid "Click \"New Schedule\" above to create your first automated backup."
 msgstr ""
 
-#: partials/dashboard.php:1175
-msgid "Click \"Save Settings\" below"
+#: partials/dashboard.php:1763
+msgid ""
+"Click \"Save Settings\" to save, then click \"Connect to Google Drive\" to "
+"authorize access"
 msgstr ""
 
-#: partials/dashboard.php:1111
+#: partials/dashboard.php:1714
 msgid "Client ID"
 msgstr ""
 
-#: partials/dashboard.php:1125
+#: partials/dashboard.php:1720
 msgid "Client Secret"
 msgstr ""
 
-#: partials/dashboard.php:160
+#: partials/dashboard.php:829
+msgid "Completed"
+msgstr ""
+
+#: partials/dashboard.php:210
 msgid "Completed successfully"
 msgstr ""
 
@@ -362,153 +456,208 @@ msgid ""
 "storage options, and easy restoration."
 msgstr ""
 
-#: partials/dashboard.php:652
-msgid ""
-"Configure automatic backups to run on a regular schedule. Scheduled backups "
-"will run in the background via WordPress cron."
+#: partials/dashboard.php:1568
+msgid "Compression"
 msgstr ""
 
-#: partials/dashboard.php:456 partials/dashboard.php:746
-msgid "Configure Exclusions"
+#: partials/dashboard.php:1962
+msgid "Compression Format"
 msgstr ""
 
-#: partials/dashboard.php:245
+#: partials/dashboard.php:290
 msgid "Configured storage destinations"
 msgstr ""
 
-#: partials/dashboard.php:1219
+#: partials/dashboard.php:1816
 msgid "Connect to Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:1205
+#: partials/dashboard.php:1801
 msgid "Connected to Google Drive"
 msgstr ""
 
-#: includes/Plugin.php:539
+#: includes/Plugin.php:822
 msgid "Connection test failed"
 msgstr ""
 
-#: includes/Plugin.php:538
+#: includes/Plugin.php:821
 msgid "Connection test successful"
 msgstr ""
 
-#: partials/dashboard.php:590
+#: partials/dashboard.php:882
 msgid "Contact support to request WP-CLI access"
 msgstr ""
 
-#: partials/dashboard.php:592
+#: partials/dashboard.php:884
 msgid ""
 "Contact your hosting provider's support team and ask: \"Can you enable WP-"
 "CLI access for my account?\""
 msgstr ""
 
-#: partials/dashboard.php:1027
+#: partials/dashboard.php:1598
 msgid ""
 "Controls batch sizes, AJAX delays, and chunk sizes. Use \"Low\" for shared "
 "hosting with strict resource limits."
 msgstr ""
 
-#: partials/dashboard.php:974
+#: partials/dashboard.php:1489
 msgid "Copy"
 msgstr ""
 
-#: partials/dashboard.php:1174
+#: partials/dashboard.php:421 partials/recent-backups-table.php:115
+msgid "Copy file path for FTP/File Manager download"
+msgstr ""
+
+#: partials/dashboard.php:423 partials/recent-backups-table.php:117
+msgid "Copy Path"
+msgstr ""
+
+#: partials/dashboard.php:1762
 msgid "Copy the Client ID and Client Secret to the fields above"
 msgstr ""
 
-#: partials/dashboard.php:1149
+#: partials/dashboard.php:1733
 msgid ""
 "Copy the ID part (after /folders/) - it should be 20+ alphanumeric "
 "characters."
 msgstr ""
 
-#: partials/dashboard.php:972
+#: partials/dashboard.php:1710
+msgid ""
+"Copy this value into the \"Authorized redirect URIs\" field when creating "
+"your OAuth 2.0 Client ID in Google Cloud Console."
+msgstr ""
+
+#: partials/dashboard.php:1487
 msgid "Copy to clipboard"
 msgstr ""
 
-#: partials/dashboard.php:1161
+#: partials/dashboard.php:1746
 msgid "Create a new project or select an existing one"
 msgstr ""
 
-#: partials/dashboard.php:409
+#: partials/dashboard.php:552
 msgid "Create Manual Backup"
 msgstr ""
 
-#: includes/BackupEngine.php:681
+#: partials/license-upsell.php:37
+msgid ""
+"Create multiple independent schedules with fine-grained frequency control "
+"and per-schedule storage destinations."
+msgstr ""
+
+#: partials/dashboard.php:1000
+msgid "Create New Schedule"
+msgstr ""
+
+#: includes/BackupEngine.php:745
 msgid "Creating archive..."
 msgstr ""
 
 #. 1: current size, 2: estimated size
-#: includes/Backup/ArchiveBuilder.php:283
+#: includes/Backup/ArchiveBuilder.php:438
 #, php-format
 msgid "Creating archive: %1$s / %2$s"
 msgstr ""
 
-#: includes/BackupEngine.php:422
+#: includes/BackupEngine.php:449
 msgid "Creating files archive..."
 msgstr ""
 
-#: partials/dashboard.php:182
+#: includes/Plugin.php:946
+msgid "Credentials saved."
+msgstr ""
+
+#: partials/dashboard.php:229
 msgid "Current database size"
 msgstr ""
 
-#: partials/dashboard.php:482 partials/dashboard.php:772
+#: partials/dashboard.php:690
 msgid "Currently Excluded Paths"
 msgstr ""
 
-#: partials/dashboard.php:840
+#: partials/dashboard.php:740
+msgid "Currently Excluded Tables"
+msgstr ""
+
+#: partials/dashboard.php:946 partials/dashboard.php:1042
 msgid "Daily"
 msgstr ""
 
-#: partials/dashboard.php:111
+#: partials/dashboard.php:154
 msgid "Dashboard"
 msgstr ""
 
-#: includes/Plugin.php:1752 partials/dashboard.php:287
+#: partials/dashboard.php:354 partials/dashboard.php:795
+#: partials/dashboard.php:1252 partials/dashboard.php:1436
+#: partials/backup-log-table.php:32 partials/recent-backups-table.php:48
+#: includes/Features/Scheduler.php:814
 msgid "Database"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:367
-#: includes/Backup/DatabaseDumper.php:658
+#: partials/dashboard.php:1250
+msgid "Database & Files"
+msgstr ""
+
+#: partials/dashboard.php:577
+msgid "Database + all WordPress files"
+msgstr ""
+
+#: includes/Backup/DatabaseDumper.php:398
+#: includes/Backup/DatabaseDumper.php:743
 msgid "Database dump cancelled by user."
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:788
-#: includes/Backup/DatabaseDumper.php:811
+#: includes/Backup/DatabaseDumper.php:873
+#: includes/Backup/DatabaseDumper.php:896
 msgid "Database dump complete"
 msgstr ""
 
-#: partials/dashboard.php:174
+#: partials/dashboard.php:581 partials/dashboard.php:1083
+msgid "Database Only"
+msgstr ""
+
+#: partials/dashboard.php:223
 msgid "Database Size"
 msgstr ""
 
 #. %s: file path
-#: includes/Backup/ArchiveBuilder.php:723
+#: includes/Backup/ArchiveBuilder.php:868
 #, php-format
 msgid "Database SQL file not found: %s"
 msgstr ""
 
-#: partials/dashboard.php:519 partials/dashboard.php:808
+#: partials/dashboard.php:666 partials/dashboard.php:718
+#: partials/dashboard.php:1151 partials/dashboard.php:1184
 msgid "Database Tables"
 msgstr ""
 
-#: includes/Plugin.php:1735 partials/dashboard.php:270
+#: partials/dashboard.php:330 partials/dashboard.php:1456
+#: partials/recent-backups-table.php:24
 msgid "Date & Time"
 msgstr ""
 
-#: partials/dashboard.php:869
-msgid "Day"
+#: partials/dashboard.php:1049
+msgid "Day of Week"
 msgstr ""
 
-#. %s: storage location label (e.g. "Local Server", "Google Drive")
+#: includes/Plugin.php:1970
+msgid "Default Schedule"
+msgstr ""
+
+#: partials/dashboard.php:1976
+msgid "Default. Compatible with all servers and extraction tools."
+msgstr ""
+
 #. %s: storage provider name (e.g. Google Drive, Dropbox)
-#: includes/Plugin.php:1816 includes/Plugin.php:2122 includes/Plugin.php:2124
-#: partials/dashboard.php:354
+#. %s: storage location label (e.g. "Local Server", "Google Drive")
+#: includes/Plugin.php:3193 includes/Plugin.php:3195 partials/dashboard.php:432
+#: partials/recent-backups-table.php:125
 #, php-format
 msgid "Delete %s"
 msgstr ""
 
-#: partials/dashboard.php:1293 partials/dashboard.php:1376
+#: partials/dashboard.php:1868 partials/dashboard.php:1909
 msgid "Delete backups older than N days (1-365)."
 msgstr ""
 
@@ -516,70 +665,108 @@ msgstr ""
 msgid "Delete failed"
 msgstr ""
 
-#: partials/dashboard.php:384
+#: partials/dashboard.php:476
 msgid "Delete Local Server"
 msgstr ""
 
+#: partials/dashboard.php:1355
+msgid "Delete schedule"
+msgstr ""
+
 #. 1: number of deleted backups, 2: number of kept backups
-#: includes/BackupHistory.php:248
+#: includes/BackupHistory.php:267
 #, php-format
 msgid "Deleted %1$d old backup(s), kept %2$d backup(s)"
 msgstr ""
 
+#. 1: number of deleted backups, 2: number of kept backups
+#: includes/Features/Scheduler.php:860
+#, php-format
+msgid "Deleted %1$d old backup(s), kept %2$d backup(s)."
+msgstr ""
+
+#: partials/dashboard.php:810
+msgid "Destination"
+msgstr ""
+
 #. %s: file path
-#: includes/FileHandler.php:563
+#: includes/FileHandler.php:796
 #, php-format
 msgid "Destination file already exists: %s"
 msgstr ""
 
-#: includes/Plugin.php:851
+#: includes/Plugin.php:1298
 msgid "Directory is not readable"
 msgstr ""
 
-#: includes/Plugin.php:966
+#: includes/Plugin.php:1413
 msgid "Directory is not readable."
 msgstr ""
 
-#: partials/dashboard.php:690
-msgid "Disable Schedule"
+#: partials/dashboard.php:1006
+msgid "Discard"
 msgstr ""
 
-#: partials/dashboard.php:1196 partials/dashboard.php:1210
+#: partials/dashboard.php:1791 partials/dashboard.php:1808
 msgid "Disconnect"
 msgstr ""
 
-#: partials/dashboard.php:978
+#: partials/dashboard.php:534
+msgid "Dismiss"
+msgstr ""
+
+#: partials/dashboard.php:1493 partials/backup-log-table.php:131
 msgid "Download"
 msgstr ""
 
-#: includes/Plugin.php:1800 partials/dashboard.php:335
+#: partials/dashboard.php:406 partials/recent-backups-table.php:100
 msgid "Download Database (SQL)"
 msgstr ""
 
-#: includes/StorageProviders/GoogleDriveAPI.php:358
+#: includes/StorageProviders/GoogleDriveAPI.php:361
 msgid "Download failed"
 msgstr ""
 
-#: includes/Plugin.php:1806 partials/dashboard.php:341
+#: partials/dashboard.php:412 partials/recent-backups-table.php:106
 msgid "Download Files (ZIP)"
 msgstr ""
 
-#: includes/BackupEngine.php:389 includes/BackupEngine.php:618
+#: includes/BackupEngine.php:416 includes/BackupEngine.php:663
 msgid "Dumping database..."
 msgstr ""
 
 #. 1: table name, 2: current table number, 3: total tables
-#: includes/Backup/DatabaseDumper.php:695
-#: includes/Backup/DatabaseDumper.php:829
+#: includes/Backup/DatabaseDumper.php:780
+#: includes/Backup/DatabaseDumper.php:914
 #, php-format
 msgid "Dumping table: %1$s (%2$d/%3$d)"
 msgstr ""
 
-#: partials/dashboard.php:941
+#: partials/dashboard.php:1459 includes/Features/Scheduler.php:799
+msgid "Duration"
+msgstr ""
+
+#: partials/dashboard.php:1030
+msgid "e.g. Nightly DB Backup"
+msgstr ""
+
+#: partials/dashboard.php:607
+msgid "e.g. pre-update-snapshot"
+msgstr ""
+
+#: partials/dashboard.php:1350
+msgid "Edit"
+msgstr ""
+
+#: partials/dashboard.php:1348
+msgid "Edit schedule"
+msgstr ""
+
+#: partials/dashboard.php:1948
 msgid "Email address to receive backup notifications."
 msgstr ""
 
-#: partials/dashboard.php:915
+#: partials/dashboard.php:1921
 msgid "Email Notifications"
 msgstr ""
 
@@ -587,109 +774,149 @@ msgstr ""
 msgid "Empty file path provided to upload_file()"
 msgstr ""
 
-#: partials/dashboard.php:1324
+#: partials/dashboard.php:1887
 msgid "Enable automatic cleanup to save disk space on your server."
 msgstr ""
 
-#: partials/dashboard.php:1241
+#: partials/dashboard.php:1846
 msgid "Enable automatic cleanup to save space in your Google Drive."
 msgstr ""
 
-#: partials/dashboard.php:922
-msgid "Enable Notifications"
-msgstr ""
-
-#: partials/dashboard.php:1162
+#: partials/dashboard.php:1747
 msgid "Enable the Google Drive API for your project"
 msgstr ""
 
-#: partials/dashboard.php:582
+#: partials/dashboard.php:1363
+msgid "Enable/disable schedule"
+msgstr ""
+
+#: partials/dashboard.php:874
 msgid "Enabling WP-CLI on Your Server"
 msgstr ""
 
-#: includes/Plugin.php:579 includes/Plugin.php:627 includes/Plugin.php:672
-#: includes/Plugin.php:692 includes/Plugin.php:773 includes/Plugin.php:813
-#: includes/Plugin.php:913 includes/Plugin.php:1248 includes/Plugin.php:1301
-#: includes/Plugin.php:1329 includes/Plugin.php:1362 includes/Plugin.php:1410
-#: includes/Plugin.php:1473 includes/Plugin.php:1503 includes/Plugin.php:1532
-#: includes/Plugin.php:1848 includes/Plugin.php:1870 includes/Plugin.php:1895
-#: includes/Plugin.php:1918 includes/Plugin.php:1938
+#: includes/Plugin.php:866 includes/Plugin.php:956 includes/Plugin.php:1007
+#: includes/Plugin.php:1039 includes/Plugin.php:1139 includes/Plugin.php:1220
+#: includes/Plugin.php:1260 includes/Plugin.php:1360 includes/Plugin.php:1798
+#: includes/Plugin.php:1828 includes/Plugin.php:1863 includes/Plugin.php:1890
+#: includes/Plugin.php:1925 includes/Plugin.php:2011 includes/Plugin.php:2046
+#: includes/Plugin.php:2083 includes/Plugin.php:2131 includes/Plugin.php:2194
+#: includes/Plugin.php:2224 includes/Plugin.php:2253 includes/Plugin.php:2794
+#: includes/Plugin.php:2816 includes/Plugin.php:2841 includes/Plugin.php:2864
+#: includes/Plugin.php:2884
 msgid "Error occurred. Refresh the page and try again."
 msgstr ""
 
-#: partials/dashboard.php:476 partials/dashboard.php:766
-msgid "Exclude Selected"
+#: includes/Features/Scheduler.php:848
+msgid "Error:"
 msgstr ""
 
-#: includes/Features/Exclusions.php:197
+#: partials/dashboard.php:806
+msgid "Estimated size"
+msgstr ""
+
+#: partials/dashboard.php:1173
+msgid "Excluded Paths (this schedule)"
+msgstr ""
+
+#: partials/dashboard.php:1206
+msgid "Excluded Tables (this schedule)"
+msgstr ""
+
+#: includes/Features/Exclusions.php:199
 msgid "Exclusion path cannot be empty"
 msgstr ""
 
+#: partials/dashboard.php:662
+msgid "Exclusions"
+msgstr ""
+
+#: partials/dashboard.php:1144
+msgid "Exclusions (this schedule only)"
+msgstr ""
+
 #. 1: current size, 2: estimated size
-#: includes/Backup/DatabaseDumper.php:573
+#: includes/Backup/DatabaseDumper.php:651
 #, php-format
 msgid "Exporting database: %1$s / %2$s"
 msgstr ""
 
-#: partials/dashboard.php:161
+#: partials/license-upsell.php:46
+msgid "Extra Cloud Storage"
+msgstr ""
+
+#: partials/dashboard.php:212 partials/dashboard.php:831
+#: partials/dashboard.php:1427 partials/dashboard.php:1443
+#: partials/backup-log-table.php:64
 msgid "Failed"
 msgstr ""
 
 #. %s: file path
-#: includes/Backup/ArchiveBuilder.php:701
+#: includes/Backup/ArchiveBuilder.php:846
 #, php-format
 msgid "Failed to add file to archive: %s"
 msgstr ""
 
-#: includes/FileHandler.php:326
+#: includes/FileHandler.php:559
 msgid "Failed to calculate database size"
 msgstr ""
 
 #. 1: source path, 2: destination path
-#: includes/FileHandler.php:576
+#: includes/FileHandler.php:809
 #, php-format
 msgid "Failed to copy file from %1$s to %2$s"
 msgstr ""
 
+#: includes/FileHandler.php:253
+msgid ""
+"Failed to create download link. Both link() and symlink() are unavailable."
+msgstr ""
+
 #. %s: directory path
-#: includes/FileHandler.php:115
+#: includes/FileHandler.php:166
+#, php-format
+msgid "Failed to create downloads directory: %s"
+msgstr ""
+
+#. %s: directory path
+#: includes/FileHandler.php:112
 #, php-format
 msgid "Failed to create staging directory: %s"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:339
+#: includes/Backup/ArchiveBuilder.php:499
 #, php-format
 msgid "Failed to create ZIP archive. Error code: %s"
 msgstr ""
 
-#: includes/Plugin.php:1660
+#: includes/Plugin.php:2592
 msgid "Failed to delete backup"
 msgstr ""
 
+#. %s: storage provider slug
 #. %s: storage provider name
-#: includes/Plugin.php:1679
+#: includes/BackupHistory.php:740 includes/Plugin.php:2611
 #, php-format
 msgid "Failed to delete backup from %s"
 msgstr ""
 
 #. %s: file path
-#: includes/FileHandler.php:523
+#: includes/FileHandler.php:756
 #, php-format
 msgid "Failed to delete file: %s"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:481
-#: includes/Backup/ArchiveBuilder.php:600
+#: includes/Backup/ArchiveBuilder.php:635
+#: includes/Backup/ArchiveBuilder.php:745
 msgid "Failed to finalize ZIP archive. Disk may be full or file corrupted."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:750
+#: includes/Backup/ArchiveBuilder.php:895
 msgid "Failed to get archive file size"
 msgstr ""
 
 #. %s: table name
-#: includes/Backup/DatabaseDumper.php:913
+#: includes/Backup/DatabaseDumper.php:998
 #, php-format
 msgid "Failed to get CREATE TABLE for: %s"
 msgstr ""
@@ -699,40 +926,40 @@ msgid "Failed to open file"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:380
-#: includes/Backup/ArchiveBuilder.php:522
-#: includes/Backup/ArchiveBuilder.php:685
+#: includes/Backup/ArchiveBuilder.php:540
+#: includes/Backup/ArchiveBuilder.php:676
+#: includes/Backup/ArchiveBuilder.php:830
 #, php-format
 msgid "Failed to open ZIP archive. Error code: %s"
 msgstr ""
 
-#: includes/Plugin.php:858
+#: includes/Plugin.php:1305
 msgid "Failed to read directory"
 msgstr ""
 
-#: includes/Plugin.php:972
+#: includes/Plugin.php:1419
 msgid "Failed to read directory."
 msgstr ""
 
 #. %s: file path
-#: includes/FileHandler.php:490
+#: includes/FileHandler.php:723
 #, php-format
 msgid "Failed to read file: %s"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:417
+#: includes/Backup/ArchiveBuilder.php:577
 msgid "Failed to reopen ZIP archive after memory flush."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:455
+#: includes/Backup/ArchiveBuilder.php:609
 msgid "Failed to reopen ZIP archive."
 msgstr ""
 
-#: includes/Plugin.php:1281
-msgid "Failed to schedule backup"
+#: includes/Plugin.php:3041
+msgid "Failed to start background upload. Please try again."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:170
+#: includes/Backup/ArchiveBuilder.php:244
 msgid "Failed to start system ZIP process."
 msgstr ""
 
@@ -740,14 +967,32 @@ msgstr ""
 msgid "Failed to start upload"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:291
+#: includes/Backup/DatabaseDumper.php:322
 msgid "Failed to start WP-CLI process."
 msgstr ""
 
+#. %s is the upload error message.
+#: includes/Plugin.php:3273
+#, php-format
+msgid "Failed to upload database: %s"
+msgstr ""
+
+#. %s is the upload error message.
+#: includes/Plugin.php:3294
+#, php-format
+msgid "Failed to upload files archive: %s"
+msgstr ""
+
 #. %s: file path
-#: includes/FileHandler.php:450
+#: includes/FileHandler.php:683
 #, php-format
 msgid "Failed to write file: %s"
+msgstr ""
+
+#: partials/dashboard.php:1988
+msgid ""
+"Faster compression, smaller archives. Requires system zstd binary or PHP "
+"zstd extension."
 msgstr ""
 
 #: includes/StorageProviders/GoogleDriveAPI.php:146
@@ -756,117 +1001,159 @@ msgid "File not found"
 msgstr ""
 
 #. %s: file path
-#: includes/FileHandler.php:477 includes/Backup/ArchiveBuilder.php:671
+#: includes/FileHandler.php:710 includes/Backup/ArchiveBuilder.php:816
 #, php-format
 msgid "File not found: %s"
 msgstr ""
 
-#: includes/Plugin.php:1736 includes/Plugin.php:1755 partials/dashboard.php:271
-#: partials/dashboard.php:290
+#: partials/dashboard.php:331 partials/dashboard.php:357
+#: partials/dashboard.php:799 partials/dashboard.php:1254
+#: partials/dashboard.php:1437 partials/backup-log-table.php:33
+#: partials/recent-backups-table.php:25 partials/recent-backups-table.php:51
 msgid "Files"
 msgstr ""
 
-#: partials/dashboard.php:203
+#: partials/dashboard.php:665 partials/dashboard.php:1150
+msgid "Files & Folders"
+msgstr ""
+
+#: partials/dashboard.php:586 partials/dashboard.php:1084
+msgid "Files Only"
+msgstr ""
+
+#: partials/dashboard.php:236
 msgid "Files Size"
 msgstr ""
 
-#: partials/dashboard.php:1139
+#: includes/Features/Scheduler.php:821
+msgid "Files ZIP"
+msgstr ""
+
+#: includes/Plugin.php:2671
+msgid "First page"
+msgstr ""
+
+#: partials/dashboard.php:1726
 msgid "Folder ID (Optional)"
 msgstr ""
 
 #. %s: WP-CLI handbook URL
-#: partials/dashboard.php:605
+#: partials/dashboard.php:893
 #, php-format
 msgid "For detailed installation instructions, visit the %s."
 msgstr ""
 
-#. %s: WP-CLI command example
-#: partials/dashboard.php:663
-#, php-format
-msgid ""
-"For reliable scheduling on servers with WP-CLI, add a real system cron entry "
-"instead: %s"
+#: partials/dashboard.php:1037
+msgid "Frequency"
 msgstr ""
 
-#: partials/dashboard.php:684
-msgid "Frequency:"
-msgstr ""
-
-#: partials/dashboard.php:862
+#: partials/dashboard.php:958
 msgid "Friday"
 msgstr ""
 
-#: partials/dashboard.php:1004
+#: partials/dashboard.php:1082 partials/dashboard.php:1435
+#: partials/backup-log-table.php:31 partials/backup-log-table.php:50
+msgid "Full"
+msgstr ""
+
+#: partials/dashboard.php:576 partials/dashboard.php:792
+msgid "Full Backup"
+msgstr ""
+
+#: partials/dashboard.php:1536
+msgid "General"
+msgstr ""
+
+#: partials/dashboard.php:1587
 msgid "General Settings"
 msgstr ""
 
-#: partials/dashboard.php:1160
+#: partials/license-upsell.php:73
+msgid ""
+"Get faster responses from the dedicated Pro support queue, with direct "
+"access to the development team."
+msgstr ""
+
+#: partials/dashboard.php:1745
 msgid "Go to"
 msgstr ""
 
-#: partials/dashboard.php:1163
+#: partials/dashboard.php:1748
 msgid "Go to \"Credentials\" → \"Create Credentials\" → \"OAuth client ID\""
 msgstr ""
 
-#: includes/Plugin.php:1716 includes/Plugin.php:2111 partials/dashboard.php:21
-#: partials/dashboard.php:235 partials/dashboard.php:444
-#: partials/dashboard.php:734 partials/dashboard.php:1083
+#: includes/Plugin.php:2751 includes/Plugin.php:3181 includes/Plugin.php:3354
+#: partials/dashboard.php:34 partials/dashboard.php:268
+#: partials/dashboard.php:631 partials/dashboard.php:934
+#: partials/dashboard.php:1687 includes/Features/Scheduler.php:981
 msgid "Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:56 partials/dashboard.php:1186
+#: partials/dashboard.php:84 partials/dashboard.php:1773
 msgid "Google Drive Authentication Error"
+msgstr ""
+
+#. %s is the authentication error message.
+#: includes/Plugin.php:3250
+#, php-format
+msgid "Google Drive authentication failed: %s"
 msgstr ""
 
 #: includes/StorageProviders/GoogleDrive.php:44
 msgid "Google Drive client ID and client secret are required"
 msgstr ""
 
-#: partials/dashboard.php:80
+#: partials/dashboard.php:117
 msgid "Google Drive Connection Failed"
 msgstr ""
 
-#: includes/Plugin.php:756
+#: includes/Plugin.php:1203
 msgid "Google Drive connection is working correctly."
 msgstr ""
 
-#: partials/dashboard.php:1145
+#: partials/dashboard.php:1729
 msgid ""
 "Google Drive folder ID where backups should be stored. Leave empty to store "
 "in root folder."
 msgstr ""
 
-#: includes/Plugin.php:734
+#: includes/Plugin.php:1181
 msgid ""
 "Google Drive is not connected. Please authorize access in Settings first."
 msgstr ""
 
-#: partials/dashboard.php:1100
+#: partials/dashboard.php:1835
+msgid "Google Drive Retention"
+msgstr ""
+
+#: partials/dashboard.php:1701
 msgid "Google Drive Settings"
 msgstr ""
 
-#: includes/BackupEngine.php:994
+#: includes/BackupEngine.php:1054 includes/BackupEngine.php:1093
 msgid "Google Drive upload complete"
 msgstr ""
 
-#: partials/dashboard.php:1023
-msgid "High - Maximum Speed"
+#: partials/dashboard.php:1596
+msgid "High — Maximum Speed"
 msgstr ""
 
-#: partials/dashboard.php:850
-msgid "How often should automated backups run?"
-msgstr ""
-
-#: partials/dashboard.php:577
+#: partials/dashboard.php:869
 msgid "How to Enable WP-CLI"
 msgstr ""
 
-#: partials/dashboard.php:1146
+#: partials/dashboard.php:1730
 msgid "How to find folder ID:"
 msgstr ""
 
-#: partials/dashboard.php:1157
-msgid "How to get Google OAuth credentials:"
+#: partials/dashboard.php:122 partials/dashboard.php:127
+#: partials/dashboard.php:132 partials/dashboard.php:137
+#: partials/dashboard.php:142
+msgid "How to fix:"
+msgstr ""
+
+#: partials/dashboard.php:1741
+msgid "How to get credentials"
 msgstr ""
 
 #. Author URI of the plugin
@@ -877,127 +1164,139 @@ msgstr ""
 msgid "https://precisionwp.net/product/backupease/"
 msgstr ""
 
-#: partials/dashboard.php:595
-msgid "If you have SSH access to your server, you can install WP-CLI manually:"
+#: partials/dashboard.php:887
+msgid ""
+"If you have SSH access to your server, you can install WP-CLI manually by "
+"following the official installation guide."
 msgstr ""
 
-#: partials/dashboard.php:585
+#: partials/dashboard.php:877
 msgid ""
 "If you're using shared hosting, WP-CLI availability depends on your hosting "
 "provider. Many popular hosts include WP-CLI by default:"
 msgstr ""
 
-#: partials/dashboard.php:417 partials/dashboard.php:711
-msgid "Include Database"
-msgstr ""
-
-#: partials/dashboard.php:422 partials/dashboard.php:716
-msgid "Include Files"
-msgstr ""
-
-#: partials/dashboard.php:89
-msgid "Initializing..."
-msgstr ""
-
 #. 1: required space, 2: available space
-#: includes/FileHandler.php:365
+#: includes/FileHandler.php:598
 #, php-format
 msgid "Insufficient disk space. Required: %1$s, Available: %2$s"
 msgstr ""
 
-#: includes/Plugin.php:2024
+#: includes/Plugin.php:2975 includes/Plugin.php:3060
 msgid "Insufficient permissions"
 msgstr ""
 
-#: includes/Plugin.php:1044
+#: includes/Plugin.php:3327
+msgid "Insufficient permissions."
+msgstr ""
+
+#: includes/Plugin.php:1491
 msgid "Invalid aggressiveness level"
 msgstr ""
 
-#: includes/Plugin.php:1582
+#: includes/Plugin.php:2303
 msgid "Invalid backup file path"
 msgstr ""
 
-#: includes/Plugin.php:1566 includes/Plugin.php:1648
+#: includes/Plugin.php:2287 includes/Plugin.php:2580 includes/Plugin.php:3065
 msgid "Invalid backup ID"
 msgstr ""
 
 #. %s: directory path
-#: includes/FileHandler.php:175 includes/FileHandler.php:632
+#: includes/FileHandler.php:409 includes/FileHandler.php:856
 #, php-format
 msgid "Invalid directory: %s"
 msgstr ""
 
-#: includes/Plugin.php:1341
+#: includes/Plugin.php:2024
 msgid "Invalid email address"
 msgstr ""
 
-#: includes/Plugin.php:962
+#: includes/Features/Scheduler.php:468
+msgid "Invalid frequency."
+msgstr ""
+
+#: includes/Plugin.php:1409
 msgid "Invalid or inaccessible path."
 msgstr ""
 
-#: includes/Plugin.php:832 includes/Plugin.php:846
+#: includes/Plugin.php:1279 includes/Plugin.php:1293
 msgid "Invalid path"
 msgstr ""
 
-#: includes/Features/Exclusions.php:202
+#: includes/Features/Exclusions.php:204
 msgid "Invalid path: directory traversal not allowed"
 msgstr ""
 
-#: includes/Features/Exclusions.php:301
+#: includes/Features/Exclusions.php:303
 msgid "Invalid preset key"
 msgstr ""
 
-#: includes/Plugin.php:1060
+#: includes/Plugin.php:1507
 msgid "Invalid retention policy"
 msgstr ""
 
-#: includes/Plugin.php:1052
+#: includes/Plugin.php:1499
 msgid "Invalid storage provider"
 msgstr ""
 
-#: includes/StorageProviders/GoogleDrive.php:295
+#: includes/StorageProviders/GoogleDrive.php:305
 msgid "Invalid upload session"
 msgstr ""
 
-#: partials/dashboard.php:1258 partials/dashboard.php:1341
+#: partials/dashboard.php:1853 partials/dashboard.php:1894
 msgid "Keep by Age (Days)"
 msgstr ""
 
-#: partials/dashboard.php:1255 partials/dashboard.php:1338
+#: partials/dashboard.php:1852 partials/dashboard.php:1893
 msgid "Keep by Count"
 msgstr ""
 
-#: partials/dashboard.php:1261 partials/dashboard.php:1344
+#: partials/dashboard.php:1854 partials/dashboard.php:1895
 msgid "Keep by Count AND Age"
 msgstr ""
 
-#: partials/dashboard.php:1279 partials/dashboard.php:1362
+#: partials/dashboard.php:1862 partials/dashboard.php:1903
 msgid "Keep only the most recent N backups (1-100)."
 msgstr ""
 
-#: partials/dashboard.php:588
+#: partials/dashboard.php:880
 msgid "Kinsta:"
 msgstr ""
 
-#: partials/dashboard.php:142
+#: partials/dashboard.php:604
+msgid "Label"
+msgstr ""
+
+#: partials/dashboard.php:198
 msgid "Last Backup"
 msgstr ""
 
-#. %s: human-readable time difference
-#: partials/dashboard.php:192
-#, php-format
-msgid "Last calculated: %s ago"
+#: partials/dashboard.php:821
+msgid "Last backup"
 msgstr ""
 
-#: partials/dashboard.php:989
+#: includes/Plugin.php:2710
+msgid "Last page"
+msgstr ""
+
+#: partials/dashboard.php:171
+msgid "License"
+msgstr ""
+
+#: partials/dashboard.php:1470
+msgid "Loading backups…"
+msgstr ""
+
+#: partials/dashboard.php:1504
 msgid "Loading log..."
 msgstr ""
 
-#: partials/dashboard.php:471 partials/dashboard.php:761
+#: partials/dashboard.php:676 partials/dashboard.php:1159
 msgid "Loading..."
 msgstr ""
 
-#: includes/Plugin.php:1686
+#: includes/Plugin.php:2618
 msgid "Local"
 msgstr ""
 
@@ -1007,140 +1306,169 @@ msgstr ""
 msgid "Local file not found: %s"
 msgstr ""
 
-#: includes/Plugin.php:1715 includes/Plugin.php:2110 partials/dashboard.php:20
-#: partials/dashboard.php:232 partials/dashboard.php:238
-#: partials/dashboard.php:437 partials/dashboard.php:727
-#: partials/dashboard.php:1078
+#: includes/Plugin.php:2750 includes/Plugin.php:3180 includes/Plugin.php:3353
+#: partials/dashboard.php:33 partials/dashboard.php:262
+#: partials/dashboard.php:274 partials/dashboard.php:624
+#: partials/dashboard.php:933 partials/dashboard.php:1675
+#: includes/Features/Scheduler.php:980
 msgid "Local Server"
 msgstr ""
 
-#: includes/Plugin.php:729
+#: includes/Plugin.php:1176
 msgid "Local storage is available and writable."
 msgstr ""
 
-#: partials/dashboard.php:1308
+#: partials/dashboard.php:1878
 msgid "Local Storage Retention"
 msgstr ""
 
-#: includes/Plugin.php:541 includes/Plugin.php:1928
+#: includes/Plugin.php:824 includes/Plugin.php:2874
 msgid "Log cleared successfully"
 msgstr ""
 
-#: includes/Plugin.php:1975
+#: includes/Plugin.php:2921
 msgid "Log file does not exist yet"
 msgstr ""
 
-#: includes/Plugin.php:1979
+#: includes/Plugin.php:2925
 msgid "Log file is not readable"
 msgstr ""
 
-#: partials/dashboard.php:1017
-msgid "Low - Minimal Server Load"
+#: partials/dashboard.php:1594
+msgid "Low — Minimal Server Load"
 msgstr ""
 
-#: includes/Plugin.php:1778 partials/dashboard.php:313
+#: partials/dashboard.php:383 partials/recent-backups-table.php:77
 msgid "Manual"
 msgstr ""
 
-#: partials/dashboard.php:115
+#: partials/dashboard.php:158
 msgid "Manual Backup"
 msgstr ""
 
-#: partials/dashboard.php:1393
+#: partials/dashboard.php:2020
 msgid ""
 "Manually apply your retention policy now to remove old backups. This runs "
 "the same cleanup that is triggered automatically after each scheduled backup."
 msgstr ""
 
-#: partials/dashboard.php:1035
+#: partials/dashboard.php:1602
 msgid "Max Log File Size"
 msgstr ""
 
-#: partials/dashboard.php:1287 partials/dashboard.php:1370
+#: partials/dashboard.php:1866 partials/dashboard.php:1907
 msgid "Maximum Age (Days)"
 msgstr ""
 
-#: partials/dashboard.php:1042
+#: partials/dashboard.php:1607
 msgid "Maximum log file size before it is rotated (1–50 MB). Default: 2 MB."
 msgstr ""
 
-#: partials/dashboard.php:1040
+#: partials/dashboard.php:1605
 msgid "MB"
 msgstr ""
 
-#: partials/dashboard.php:1020
-msgid "Medium - Balanced Performance"
+#: partials/dashboard.php:1595
+msgid "Medium — Balanced Performance"
 msgstr ""
 
-#: includes/Plugin.php:1738 partials/dashboard.php:273
+#: partials/dashboard.php:333 partials/dashboard.php:814
+#: partials/dashboard.php:1460 partials/recent-backups-table.php:27
+#: includes/Features/Scheduler.php:807
 msgid "Method"
 msgstr ""
 
-#: includes/Features/Exclusions.php:254
+#: includes/Features/Exclusions.php:256
 msgid "Minimal (Cache & Staging Only)"
 msgstr ""
 
-#: includes/Plugin.php:2032
+#: includes/Plugin.php:2982
 msgid "Missing required parameters"
 msgstr ""
 
-#: partials/dashboard.php:858
+#: partials/dashboard.php:954
 msgid "Monday"
 msgstr ""
 
-#: partials/dashboard.php:846
+#: partials/dashboard.php:948 partials/dashboard.php:1044
 msgid "Monthly"
+msgstr ""
+
+#: partials/dashboard.php:982
+msgid "Need more than one schedule?"
 msgstr ""
 
 #: includes/Backup/DatabaseDumper.php:113
 msgid "Neither shell_exec() nor proc_open() is available. Cannot use WP-CLI."
 msgstr ""
 
-#: partials/dashboard.php:153
+#: partials/dashboard.php:205
 msgid "Never"
 msgstr ""
 
-#: partials/dashboard.php:680
-msgid "Next Scheduled Backup:"
+#: partials/dashboard.php:974
+msgid "New Schedule"
 msgstr ""
 
-#: includes/BackupEngine.php:374 includes/BackupEngine.php:525
+#: includes/Plugin.php:2703
+msgid "Next page"
+msgstr ""
+
+#. %s: next run date
+#: partials/dashboard.php:1330
+#, php-format
+msgid "Next: %s"
+msgstr ""
+
+#: includes/BackupEngine.php:401 includes/BackupEngine.php:570
 msgid "No active backup found"
 msgstr ""
 
-#: includes/BackupEngine.php:1267
+#: includes/BackupEngine.php:1485
 msgid "No active backup to cancel"
 msgstr ""
 
-#: includes/Plugin.php:1724 partials/dashboard.php:263
+#: partials/dashboard.php:1233
+msgid "No backup schedules configured yet."
+msgstr ""
+
+#: partials/backup-log-table.php:40
+msgid "No backups found matching your filters."
+msgstr ""
+
+#: includes/Plugin.php:2766 partials/dashboard.php:323
 msgid "No backups found. Create your first backup from the Manual Backup tab."
 msgstr ""
 
-#: partials/dashboard.php:165
+#: partials/dashboard.php:215
 msgid "No backups have been created yet"
 msgstr ""
 
-#: includes/Plugin.php:590
+#: includes/Plugin.php:877
 msgid "No data was provided"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:602
+#: includes/Backup/DatabaseDumper.php:687
 msgid "No database tables found"
 msgstr ""
 
-#: partials/dashboard.php:500 partials/dashboard.php:789
+#: partials/backup-log-table.php:166
+msgid "No entries"
+msgstr ""
+
+#: partials/dashboard.php:706 partials/dashboard.php:1175
 msgid "No exclusions configured"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:214
+#: includes/Backup/DatabaseDumper.php:245
 msgid "No execution method available for WP-CLI."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:318
+#: includes/Backup/ArchiveBuilder.php:478
 msgid "No files found to archive"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:151
+#: includes/Backup/DatabaseDumper.php:161
 msgid "No PHP CLI binary found. WP-CLI requires the CLI SAPI."
 msgstr ""
 
@@ -1148,389 +1476,630 @@ msgstr ""
 msgid "No refresh token available"
 msgstr ""
 
+#: partials/dashboard.php:751 partials/dashboard.php:1208
+msgid "No tables excluded"
+msgstr ""
+
 #: includes/StorageProviders/GoogleDrive.php:108
 #: includes/StorageProviders/GoogleDrive.php:134
-#: includes/StorageProviders/GoogleDrive.php:249
-#: includes/StorageProviders/GoogleDrive.php:286
-#: includes/StorageProviders/GoogleDrive.php:348
-#: includes/StorageProviders/GoogleDrive.php:379
-#: includes/StorageProviders/GoogleDrive.php:397
-#: includes/StorageProviders/GoogleDrive.php:451
-#: includes/StorageProviders/GoogleDrive.php:481
+#: includes/StorageProviders/GoogleDrive.php:259
+#: includes/StorageProviders/GoogleDrive.php:296
+#: includes/StorageProviders/GoogleDrive.php:358
+#: includes/StorageProviders/GoogleDrive.php:389
+#: includes/StorageProviders/GoogleDrive.php:407
+#: includes/StorageProviders/GoogleDrive.php:499
+#: includes/StorageProviders/GoogleDrive.php:529
 msgid "Not authenticated with Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:656
-msgid "Note about WordPress Cron reliability:"
+#: partials/dashboard.php:1268
+msgid "Not scheduled"
 msgstr ""
 
-#: partials/dashboard.php:935
+#: partials/dashboard.php:1256
+msgid "Nothing selected"
+msgstr ""
+
+#: partials/dashboard.php:1946
 msgid "Notification Email"
 msgstr ""
 
-#: includes/Plugin.php:1352
+#: includes/Plugin.php:2036
 msgid "Notification settings saved successfully"
 msgstr ""
 
-#: partials/dashboard.php:1273 partials/dashboard.php:1356
+#: partials/dashboard.php:1560
+msgid "Notifications"
+msgstr ""
+
+#: partials/dashboard.php:1860 partials/dashboard.php:1901
 msgid "Number of Backups to Keep"
 msgstr ""
 
-#: partials/dashboard.php:1117
+#: partials/dashboard.php:1716
 msgid "OAuth 2.0 Client ID from Google Cloud Console"
 msgstr ""
 
-#: partials/dashboard.php:1131
+#: partials/dashboard.php:1722
 msgid "OAuth 2.0 Client Secret from Google Cloud Console"
 msgstr ""
 
-#: partials/dashboard.php:606
+#: partials/dashboard.php:641
+msgid "OAuth Client ID"
+msgstr ""
+
+#: partials/dashboard.php:645
+msgid "OAuth Client Secret"
+msgstr ""
+
+#: partials/dashboard.php:894
 msgid "official WP-CLI installation guide"
 msgstr ""
 
-#: includes/Features/Scheduler.php:90
+#: includes/Features/Scheduler.php:145
 msgid "Once Monthly"
 msgstr ""
 
-#: includes/Features/Scheduler.php:82
+#: includes/Features/Scheduler.php:137
 msgid "Once Weekly"
 msgstr ""
 
-#: partials/dashboard.php:1147
+#: partials/dashboard.php:1731
 msgid "Open the folder in Google Drive, look at the URL:"
 msgstr ""
 
-#: includes/Features/Exclusions.php:121
+#: partials/dashboard.php:605
+msgid "optional"
+msgstr ""
+
+#. %d is the page number.
+#: includes/Plugin.php:2693
+msgid "Page %d"
+msgstr ""
+
+#: includes/Features/Exclusions.php:124
 msgid "Path is already excluded"
 msgstr ""
 
-#: includes/Features/Exclusions.php:207
+#: includes/Features/Exclusions.php:209
 msgid "Path must be relative to WordPress root"
 msgstr ""
 
-#: partials/dashboard.php:43
+#: includes/Plugin.php:828 partials/dashboard.php:1286
+msgid "Paused"
+msgstr ""
+
+#: partials/dashboard.php:304
+msgid "Per page:"
+msgstr ""
+
+#: partials/dashboard.php:68
 msgid "PHP Fallback Mode"
 msgstr ""
 
-#: partials/dashboard.php:551
+#: partials/dashboard.php:843
 msgid "PHP Fallback Mode Active"
-msgstr ""
-
-#: partials/dashboard.php:59
-msgid "Please reconnect your Google Drive account in the Settings tab."
 msgstr ""
 
 #. Author of the plugin
 msgid "PrecisionWP"
 msgstr ""
 
-#: includes/Plugin.php:2066
+#: includes/Plugin.php:2679
+msgid "Previous page"
+msgstr ""
+
+#: partials/license-upsell.php:70
+msgid "Priority Support"
+msgstr ""
+
+#: includes/Plugin.php:3137
 msgid "Provider not available"
 msgstr ""
 
-#: partials/dashboard.php:573
+#: partials/license-upsell.php:61
+msgid ""
+"Pull an entire live site — files and database — directly into this install "
+"with a guided migration wizard."
+msgstr ""
+
+#: partials/dashboard.php:71 partials/dashboard.php:865
 msgid "Re-detect WP-CLI"
 msgstr ""
 
-#: partials/dashboard.php:556
+#: partials/dashboard.php:848
 msgid "Reason: shell_exec() function does not exist."
 msgstr ""
 
-#: partials/dashboard.php:560
+#: partials/dashboard.php:852
 msgid "Reason: shell_exec() is disabled in php.ini (disable_functions)."
 msgstr ""
 
-#: partials/dashboard.php:562
+#: partials/dashboard.php:854
 msgid "Reason: WP-CLI executable not found in system PATH."
 msgstr ""
 
-#: partials/dashboard.php:216
-msgid "Recalculate Now"
+#: partials/dashboard.php:246
+msgid "Recalculate"
 msgstr ""
 
-#: partials/dashboard.php:253
+#: partials/dashboard.php:301
 msgid "Recent Backups"
 msgstr ""
 
-#: partials/dashboard.php:1192
+#: partials/dashboard.php:1787
 msgid "Reconnect Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:970
+#: partials/dashboard.php:1642
+msgid "Redetect WP-CLI"
+msgstr ""
+
+#: partials/dashboard.php:1485
 msgid "Refresh"
 msgstr ""
 
-#: partials/dashboard.php:492 partials/dashboard.php:781
-msgid "Remove"
+#. %d: number of backup copies to retain
+#: partials/dashboard.php:1275
+msgid "Retain %d copy"
+msgid_plural "Retain %d copies"
+msgstr[0] ""
+msgstr[1] ""
+
+#: partials/dashboard.php:1090
+msgid "Retain (copies)"
 msgstr ""
 
-#: includes/Plugin.php:1068
+#: partials/dashboard.php:1277
+msgid "Retain: global setting"
+msgstr ""
+
+#: partials/dashboard.php:1552
+msgid "Retention"
+msgstr ""
+
+#: includes/Plugin.php:1515
 msgid "Retention count must be between 1 and 100"
 msgstr ""
 
-#: includes/Plugin.php:1076
+#: includes/Plugin.php:1523
 msgid "Retention days must be between 1 and 365"
 msgstr ""
 
-#: partials/dashboard.php:1249 partials/dashboard.php:1332
+#: partials/dashboard.php:1850 partials/dashboard.php:1891
 msgid "Retention Policy"
 msgstr ""
 
-#. 1: number of deleted backups, 2: number of kept backups
-#: includes/Features/Scheduler.php:332
-#, php-format
-msgid "Retention Policy: Deleted %1$d old backup(s), kept %2$d backup(s)."
+#: includes/Features/Scheduler.php:857
+msgid "Retention Policy:"
 msgstr ""
 
-#: partials/dashboard.php:1398
+#: partials/dashboard.php:143
+msgid ""
+"Return to the Settings tab and click \"Connect to Google Drive\" to try "
+"again. If the error persists, verify your Client ID, Client Secret, and the "
+"Authorized redirect URI are correctly configured in Google Cloud Console."
+msgstr ""
+
+#: partials/dashboard.php:2025
 msgid "Run Cleanup Now"
 msgstr ""
 
-#: partials/dashboard.php:863
+#: partials/dashboard.php:1343
+msgid "Run Now"
+msgstr ""
+
+#: partials/dashboard.php:1341
+msgid "Run schedule now"
+msgstr ""
+
+#: partials/dashboard.php:763 partials/dashboard.php:1380
+msgid "Running backup..."
+msgstr ""
+
+#: partials/dashboard.php:959
 msgid "Saturday"
 msgstr ""
 
-#: partials/dashboard.php:506 partials/dashboard.php:795
-msgid "Save Exclusions"
+#: partials/dashboard.php:650
+msgid "Save & Connect to Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:950
-msgid "Save Notification Settings"
+#: partials/dashboard.php:1221
+msgid "Save Schedule"
 msgstr ""
 
-#: partials/dashboard.php:1410
+#: partials/dashboard.php:1523
 msgid "Save Settings"
 msgstr ""
 
-#: partials/dashboard.php:531 partials/dashboard.php:820
-msgid "Save Table Exclusions"
+#: partials/dashboard.php:652
+msgid ""
+"Saving will store credentials in plugin settings, then redirect to Google "
+"for authorization."
 msgstr ""
 
-#: partials/dashboard.php:676
-msgid "Schedule Active"
+#: includes/Plugin.php:1816
+msgid "Schedule created successfully"
 msgstr ""
 
-#: partials/dashboard.php:903
-msgid "Schedule Backup"
+#: includes/Plugin.php:1878
+msgid "Schedule deleted successfully"
 msgstr ""
 
-#: partials/dashboard.php:703
-msgid "Schedule Configuration"
+#: includes/Plugin.php:1837 includes/Plugin.php:1872 includes/Plugin.php:1899
+#: includes/Plugin.php:1934 includes/Plugin.php:2056
+msgid "Schedule id is required."
 msgstr ""
 
-#: includes/Plugin.php:1319
-msgid "Schedule disabled successfully"
+#: includes/Plugin.php:2070
+msgid "Schedule is running."
 msgstr ""
 
-#: includes/Plugin.php:1773 partials/dashboard.php:308
+#: partials/dashboard.php:1023
+msgid "Schedule Name"
+msgstr ""
+
+#: includes/Plugin.php:1939 includes/Features/Scheduler.php:255
+#: includes/Features/Scheduler.php:316
+msgid "Schedule not found."
+msgstr ""
+
+#: includes/Plugin.php:1913
+msgid "Schedule updated"
+msgstr ""
+
+#: includes/Plugin.php:1851
+msgid "Schedule updated successfully"
+msgstr ""
+
+#: partials/dashboard.php:378 partials/recent-backups-table.php:72
 msgid "Scheduled"
 msgstr ""
 
-#: partials/dashboard.php:119
+#: partials/dashboard.php:162 partials/dashboard.php:967
 msgid "Scheduled Backups"
 msgstr ""
 
-#: includes/Plugin.php:1555 includes/Plugin.php:1638 includes/Plugin.php:1965
+#: includes/Plugin.php:2276 includes/Plugin.php:2570 includes/Plugin.php:2911
 msgid "Security check failed"
 msgstr ""
 
-#: includes/Plugin.php:1705
+#: includes/Plugin.php:2724 includes/Plugin.php:3323
 msgid "Security check failed."
 msgstr ""
 
-#: partials/dashboard.php:1164
+#: includes/Plugin.php:919
+msgid "Security check failed. Refresh the page and try again."
+msgstr ""
+
+#: partials/dashboard.php:1749
 msgid "Select \"Web application\" as application type"
 msgstr ""
 
-#: partials/dashboard.php:464 partials/dashboard.php:754
-msgid "Select Files &amp; Folders to Exclude"
+#: includes/Features/Scheduler.php:484
+msgid "Select at least one of Database or Files."
 msgstr ""
 
-#: partials/dashboard.php:1087
+#: includes/Features/Scheduler.php:491
+msgid "Select at least one storage destination."
+msgstr ""
+
+#: partials/dashboard.php:1692
 msgid ""
 "Select one or more storage destinations for your backups. You can store "
 "backups in multiple locations simultaneously."
 msgstr ""
 
-#: partials/dashboard.php:514 partials/dashboard.php:803
-msgid "Select Tables to Exclude"
+#: partials/license-upsell.php:49
+msgid ""
+"Send backups to Amazon S3, Dropbox, OneDrive, SFTP, and FTP in addition to "
+"the built-in providers."
 msgstr ""
 
-#: partials/dashboard.php:928
-msgid "Send email notification when scheduled backups complete (or fail)"
+#: partials/dashboard.php:1931
+msgid "Send email notification when any backup completes (or fails)"
 msgstr ""
 
-#: partials/dashboard.php:1011
+#: partials/dashboard.php:1941
+msgid "Send notifications on failure only (skip successful backups)"
+msgstr ""
+
+#: includes/Features/Scheduler.php:910
+msgid "Sent by BackupEase"
+msgstr ""
+
+#: partials/dashboard.php:1592
 msgid "Server Resource Aggressiveness"
 msgstr ""
 
-#: includes/Plugin.php:1236 partials/dashboard.php:128
+#: includes/Plugin.php:1683 partials/dashboard.php:175
+#: partials/dashboard.php:1519
 msgid "Settings"
 msgstr ""
 
-#: includes/Plugin.php:537 includes/Plugin.php:617
+#: partials/dashboard.php:1839
+msgid "Settings apply when Google Drive is selected as a storage destination."
+msgstr ""
+
+#: includes/Plugin.php:820 includes/Plugin.php:906
 msgid "Settings saved successfully"
 msgstr ""
 
-#: partials/dashboard.php:584
+#: partials/dashboard.php:876
 msgid "Shared Hosting Users"
 msgstr ""
 
-#: includes/Plugin.php:1443
+#: includes/Plugin.php:2164
 msgid "shell_exec() function does not exist"
 msgstr ""
 
-#: includes/Plugin.php:1447
+#: includes/Plugin.php:2168
 msgid "shell_exec() is disabled in php.ini"
 msgstr ""
 
-#: partials/dashboard.php:587
+#. 1: first entry number, 2: last entry number, 3: total
+#: partials/backup-log-table.php:159
+#, php-format
+msgid "Showing %1$d–%2$d of %3$d entries"
+msgstr ""
+
+#: partials/license-upsell.php:58
+msgid "Site Migration"
+msgstr ""
+
+#: partials/dashboard.php:879
 msgid "SiteGround:"
 msgstr ""
 
-#: includes/Plugin.php:1737 partials/dashboard.php:272
+#: partials/dashboard.php:332 partials/dashboard.php:1458
+#: partials/recent-backups-table.php:26
 msgid "Size"
 msgstr ""
 
 #: includes/Logger.php:30 includes/Logger.php:39 includes/Plugin.php:24
 #: includes/Plugin.php:33 includes/Features.php:22 includes/Features.php:31
-#: includes/Features/Exclusions.php:37 includes/Features/Exclusions.php:46
-#: includes/Features/Scheduler.php:22 includes/Features/Scheduler.php:31
+#: includes/Features/Exclusions.php:49 includes/Features/Exclusions.php:58
+#: includes/Features/Scheduler.php:47 includes/Features/Scheduler.php:56
 msgid "Something went wrong."
 msgstr ""
 
 #. %s: file path
-#: includes/FileHandler.php:552
+#: includes/FileHandler.php:785
 #, php-format
 msgid "Source file not found: %s"
 msgstr ""
 
-#: includes/Plugin.php:1802 partials/dashboard.php:337
+#: partials/dashboard.php:408 partials/recent-backups-table.php:102
 msgid "SQL"
 msgstr ""
 
 #. %s: directory path
-#: includes/Plugin.php:722
+#: includes/Plugin.php:1169
 #, php-format
 msgid "Staging directory is not writable: %s"
 msgstr ""
 
-#: includes/Features/Exclusions.php:258
+#: includes/Features/Exclusions.php:260
 msgid "Standard (Cache, Logs, Staging)"
 msgstr ""
 
-#: partials/dashboard.php:542
+#: partials/dashboard.php:781
 msgid "Start Backup"
 msgstr ""
 
-#: partials/dashboard.php:103
-msgid "Starting backup process..."
+#: includes/Features/Scheduler.php:792
+msgid "Started"
 msgstr ""
 
-#: includes/BackupEngine.php:609
+#: includes/BackupEngine.php:654
 msgid "Starting file archive..."
 msgstr ""
 
-#: includes/BackupEngine.php:613 includes/BackupEngine.php:674
+#: includes/BackupEngine.php:658 includes/BackupEngine.php:738
+#: includes/Plugin.php:3001
 msgid "Starting upload..."
 msgstr ""
 
-#: includes/BackupEngine.php:461
+#: includes/BackupEngine.php:506
 msgid "Starting uploads..."
 msgstr ""
 
-#: includes/Plugin.php:1740 partials/dashboard.php:225
-#: partials/dashboard.php:275
+#: partials/dashboard.php:827 partials/dashboard.php:1462
+msgid "Status"
+msgstr ""
+
+#: partials/dashboard.php:255 partials/dashboard.php:335
+#: partials/dashboard.php:1461 partials/dashboard.php:1544
+#: partials/recent-backups-table.php:29
 msgid "Storage"
 msgstr ""
 
-#: partials/dashboard.php:427 partials/dashboard.php:721
-#: partials/dashboard.php:1071
+#: partials/dashboard.php:616 partials/dashboard.php:1105
+#: partials/dashboard.php:1660 partials/dashboard.php:1664
 msgid "Storage Destinations"
 msgstr ""
 
-#: partials/dashboard.php:1227
-msgid "Storage Retention"
+#: includes/Features/Scheduler.php:829
+msgid "Stored at"
 msgstr ""
 
-#: partials/dashboard.php:70
+#: partials/dashboard.php:1441 partials/backup-log-table.php:58
+msgid "Success"
+msgstr ""
+
+#: partials/dashboard.php:1419
+msgid "Successful"
+msgstr ""
+
+#: partials/dashboard.php:105
 msgid "Successfully connected to Google Drive!"
 msgstr ""
 
-#: partials/dashboard.php:857
+#: partials/dashboard.php:953
 msgid "Sunday"
 msgstr ""
 
 #. %s: command output
-#: includes/Backup/ArchiveBuilder.php:141
-#: includes/Backup/ArchiveBuilder.php:250
+#: includes/Backup/ArchiveBuilder.php:212
+#: includes/Backup/ArchiveBuilder.php:400
 #, php-format
 msgid "System zip command failed: %s"
 msgstr ""
 
-#: includes/Plugin.php:1955
+#: partials/dashboard.php:2000
+msgid "System zstd binary detected. fast system path will be used."
+msgstr ""
+
+#: includes/Plugin.php:2901
 msgid "Table exclusions saved successfully"
 msgstr ""
 
-#: includes/BackupEngine.php:1114
+#: partials/dashboard.php:1780
+msgid ""
+"The Authorized redirect URI in your Google Cloud Console OAuth client "
+"exactly matches the value shown in the \"Authorized redirect URI\" field "
+"above."
+msgstr ""
+
+#: partials/dashboard.php:91
+msgid ""
+"The Authorized redirect URI in your Google Cloud Console OAuth client "
+"matches the value shown in the Settings tab."
+msgstr ""
+
+#: includes/BackupEngine.php:1218
 msgid "The backup process stopped unexpectedly. Please try again."
 msgstr ""
 
-#: includes/Features/Scheduler.php:326
-msgid "The scheduled backup completed successfully."
+#: partials/dashboard.php:1782
+msgid ""
+"The Client ID and Client Secret have not been regenerated in Google Cloud "
+"Console since you last connected."
 msgstr ""
 
-#. %s: Error message
-#: includes/Features/Scheduler.php:315
-#, php-format
-msgid "The scheduled backup failed with the following error: %s"
+#: partials/dashboard.php:93
+msgid ""
+"The Client ID and Client Secret saved in Settings are still valid and have "
+"not been regenerated in Google Cloud Console."
 msgstr ""
 
-#: partials/dashboard.php:861
+#: partials/dashboard.php:133
+msgid ""
+"The connection request timed out or the page was refreshed mid-flow. Return "
+"to the Settings tab, click \"Connect to Google Drive\" again and complete "
+"the Google authorization within 10 minutes without refreshing the page."
+msgstr ""
+
+#: partials/dashboard.php:984
+msgid ""
+"The Free plugin allows a single backup schedule. Upgrade to BackupEase Pro "
+"for unlimited schedules, hourly frequencies, and additional cloud "
+"destinations."
+msgstr ""
+
+#: partials/dashboard.php:123
+msgid ""
+"The redirect URI registered in Google Cloud Console does not match the one "
+"used by this plugin. Copy the Authorized redirect URI shown in the Settings "
+"tab below, then go to Google Cloud Console → APIs & Services → Credentials → "
+"your OAuth 2.0 Client ID → Authorized redirect URIs and replace the old "
+"value with it. Save and retry."
+msgstr ""
+
+#: partials/dashboard.php:587
+msgid "Themes, plugins, uploads"
+msgstr ""
+
+#: partials/dashboard.php:1147
+msgid ""
+"These exclusions apply ONLY to this scheduled backup. The Manual Backup "
+"global exclusions are NOT used. Default safety paths (wp-content/cache, "
+"staging directory, and the plugin's own backup folder under wp-"
+"content/uploads/backupease) are always excluded."
+msgstr ""
+
+#: partials/dashboard.php:957
 msgid "Thursday"
 msgstr ""
 
-#: partials/dashboard.php:888
-msgid "Time of Day"
+#: partials/dashboard.php:1063
+msgid "Time"
 msgstr ""
 
-#: partials/dashboard.php:1104
+#: includes/Features/Scheduler.php:473
+msgid "Time must be in HH:MM 24-hour format."
+msgstr ""
+
+#: partials/dashboard.php:1705
 msgid ""
 "To connect BackupEase with Google Drive, you need to create OAuth 2.0 "
 "credentials in Google Cloud Console."
 msgstr ""
 
+#: partials/dashboard.php:1777
+msgid ""
+"To fix this, click \"Reconnect Google Drive\" below. If it keeps failing, "
+"check:"
+msgstr ""
+
+#: partials/dashboard.php:88
+msgid ""
+"To fix this, go to the Settings tab and click \"Reconnect Google Drive\". If "
+"the problem persists, verify the following:"
+msgstr ""
+
+#: partials/dashboard.php:1362
+msgid "Toggle schedule"
+msgstr ""
+
 #. 1: failure count, 2: last failed file
-#: includes/Backup/ArchiveBuilder.php:438
-#: includes/Backup/ArchiveBuilder.php:583
+#: includes/Backup/ArchiveBuilder.php:593
+#: includes/Backup/ArchiveBuilder.php:729
 #, php-format
 msgid "Too many files failed to archive (%1$d failures). Last failed: %2$s"
 msgstr ""
 
-#: partials/dashboard.php:859
+#: partials/dashboard.php:1415
+msgid "Total Backups"
+msgstr ""
+
+#: partials/dashboard.php:955
 msgid "Tuesday"
 msgstr ""
 
-#: includes/Plugin.php:1739 partials/dashboard.php:274
+#: partials/dashboard.php:334 partials/dashboard.php:791
+#: partials/dashboard.php:1457 partials/recent-backups-table.php:28
 msgid "Type"
 msgstr ""
 
-#: includes/Plugin.php:785 includes/Plugin.php:795 includes/Plugin.php:1377
-#: includes/Plugin.php:1387
+#: includes/Plugin.php:1232 includes/Plugin.php:1242 includes/Plugin.php:2098
+#: includes/Plugin.php:2108
 msgid "Unable to calculate"
 msgstr ""
 
-#: includes/FileHandler.php:64
+#: includes/FileHandler.php:61
 msgid ""
 "Unable to initialize WordPress Filesystem API. Please check file permissions."
 msgstr ""
 
-#: includes/Features/Scheduler.php:213
+#: includes/Features/Scheduler.php:601
 msgid "Unknown error"
 msgstr ""
 
-#: includes/Plugin.php:761
+#: includes/Plugin.php:1208
 msgid "Unknown storage provider."
+msgstr ""
+
+#: partials/license-upsell.php:25
+msgid ""
+"Unlock the full power of BackupEase with a Pro license. Get advanced "
+"scheduling, additional cloud storage providers, site migration, and priority "
+"support."
+msgstr ""
+
+#: partials/dashboard.php:1284
+msgid "Untitled"
 msgstr ""
 
 #. %s: PHP version.
@@ -1540,103 +2109,126 @@ msgstr ""
 msgid "Update to version %s and get back to creating!"
 msgstr ""
 
-#: includes/StorageProviders/GoogleDrive.php:232
+#: partials/license-upsell.php:20
+msgid "Upgrade Available"
+msgstr ""
+
+#: partials/dashboard.php:991 partials/license-upsell.php:81
+msgid "Upgrade to Pro"
+msgstr ""
+
+#: includes/Plugin.php:3205
+msgid "Upload complete"
+msgstr ""
+
+#: includes/Plugin.php:825
+msgid "Upload completed successfully"
+msgstr ""
+
+#: includes/StorageProviders/GoogleDrive.php:242
 msgid "Upload did not complete"
 msgstr ""
 
-#: includes/BackupEngine.php:477
+#: includes/BackupEngine.php:522 includes/Plugin.php:826
 msgid "Upload failed"
 msgstr ""
 
+#: includes/Features/Scheduler.php:839
+msgid "Upload failed:"
+msgstr ""
+
 #. %s: storage location label (e.g. "Google Drive")
-#: partials/dashboard.php:370
+#: partials/dashboard.php:446 partials/dashboard.php:465
+#: partials/recent-backups-table.php:140 partials/recent-backups-table.php:155
 #, php-format
 msgid "Upload to %s"
 msgstr ""
 
 #. %s: storage provider name (e.g. Google Drive, Dropbox)
-#: includes/Plugin.php:2133
+#: includes/Plugin.php:3208
 #, php-format
 msgid "Upload to %s completed"
 msgstr ""
 
 #. %s: storage destination slug
-#: includes/BackupEngine.php:794
+#: includes/BackupEngine.php:858
 #, php-format
 msgid "Uploaded to %s"
 msgstr ""
 
-#: includes/BackupEngine.php:757
+#: includes/BackupEngine.php:821
 msgid "Uploaded to Google Drive"
 msgstr ""
 
-#: includes/BackupEngine.php:724
+#: includes/BackupEngine.php:788
 msgid "Uploaded to local storage"
 msgstr ""
 
-#: includes/BackupEngine.php:953
+#: includes/BackupEngine.php:1001 includes/BackupEngine.php:1036
 msgid "Uploading files archive..."
 msgstr ""
 
 #. 1: uploaded bytes, 2: total bytes
-#: includes/StorageProviders/GoogleDrive.php:599
+#: includes/StorageProviders/GoogleDrive.php:649
+#: includes/StorageProviders/GoogleDrive.php:675
 #, php-format
 msgid "Uploading to Google Drive: %1$s / %2$s"
 msgstr ""
 
-#: partials/dashboard.php:611
+#: partials/dashboard.php:528
+msgid "Uploading..."
+msgstr ""
+
+#: partials/dashboard.php:901
 msgid "Verifying WP-CLI Installation"
 msgstr ""
 
-#: partials/dashboard.php:594
+#: includes/Features/Scheduler.php:902
+msgid "View Backups"
+msgstr ""
+
+#: partials/dashboard.php:886
 msgid "VPS/Dedicated Server Users"
 msgstr ""
 
-#: partials/dashboard.php:860
+#: partials/dashboard.php:1442 partials/backup-log-table.php:61
+msgid "Warning"
+msgstr ""
+
+#: partials/dashboard.php:1423
+msgid "Warnings"
+msgstr ""
+
+#: partials/dashboard.php:956
 msgid "Wednesday"
 msgstr ""
 
-#: partials/dashboard.php:843
+#: partials/dashboard.php:947 partials/dashboard.php:1043
 msgid "Weekly"
 msgstr ""
 
-#: partials/dashboard.php:894
-msgid ""
-"What time should the backup run? Use 24-hour format (e.g., 02:00 for 2 AM)."
-msgstr ""
-
-#: partials/dashboard.php:881
-msgid "Which day of the week should the backup run?"
-msgstr ""
-
-#: partials/dashboard.php:657
-msgid ""
-"WordPress cron jobs only trigger when a visitor loads your site. On low-"
-"traffic sites, scheduled backups may be delayed or skipped."
-msgstr ""
-
-#: partials/dashboard.php:469 partials/dashboard.php:759
+#: partials/dashboard.php:674 partials/dashboard.php:1157
 msgid "WordPress Directory"
 msgstr ""
 
-#: partials/dashboard.php:211
+#: partials/dashboard.php:242
 msgid "WordPress files size"
 msgstr ""
 
-#: includes/FileHandler.php:72
+#: includes/FileHandler.php:69
 msgid "WordPress Filesystem API is not available."
 msgstr ""
 
-#: partials/dashboard.php:589
+#: partials/dashboard.php:881
 msgid "WP Engine:"
 msgstr ""
 
-#: partials/dashboard.php:588
+#: partials/dashboard.php:880
 msgid "WP-CLI available in MyKinsta dashboard"
 msgstr ""
 
 #. 1: dump file size, 2: expected database size
-#: includes/Backup/DatabaseDumper.php:509
+#: includes/Backup/DatabaseDumper.php:540
 #, php-format
 msgid ""
 "WP-CLI database dump appears incomplete: dump file is %1$s but database is "
@@ -1644,8 +2236,8 @@ msgid ""
 msgstr ""
 
 #. %s: command output
-#: includes/Backup/DatabaseDumper.php:259
-#: includes/Backup/DatabaseDumper.php:465
+#: includes/Backup/DatabaseDumper.php:290
+#: includes/Backup/DatabaseDumper.php:496
 #, php-format
 msgid "WP-CLI database dump failed: %s"
 msgstr ""
@@ -1656,112 +2248,158 @@ msgid ""
 "PHP fallback."
 msgstr ""
 
-#: includes/Plugin.php:1435
+#. %s: WP-CLI absolute path
+#: partials/dashboard.php:1631
+#, php-format
+msgid "WP-CLI detected at %s"
+msgstr ""
+
+#: includes/Plugin.php:2156
 msgid "WP-CLI detected successfully!"
 msgstr ""
 
-#: partials/dashboard.php:38
+#: partials/dashboard.php:63
 msgid "WP-CLI Enabled"
 msgstr ""
 
-#: includes/Plugin.php:1449
+#: includes/Plugin.php:2170
 msgid ""
 "WP-CLI executable not found in /usr/local/bin/wp, /usr/bin/wp, or system PATH"
 msgstr ""
 
-#: partials/dashboard.php:589
+#: partials/dashboard.php:881
 msgid "WP-CLI included with all plans"
 msgstr ""
 
-#: partials/dashboard.php:566
+#: partials/dashboard.php:858
 msgid ""
 "WP-CLI is not available on this server. Backups will use chunked PHP "
 "processing."
 msgstr ""
 
-#: includes/Plugin.php:1454
+#: includes/Plugin.php:2175
 msgid "WP-CLI not detected."
 msgstr ""
 
-#: partials/dashboard.php:1051
+#: partials/dashboard.php:1611
 msgid "WP-CLI Path"
 msgstr ""
 
-#: partials/dashboard.php:587
+#: partials/dashboard.php:879
 msgid "WP-CLI pre-installed, accessible via SSH"
 msgstr ""
 
-#: partials/dashboard.php:71
+#: partials/dashboard.php:106
 msgid "You can now use Google Drive as your backup storage provider."
 msgstr ""
 
-#: oauth-callback.php:17
-msgid "You do not have permission to access this page."
-msgstr ""
-
-#: includes/Plugin.php:1559 includes/Plugin.php:1642 includes/Plugin.php:1969
+#: includes/Plugin.php:2280 includes/Plugin.php:2574 includes/Plugin.php:2915
 msgid "You do not have sufficient permissions"
 msgstr ""
 
-#: includes/Plugin.php:309 includes/Plugin.php:345
+#: includes/Plugin.php:412 includes/Plugin.php:614
 msgid "You do not have sufficient permissions to access this page."
 msgstr ""
 
-#: includes/Plugin.php:583 includes/Plugin.php:631 includes/Plugin.php:676
-#: includes/Plugin.php:696 includes/Plugin.php:777 includes/Plugin.php:817
-#: includes/Plugin.php:917 includes/Plugin.php:1252 includes/Plugin.php:1305
-#: includes/Plugin.php:1333 includes/Plugin.php:1366 includes/Plugin.php:1414
-#: includes/Plugin.php:1477 includes/Plugin.php:1507 includes/Plugin.php:1536
-#: includes/Plugin.php:1852 includes/Plugin.php:1874 includes/Plugin.php:1899
-#: includes/Plugin.php:1922 includes/Plugin.php:1942
+#: includes/Plugin.php:870 includes/Plugin.php:960 includes/Plugin.php:1011
+#: includes/Plugin.php:1045 includes/Plugin.php:1143 includes/Plugin.php:1224
+#: includes/Plugin.php:1264 includes/Plugin.php:1364 includes/Plugin.php:1802
+#: includes/Plugin.php:1832 includes/Plugin.php:1867 includes/Plugin.php:1894
+#: includes/Plugin.php:1929 includes/Plugin.php:2015 includes/Plugin.php:2087
+#: includes/Plugin.php:2135 includes/Plugin.php:2198 includes/Plugin.php:2228
+#: includes/Plugin.php:2257 includes/Plugin.php:2798 includes/Plugin.php:2820
+#: includes/Plugin.php:2845 includes/Plugin.php:2868 includes/Plugin.php:2888
 msgid "You do not have sufficient permissions to perform this action"
 msgstr ""
 
-#: includes/Plugin.php:1709
+#: includes/Plugin.php:923
+msgid "You do not have sufficient permissions to perform this action."
+msgstr ""
+
+#: includes/Plugin.php:2050 includes/Plugin.php:2728
 msgid "You do not have sufficient permissions."
 msgstr ""
 
-#: partials/dashboard.php:614
+#: includes/Features/Scheduler.php:211
+msgid ""
+"You have reached the maximum number of schedules. Upgrade to BackupEase Pro "
+"for unlimited schedules."
+msgstr ""
+
+#: partials/dashboard.php:904
 msgid ""
 "You should see WP-CLI version information. Once installed, refresh this page "
 "to see if BackupEase detects it."
 msgstr ""
 
-#: includes/Plugin.php:1808 partials/dashboard.php:343
+#: partials/dashboard.php:128
+msgid ""
+"Your authorization has been revoked. This typically happens after changing "
+"your Google password or manually revoking app access. Click \"Reconnect "
+"Google Drive\" in the Settings tab to re-authorize. If the error reappears, "
+"go to Google Account → Security → Third-party apps with account access, "
+"remove the old BackupEase entry, then reconnect."
+msgstr ""
+
+#: partials/dashboard.php:92
+msgid ""
+"Your Google account has not revoked access to the app (check Google Account "
+"→ Security → Third-party apps with account access)."
+msgstr ""
+
+#: partials/dashboard.php:1781
+msgid ""
+"Your Google account has not revoked app access (Google Account → Security → "
+"Third-party apps with account access)."
+msgstr ""
+
+#: partials/dashboard.php:138
+msgid ""
+"Your WordPress login session could not be verified during the Google "
+"redirect. Please log out, log back in to WordPress as an Administrator, then "
+"return to the Settings tab and reconnect Google Drive."
+msgstr ""
+
+#: partials/dashboard.php:414 partials/recent-backups-table.php:108
 msgid "ZIP"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:368
-#: includes/Backup/ArchiveBuilder.php:505
-#: includes/Backup/ArchiveBuilder.php:662
-#: includes/Backup/ArchiveBuilder.php:766
+#: includes/Backup/ArchiveBuilder.php:528
+#: includes/Backup/ArchiveBuilder.php:659
+#: includes/Backup/ArchiveBuilder.php:807
+#: includes/Backup/ArchiveBuilder.php:911
 msgid "ZipArchive extension is not available"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:304
+#: includes/Backup/ArchiveBuilder.php:464
 msgid "ZipArchive extension is not available. Please enable it in PHP."
 msgstr ""
 
-#: partials/dashboard.php:622
+#: partials/dashboard.php:796 partials/dashboard.php:800
+#: partials/dashboard.php:807 partials/dashboard.php:811
+msgid "—"
+msgstr ""
+
+#: partials/dashboard.php:912
 msgid "☁️ Works smoothly with Cloudflare and other proxies"
 msgstr ""
 
-#: partials/dashboard.php:618
+#: partials/dashboard.php:908
 msgid "⚡ Significantly faster backup creation"
 msgstr ""
 
-#: includes/Plugin.php:457
+#: includes/Plugin.php:727
 msgid "⚡ Upgrade to Pro"
 msgstr ""
 
-#: partials/dashboard.php:620
+#: partials/dashboard.php:910
 msgid "💾 Better memory management for large sites"
 msgstr ""
 
-#: partials/dashboard.php:621
+#: partials/dashboard.php:911
 msgid "🔄 Background processing capability"
 msgstr ""
 
-#: partials/dashboard.php:619
+#: partials/dashboard.php:909
 msgid "🚀 No PHP timeout limitations"
 msgstr ""

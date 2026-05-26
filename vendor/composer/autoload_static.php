@@ -21,6 +21,25 @@ class ComposerStaticInit3440b3b860b6af8d67b726735da4ae5a
     );
 
     public static $classMap = array (
+        'BackupEase\\BackupEngine' => __DIR__ . '/../..' . '/includes/BackupEngine.php',
+        'BackupEase\\BackupHistory' => __DIR__ . '/../..' . '/includes/BackupHistory.php',
+        'BackupEase\\Backup\\ArchiveBuilder' => __DIR__ . '/../..' . '/includes/Backup/ArchiveBuilder.php',
+        'BackupEase\\Backup\\CompressionInterface' => __DIR__ . '/../..' . '/includes/Backup/CompressionInterface.php',
+        'BackupEase\\Backup\\DatabaseDumper' => __DIR__ . '/../..' . '/includes/Backup/DatabaseDumper.php',
+        'BackupEase\\CLI\\BackupCommand' => __DIR__ . '/../..' . '/includes/CLI/BackupCommand.php',
+        'BackupEase\\Features' => __DIR__ . '/../..' . '/includes/Features.php',
+        'BackupEase\\Features\\Exclusions' => __DIR__ . '/../..' . '/includes/Features/Exclusions.php',
+        'BackupEase\\Features\\Scheduler' => __DIR__ . '/../..' . '/includes/Features/Scheduler.php',
+        'BackupEase\\FileHandler' => __DIR__ . '/../..' . '/includes/FileHandler.php',
+        'BackupEase\\Icons' => __DIR__ . '/../..' . '/includes/Icons.php',
+        'BackupEase\\Logger' => __DIR__ . '/../..' . '/includes/Logger.php',
+        'BackupEase\\Paths' => __DIR__ . '/../..' . '/includes/Paths.php',
+        'BackupEase\\Plugin' => __DIR__ . '/../..' . '/includes/Plugin.php',
+        'BackupEase\\ServerCapabilities' => __DIR__ . '/../..' . '/includes/ServerCapabilities.php',
+        'BackupEase\\StorageProviders\\GoogleDrive' => __DIR__ . '/../..' . '/includes/StorageProviders/GoogleDrive.php',
+        'BackupEase\\StorageProviders\\GoogleDriveAPI' => __DIR__ . '/../..' . '/includes/StorageProviders/GoogleDriveAPI.php',
+        'BackupEase\\StorageProviders\\StorageInterface' => __DIR__ . '/../..' . '/includes/StorageProviders/StorageInterface.php',
+        'BackupEase\\UiIcons' => __DIR__ . '/../..' . '/includes/UiIcons.php',
         'Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
     );
 

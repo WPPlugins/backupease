@@ -133,9 +133,19 @@ class DatabaseDumper {
 			);
 		}
 
-		$settings        = \BackupEase\Plugin::get_settings();
-		$wpcli_path      = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : 'wp';
-		$excluded_tables = ! empty( $settings['excluded_tables'] ) && is_array( $settings['excluded_tables'] ) ? $settings['excluded_tables'] : [];
+		$settings   = \BackupEase\Plugin::get_settings();
+		$wpcli_path = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : 'wp';
+
+		// Prefer per-run excluded tables persisted to state by BackupEngine::start_backup().
+		// Fall back to global settings for manual backups (legacy behaviour).
+		$run_state = \BackupEase\BackupEngine::get_instance()->get_state();
+		if ( is_array( $run_state ) && array_key_exists( 'excluded_tables', $run_state ) ) {
+			$excluded_tables = is_array( $run_state['excluded_tables'] ) ? $run_state['excluded_tables'] : [];
+		} elseif ( ! empty( $settings['excluded_tables'] ) && is_array( $settings['excluded_tables'] ) ) {
+			$excluded_tables = $settings['excluded_tables'];
+		} else {
+			$excluded_tables = [];
+		}
 
 		// Resolve the PHP CLI binary. On CGI/FastCGI servers the default PHP binary
 		// uses the wrong SAPI, so WP-CLI (and its internal `wp db export`) must be
@@ -177,7 +187,7 @@ class DatabaseDumper {
 			escapeshellarg( $php_cli ),
 			escapeshellarg( $wpcli_path ),
 			escapeshellarg( $this->output_file ),
-			escapeshellarg( \BackupEase\Paths::get_site_root() )
+			escapeshellarg( ABSPATH )
 		);
 
 		if ( ! empty( $dump_binary ) ) {
@@ -658,8 +668,15 @@ class DatabaseDumper {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$this->tables = $wpdb->get_col( 'SHOW TABLES' );
 
-		// Filter out any tables the user has chosen to exclude
-		$excluded_tables = \BackupEase\Plugin::get_settings( 'excluded_tables' );
+		// Filter out any tables the user has chosen to exclude.
+		// Prefer per-run excluded tables persisted to state by BackupEngine::start_backup();
+		// fall back to the global Manual-Backup setting for legacy code paths.
+		$run_state = \BackupEase\BackupEngine::get_instance()->get_state();
+		if ( is_array( $run_state ) && array_key_exists( 'excluded_tables', $run_state ) ) {
+			$excluded_tables = is_array( $run_state['excluded_tables'] ) ? $run_state['excluded_tables'] : [];
+		} else {
+			$excluded_tables = \BackupEase\Plugin::get_settings( 'excluded_tables' );
+		}
 		if ( ! empty( $excluded_tables ) && is_array( $excluded_tables ) ) {
 			$this->tables = array_values( array_diff( $this->tables, $excluded_tables ) );
 		}

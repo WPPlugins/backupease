@@ -86,6 +86,10 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_trigger', $data['trigger'] );
 		}
 
+		if ( isset( $data['label'] ) && '' !== $data['label'] ) {
+			update_post_meta( $post_id, '_backupease_label', sanitize_text_field( $data['label'] ) );
+		}
+
 		if ( isset( $data['db_file'] ) ) {
 			update_post_meta( $post_id, '_backupease_db_file', $data['db_file'] );
 
@@ -189,6 +193,7 @@ class BackupHistory {
 				'completed_at'            => $meta['_backupease_completed_at'][0] ?? '',
 				'method'                  => $meta['_backupease_method'][0] ?? '',
 				'trigger'                 => $meta['_backupease_trigger'][0] ?? 'manual',
+				'label'                   => $meta['_backupease_label'][0] ?? '',
 				'db_file'                 => $db_file,
 				'zip_file'                => $zip_file,
 				'db_size'                 => $meta['_backupease_db_size'][0] ?? 0,
@@ -382,7 +387,7 @@ class BackupHistory {
 	 * @return array { count: int, size: int }
 	 */
 	public static function get_orphaned_files_info(): array {
-		$staging_dir = \BackupEase\FileHandler::get_instance()->get_staging_dir();
+		$staging_dir = Paths::get_staging_dir();
 		$count       = 0;
 		$total_size  = 0;
 
@@ -436,7 +441,7 @@ class BackupHistory {
 	 * @return array { count: int, size: int } Number of files deleted and total bytes freed.
 	 */
 	private static function cleanup_orphaned_files(): array {
-		$staging_dir = \BackupEase\FileHandler::get_instance()->get_staging_dir();
+		$staging_dir = Paths::get_staging_dir();
 		$deleted     = 0;
 		$total_size  = 0;
 
@@ -610,8 +615,14 @@ class BackupHistory {
 			$storage_locations = [ 'local' ];
 		}
 
-		// Remove provider from storage locations
+		// Remove provider from storage locations (persisted only on success below).
 		$storage_locations = array_diff( $storage_locations, [ $provider ] );
+
+		// Track failure state. If the remote delete fails, we still try to
+		// clean up the local record at the end — but only if no surviving
+		// copies of this backup remain anywhere.
+		$delete_failed = false;
+		$failure_error = null; // WP_Error|null
 
 		if ( 'local' === $provider ) {
 			// Delete local files
@@ -632,7 +643,6 @@ class BackupHistory {
 			$zip_file_id = get_post_meta( $post_id, '_backupease_googledrive_zip_file_id', true );
 
 			if ( ! empty( $db_file_id ) || ! empty( $zip_file_id ) ) {
-				// Initialize Google Drive API
 				try {
 					$settings = Plugin::get_settings();
 					$drive    = new \BackupEase\StorageProviders\GoogleDrive();
@@ -650,29 +660,51 @@ class BackupHistory {
 
 					if ( is_wp_error( $auth_result ) ) {
 						Logger::error( 'Failed to authenticate with Google Drive for deletion: ' . $auth_result->get_error_message() );
-						return false;
-					}
-
-					// Delete database file from Google Drive
-					if ( ! empty( $db_file_id ) ) {
-						$result = $drive->delete_file( $db_file_id );
-						if ( is_wp_error( $result ) ) {
-							Logger::error( 'Failed to delete database file from Google Drive: ' . $result->get_error_message() );
-							return false;
+						$delete_failed = true;
+						$failure_error = $auth_result;
+					} else {
+						// Delete database file from Google Drive
+						if ( ! empty( $db_file_id ) ) {
+							$result = $drive->delete_file( $db_file_id );
+							if ( is_wp_error( $result ) ) {
+								if ( 'not_found' === $result->get_error_code() ) {
+									// File is already gone — desired end-state already holds.
+									Logger::info( sprintf(
+										'Database file already absent from Google Drive (post #%d): %s',
+										$post_id,
+										$result->get_error_message()
+									) );
+								} else {
+									Logger::error( 'Failed to delete database file from Google Drive: ' . $result->get_error_message() );
+									$delete_failed = true;
+									$failure_error = $result;
+								}
+							}
 						}
-					}
 
-					// Delete zip file from Google Drive
-					if ( ! empty( $zip_file_id ) ) {
-						$result = $drive->delete_file( $zip_file_id );
-						if ( is_wp_error( $result ) ) {
-							Logger::error( 'Failed to delete zip file from Google Drive: ' . $result->get_error_message() );
-							return false;
+						// Delete zip file from Google Drive
+						if ( ! empty( $zip_file_id ) ) {
+							$result = $drive->delete_file( $zip_file_id );
+							if ( is_wp_error( $result ) ) {
+								if ( 'not_found' === $result->get_error_code() ) {
+									// File is already gone — desired end-state already holds.
+									Logger::info( sprintf(
+										'Zip file already absent from Google Drive (post #%d): %s',
+										$post_id,
+										$result->get_error_message()
+									) );
+								} else {
+									Logger::error( 'Failed to delete zip file from Google Drive: ' . $result->get_error_message() );
+									$delete_failed = true;
+									$failure_error = $result;
+								}
+							}
 						}
 					}
 				} catch ( \Exception $e ) {
 					Logger::error( 'Exception while deleting from Google Drive: ' . $e->getMessage() );
-					return false;
+					$delete_failed = true;
+					$failure_error = new \WP_Error( 'delete_failed', $e->getMessage() );
 				}
 			}
 		} else {
@@ -680,19 +712,56 @@ class BackupHistory {
 			 * Allow Pro/extensions to handle deletion for non-core storage providers.
 			 *
 			 * Return null to indicate the provider is not handled, true on success,
-			 * or false to signal a deletion failure.
+			 * false to signal a deletion failure, or a WP_Error for a typed failure
+			 * (use code 'not_found' to signal "the file is already absent on the
+			 * provider" — that is treated as success).
 			 *
-			 * @param null|bool $handled  null = not handled, true = success, false = failure.
-			 * @param int       $post_id  Backup post ID.
-			 * @param string    $provider Storage provider slug (e.g. 'sftp', 'ftp').
+			 * @param null|bool|\WP_Error $handled  null = not handled, true = success,
+			 *                                      false / WP_Error = failure.
+			 * @param int                 $post_id  Backup post ID.
+			 * @param string              $provider Storage provider slug (e.g. 'sftp', 'ftp').
 			 */
 			$handled = apply_filters( 'backupease_delete_from_provider', null, $post_id, $provider );
 			if ( is_wp_error( $handled ) ) {
-				return $handled;
+				if ( 'not_found' === $handled->get_error_code() ) {
+					Logger::info( sprintf(
+						'Backup #%d already absent from %s: %s',
+						$post_id,
+						$provider,
+						$handled->get_error_message()
+					) );
+				} else {
+					$delete_failed = true;
+					$failure_error = $handled;
+				}
+			} elseif ( false === $handled ) {
+				$delete_failed = true;
+				/* translators: %s: storage provider slug */
+				$failure_error = new \WP_Error( 'delete_failed', sprintf( __( 'Failed to delete backup from %s', 'backupease' ), $provider ) );
 			}
-			if ( false === $handled ) {
-				return false;
+		}
+
+		// If the remote delete failed, fall back to checking whether the
+		// backup record is now an orphan (no usable copies anywhere). If it
+		// is, clean up the record so the user is not stuck with a dangling
+		// row that points at files which no longer exist; otherwise surface
+		// the original error so the user can retry.
+		if ( $delete_failed ) {
+			if ( self::has_surviving_copies( $post_id, $storage_locations ) ) {
+				return $failure_error instanceof \WP_Error ? $failure_error : false;
 			}
+
+			Logger::info( sprintf(
+				'Backup #%d has no surviving copies after failed deletion from %s — removing orphaned record.',
+				$post_id,
+				$provider
+			) );
+
+			clean_post_cache( $post_id );
+			wp_delete_post( $post_id, true );
+			clean_post_cache( $post_id );
+
+			return ! ( get_post( $post_id ) instanceof \WP_Post );
 		}
 
 		// If no storage locations left, delete the entire backup record.
@@ -712,6 +781,39 @@ class BackupHistory {
 		// Update storage locations metadata
 		update_post_meta( $post_id, '_backupease_storage_locations', $storage_locations );
 		return true;
+	}
+
+	/**
+	 * Determine whether a backup record still has at least one usable copy
+	 * either on a remote provider or as a local file on disk.
+	 *
+	 * @param int   $post_id                     Backup post ID.
+	 * @param array $remaining_storage_locations Storage locations still claimed
+	 *                                           after the current delete attempt
+	 *                                           (i.e. without the provider being
+	 *                                           deleted from).
+	 *
+	 * @return bool True if at least one copy still exists, false if the record
+	 *              is an orphan that can be safely removed.
+	 */
+	private static function has_surviving_copies( int $post_id, array $remaining_storage_locations ): bool {
+		if ( ! empty( $remaining_storage_locations ) ) {
+			// Another remote provider still claims a copy.
+			return true;
+		}
+
+		$db_file  = get_post_meta( $post_id, '_backupease_db_file', true );
+		$zip_file = get_post_meta( $post_id, '_backupease_zip_file', true );
+
+		if ( $db_file && file_exists( $db_file ) ) {
+			return true;
+		}
+
+		if ( $zip_file && file_exists( $zip_file ) ) {
+			return true;
+		}
+
+		return false;
 	}
 
 	/**

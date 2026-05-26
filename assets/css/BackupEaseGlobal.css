@@ -1,9 +1,12 @@
 /**
  * BackupEase Global Styles
- * Applied to all admin pages
+ *
+ * Loaded on every WP-admin page (not only the plugin's own page).
+ * Keep this stylesheet small — it touches global WP chrome.
  */
 
-/* Menu icon */
+
+/* Sidebar menu icon — keep it crisp on the moss-tinted hover state. */
 .toplevel_page_backupease .wp-menu-image img {
 	max-width: 22px;
 	max-height: 22px;
@@ -11,6 +14,8 @@
 	opacity: 1 !important;
 }
 
+
+/* Plugin row marker on the Plugins screen */
 tr[data-plugin="backupease/backupease.php"] .plugin-title strong::before,
 tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before {
 	content: "";
@@ -18,13 +23,13 @@ tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before
 	width: 20px;
 	height: 20px;
 	margin: -4px 5px 0 0;
-	background: url(../img/backupease-logo.png) no-repeat center center;
+	background: url( ../img/backupease-logo.png ) no-repeat center center;
 	background-size: contain;
 	vertical-align: middle;
 }
 
 [dir="rtl"] tr[data-plugin="backupease/backupease.php"] .plugin-title strong::before,
-[dir="rtl"] tr[data-plugin="backupease-pro/backupease.php-pro"] .plugin-title strong::before {
+[dir="rtl"] tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before {
 	margin: -4px 0 0 5px;
 }
 

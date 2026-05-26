@@ -388,13 +388,17 @@ class GoogleDriveAPI {
 		$status_code = wp_remote_retrieve_response_code( $response );
 
 		if ( 204 !== $status_code ) {
-			$body = wp_remote_retrieve_body( $response );
-			$data = json_decode( $body, true );
+			$body    = wp_remote_retrieve_body( $response );
+			$data    = json_decode( $body, true );
+			$message = $data['error']['message'] ?? __( 'Delete failed', 'backupease' );
 
-			return new WP_Error(
-				'delete_failed',
-				$data['error']['message'] ?? __( 'Delete failed', 'backupease' )
-			);
+			// 404 Not Found / 410 Gone — file is already absent from Google Drive,
+			// callers can treat this as a successful deletion.
+			if ( 404 === $status_code || 410 === $status_code ) {
+				return new WP_Error( 'not_found', $message, [ 'status' => $status_code ] );
+			}
+
+			return new WP_Error( 'delete_failed', $message, [ 'status' => $status_code ] );
 		}
 
 		return true;

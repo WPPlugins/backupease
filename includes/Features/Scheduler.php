@@ -3,15 +3,40 @@ namespace BackupEase\Features;
 
 use BackupEase\BackupEngine;
 use BackupEase\Plugin;
+use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
 
 /**
  * Scheduler Feature Class - Singleton Pattern
- * Handles automated backup scheduling via WordPress cron
+ * Handles automated backup scheduling via WordPress cron.
+ *
+ * Multi-schedule model: schedules are stored as an array under the
+ * `backupease_schedules` option, keyed by id. Each schedule gets its
+ * own cron event hook `backupease_scheduled_backup_{id}`.
+ *
+ * Cap is 1 schedule on Free; lifted when the Pro plugin defines
+ * BACKUPEASE_PRO_VERSION (or via the `backupease_max_schedules` filter).
  */
 final class Scheduler {
 	private static ?Scheduler $instance = null;
+
+	/**
+	 * Option name for the schedules collection.
+	 */
+	private const OPTION_KEY = 'backupease_schedules';
+
+	/**
+	 * Cron hook prefix; the schedule id is appended.
+	 */
+	private const HOOK_PREFIX = 'backupease_scheduled_backup_';
+
+	/**
+	 * Allowed storage destination slugs in the Free plugin.
+	 *
+	 * @var string[]
+	 */
+	private const ALLOWED_STORAGE = [ 'local', 'googledrive' ];
 
 	/**
 	 * Prevents cloning of the singleton instance
@@ -60,8 +85,11 @@ final class Scheduler {
 		// Register custom cron schedules
 		add_filter( 'cron_schedules', [ $this, 'register_schedules' ] );
 
-		// Register cron callback
-		add_action( 'backupease_scheduled_backup', [ $this, 'handle_scheduled_backup' ] );
+		// Register a cron callback for each saved schedule.
+		$this->register_cron_callbacks();
+
+		// Legacy hook still listens (only fires if a stale event survived migration).
+		add_action( 'backupease_scheduled_backup', [ $this, 'handle_legacy_scheduled_backup' ] );
 
 		// Send notification + run cleanup after the backup actually completes
 		add_action( 'backupease_after_backup_complete', [ $this, 'handle_backup_complete_notification' ], 20, 2 );
@@ -74,6 +102,23 @@ final class Scheduler {
 
 		if ( ! wp_next_scheduled( 'backupease_cleanup_downloads' ) ) {
 			wp_schedule_event( time(), 'twicedaily', 'backupease_cleanup_downloads' );
+		}
+	}
+
+	/**
+	 * Wire up the per-schedule cron action handlers.
+	 *
+	 * @return void
+	 */
+	private function register_cron_callbacks(): void {
+		foreach ( array_keys( $this->get_all_schedules() ) as $id ) {
+			$schedule_id = (string) $id;
+			add_action(
+				self::HOOK_PREFIX . $schedule_id,
+				function () use ( $schedule_id ): void {
+					$this->run_schedule( $schedule_id );
+				}
+			);
 		}
 	}
 
@@ -104,97 +149,435 @@ final class Scheduler {
 		return $schedules;
 	}
 
+	// ─────────────────────────────────────────────────────
+	// Multi-schedule public API
+	// ─────────────────────────────────────────────────────
+
 	/**
-	 * Schedule a backup
+	 * Maximum number of schedules permitted.
 	 *
-	 * @param string $frequency Frequency: daily, weekly, monthly
-	 * @param string $time      Time of day in 24h format (e.g., '02:00')
+	 * Free plugin defaults to 1; lifted when Pro is active or when the
+	 * `backupease_max_schedules` filter returns a higher number.
 	 *
-	 * @return bool True on success, false on failure
+	 * @return int
 	 */
-	public function schedule_backup( string $frequency = 'daily', string $time = '02:00', ?int $day = null ): bool {
-		// Unschedule any existing backup first
-		$this->unschedule_backup();
-
-		// Validate frequency — allow Pro/extensions to register additional frequencies
-		$valid_frequencies = apply_filters( 'backupease_valid_schedule_frequencies', [ 'daily', 'weekly', 'monthly' ] );
-		if ( ! in_array( $frequency, $valid_frequencies, true ) ) {
-			return false;
+	public function get_max_schedules(): int {
+		if ( Plugin::is_pro_active() ) {
+			return PHP_INT_MAX;
 		}
 
-		// Calculate first run timestamp
-		$timestamp = $this->calculate_next_run( $time, $frequency, $day );
+		$max = (int) apply_filters( 'backupease_max_schedules', 1 );
 
-		// Schedule the event
-		$scheduled = wp_schedule_event( $timestamp, $frequency, 'backupease_scheduled_backup' );
-
-		if ( false !== $scheduled ) {
-			\BackupEase\Logger::info( sprintf( 'Scheduled backup created: %s at %s', $frequency, $time ) );
-		}
-
-		return false !== $scheduled;
+		return $max < 1 ? 1 : $max;
 	}
 
 	/**
-	 * Unschedule all backups
+	 * Get all saved schedules.
 	 *
-	 * @return void
+	 * @return array<string,array<string,mixed>>
 	 */
-	public function unschedule_backup(): void {
-		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
-		\BackupEase\Logger::info( 'Scheduled backup removed' );
+	public function get_all_schedules(): array {
+		$schedules = get_option( self::OPTION_KEY, [] );
+
+		return is_array( $schedules ) ? $schedules : [];
 	}
 
 	/**
-	 * Handle scheduled backup execution
+	 * Get a single schedule by id.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	public function get_schedule( string $id ): ?array {
+		$schedules = $this->get_all_schedules();
+
+		return $schedules[ $id ] ?? null;
+	}
+
+	/**
+	 * Create a new schedule.
+	 *
+	 * @param array<string,mixed> $data Raw schedule data (already capability-checked).
+	 *
+	 * @return string|WP_Error Newly created schedule id on success.
+	 */
+	public function create_schedule( array $data ) {
+		$schedules = $this->get_all_schedules();
+
+		if ( count( $schedules ) >= $this->get_max_schedules() ) {
+			return new WP_Error(
+				'schedule_limit_reached',
+				esc_html__( 'You have reached the maximum number of schedules. Upgrade to BackupEase Pro for unlimited schedules.', 'backupease' )
+			);
+		}
+
+		$entry = $this->normalise_entry( $data );
+		if ( is_wp_error( $entry ) ) {
+			return $entry;
+		}
+
+		$id                = $this->generate_id( $schedules );
+		$entry['id']         = $id;
+		$entry['created_at'] = time();
+
+		$schedules[ $id ] = $entry;
+		update_option( self::OPTION_KEY, $schedules );
+
+		// Make the cron action callable for this id from now on.
+		add_action(
+			self::HOOK_PREFIX . $id,
+			function () use ( $id ): void {
+				$this->run_schedule( $id );
+			}
+		);
+
+		if ( $entry['enabled'] ) {
+			$this->schedule_cron_event( $id, $entry );
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Schedule "%s" created (id %s)', $entry['name'], $id ) );
+
+		return $id;
+	}
+
+	/**
+	 * Update an existing schedule.
+	 *
+	 * @param string              $id   Schedule id.
+	 * @param array<string,mixed> $data Updated fields.
+	 *
+	 * @return true|WP_Error
+	 */
+	public function update_schedule( string $id, array $data ) {
+		$schedules = $this->get_all_schedules();
+		if ( ! isset( $schedules[ $id ] ) ) {
+			return new WP_Error( 'schedule_not_found', esc_html__( 'Schedule not found.', 'backupease' ) );
+		}
+
+		$existing = $schedules[ $id ];
+		$merged   = array_merge( $existing, $data );
+
+		$entry = $this->normalise_entry( $merged );
+		if ( is_wp_error( $entry ) ) {
+			return $entry;
+		}
+
+		$entry['id']         = $id;
+		$entry['created_at'] = (int) ( $existing['created_at'] ?? time() );
+
+		$schedules[ $id ] = $entry;
+		update_option( self::OPTION_KEY, $schedules );
+
+		// Always re-schedule cron so frequency/time/day/enabled changes take effect.
+		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		if ( $entry['enabled'] ) {
+			$this->schedule_cron_event( $id, $entry );
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Schedule "%s" updated (id %s)', $entry['name'], $id ) );
+
+		return true;
+	}
+
+	/**
+	 * Delete a schedule and unschedule its cron event.
+	 *
+	 * @param string $id Schedule id.
 	 *
 	 * @return void
 	 */
-	public function handle_scheduled_backup(): void {
-		\BackupEase\Logger::info( 'Scheduled backup triggered' );
+	public function delete_schedule( string $id ): void {
+		$schedules = $this->get_all_schedules();
 
-		// Get BackupEngine instance
+		if ( ! isset( $schedules[ $id ] ) ) {
+			return;
+		}
+
+		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+
+		unset( $schedules[ $id ] );
+		update_option( self::OPTION_KEY, $schedules );
+
+		\BackupEase\Logger::info( sprintf( 'Schedule deleted (id %s)', $id ) );
+	}
+
+	/**
+	 * Toggle a schedule enabled/disabled.
+	 *
+	 * @param string $id      Schedule id.
+	 * @param bool   $enabled Desired state.
+	 *
+	 * @return true|WP_Error
+	 */
+	public function toggle_schedule( string $id, bool $enabled ) {
+		$schedules = $this->get_all_schedules();
+		if ( ! isset( $schedules[ $id ] ) ) {
+			return new WP_Error( 'schedule_not_found', esc_html__( 'Schedule not found.', 'backupease' ) );
+		}
+
+		$schedules[ $id ]['enabled'] = $enabled;
+		update_option( self::OPTION_KEY, $schedules );
+
+		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		if ( $enabled ) {
+			$this->schedule_cron_event( $id, $schedules[ $id ] );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Get next-run timestamp for a specific schedule.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return int|false UTC timestamp or false if not scheduled.
+	 */
+	public function get_next_run( string $id ) {
+		return wp_next_scheduled( self::HOOK_PREFIX . $id );
+	}
+
+	/**
+	 * Run a single schedule by id (cron callback target).
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return void
+	 */
+	public function run_schedule( string $id ): void {
+		$schedule = $this->get_schedule( $id );
+
+		if ( null === $schedule ) {
+			\BackupEase\Logger::warning( sprintf( 'Schedule cron fired for missing id %s', $id ) );
+
+			return;
+		}
+
+		if ( empty( $schedule['enabled'] ) ) {
+			\BackupEase\Logger::info( sprintf( 'Schedule "%s" cron fired while disabled — skipping', $schedule['name'] ?? $id ) );
+
+			return;
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Scheduled backup triggered: %s (id %s)', $schedule['name'] ?? $id, $id ) );
+
+		$storage_destinations = ! empty( $schedule['storage_destinations'] ) ? (array) $schedule['storage_destinations'] : [ 'local' ];
+		$include_db           = ! empty( $schedule['include_db'] );
+		$include_files        = ! empty( $schedule['include_files'] );
+
+		// Safety: never run a backup that excludes both content types.
+		if ( ! $include_db && ! $include_files ) {
+			\BackupEase\Logger::warning( sprintf( 'Schedule "%s" has no content selected — skipping run', $schedule['name'] ?? $id ) );
+
+			return;
+		}
+
 		$engine = BackupEngine::get_instance();
 
-		// Get storage destinations from schedule-specific settings (fall back to global)
-		$settings             = Plugin::get_settings();
-		$storage_destinations = [];
+		// Forward per-schedule exclusions (file paths and DB tables) so this run uses
+		// the schedule's own exclusion set instead of the global Manual-Backup settings.
+		// Always pass the keys so BackupEngine knows to use per-run mode (an empty list
+		// still combines with DEFAULT_EXCLUSIONS for safety).
+		$options = [
+			'exclusions'      => isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [],
+			'excluded_tables' => isset( $schedule['excluded_tables'] ) ? (array) $schedule['excluded_tables'] : [],
+			'schedule_id'     => $id,
+		];
 
-		$use_local = isset( $settings['schedule_storage_local'] )
-			? (bool) $settings['schedule_storage_local']
-			: ! empty( $settings['storage_local'] );
-
-		$use_gd = isset( $settings['schedule_storage_googledrive'] )
-			? (bool) $settings['schedule_storage_googledrive']
-			: ! empty( $settings['storage_googledrive'] );
-
-		if ( $use_local ) {
-			$storage_destinations[] = 'local';
-		}
-		if ( $use_gd ) {
-			$storage_destinations[] = 'googledrive';
-		}
-
-		// Default to local if no destinations configured
-		if ( empty( $storage_destinations ) ) {
-			$storage_destinations = [ 'local' ];
-		}
-
-		$include_db    = isset( $settings['schedule_include_db'] )    ? (bool) $settings['schedule_include_db']    : true;
-		$include_files = isset( $settings['schedule_include_files'] ) ? (bool) $settings['schedule_include_files'] : true;
-
-		// Start backup with configured destinations and content flags.
-		// For WP-CLI mode this only launches the background process — the backup
-		// has not completed yet. Notification and cleanup are deferred to the
-		// backupease_after_backup_complete action (see handle_backup_complete_notification).
-		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'scheduled' );
+		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'scheduled', '', $options );
 
 		if ( is_wp_error( $result ) ) {
 			\BackupEase\Logger::error( 'Scheduled backup failed to start: ' . $result->get_error_message() );
 
-			// Send failure notification immediately since the backup never started
+			// Send failure notification immediately since the backup never started.
 			$this->send_notification( $result );
 		}
+	}
+
+	// ─────────────────────────────────────────────────────
+	// Compat shims (legacy single-schedule callers)
+	// ─────────────────────────────────────────────────────
+
+	/**
+	 * Legacy hook handler — only fires if a stale event survived migration.
+	 *
+	 * @return void
+	 */
+	public function handle_legacy_scheduled_backup(): void {
+		\BackupEase\Logger::warning( 'Legacy backupease_scheduled_backup event fired; clearing.' );
+		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
+	}
+
+	/**
+	 * Whether at least one enabled schedule exists.
+	 *
+	 * @return bool
+	 */
+	public function is_scheduled(): bool {
+		foreach ( $this->get_all_schedules() as $schedule ) {
+			if ( ! empty( $schedule['enabled'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Earliest next-run timestamp across all enabled schedules.
+	 *
+	 * @return int|false
+	 */
+	public function get_next_scheduled() {
+		$earliest = false;
+
+		foreach ( array_keys( $this->get_all_schedules() ) as $id ) {
+			$next = wp_next_scheduled( self::HOOK_PREFIX . $id );
+			if ( false === $next ) {
+				continue;
+			}
+			if ( false === $earliest || $next < $earliest ) {
+				$earliest = $next;
+			}
+		}
+
+		return $earliest;
+	}
+
+	// ─────────────────────────────────────────────────────
+	// Internals
+	// ─────────────────────────────────────────────────────
+
+	/**
+	 * Validate and normalise a schedule entry.
+	 *
+	 * @param array<string,mixed> $data Raw input.
+	 *
+	 * @return array<string,mixed>|WP_Error
+	 */
+	private function normalise_entry( array $data ) {
+		$name = isset( $data['name'] ) ? sanitize_text_field( (string) $data['name'] ) : '';
+		if ( '' === $name ) {
+			$name = __( 'Backup Schedule', 'backupease' );
+		}
+
+		$valid_frequencies = apply_filters( 'backupease_valid_schedule_frequencies', [ 'daily', 'weekly', 'monthly' ] );
+		$frequency         = isset( $data['frequency'] ) ? (string) $data['frequency'] : 'daily';
+		if ( ! in_array( $frequency, $valid_frequencies, true ) ) {
+			return new WP_Error( 'invalid_frequency', esc_html__( 'Invalid frequency.', 'backupease' ) );
+		}
+
+		$time = isset( $data['time'] ) ? (string) $data['time'] : '02:00';
+		if ( ! preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', $time ) ) {
+			return new WP_Error( 'invalid_time', esc_html__( 'Time must be in HH:MM 24-hour format.', 'backupease' ) );
+		}
+
+		$day_of_week = isset( $data['day_of_week'] ) ? (int) $data['day_of_week'] : 1;
+		if ( $day_of_week < 0 || $day_of_week > 6 ) {
+			$day_of_week = 1;
+		}
+
+		$include_db    = ! empty( $data['include_db'] );
+		$include_files = ! empty( $data['include_files'] );
+		if ( ! $include_db && ! $include_files ) {
+			return new WP_Error( 'invalid_content', esc_html__( 'Select at least one of Database or Files.', 'backupease' ) );
+		}
+
+		$raw_storage = isset( $data['storage_destinations'] ) ? (array) $data['storage_destinations'] : [];
+		$allowed     = apply_filters( 'backupease_allowed_storage_destinations', self::ALLOWED_STORAGE );
+		$storage     = array_values( array_unique( array_intersect( array_map( 'sanitize_key', $raw_storage ), $allowed ) ) );
+		if ( empty( $storage ) ) {
+			return new WP_Error( 'invalid_storage', esc_html__( 'Select at least one storage destination.', 'backupease' ) );
+		}
+
+		$enabled = array_key_exists( 'enabled', $data ) ? (bool) $data['enabled'] : true;
+
+		$retention_count = isset( $data['retention_count'] ) ? (int) $data['retention_count'] : 7;
+		$retention_count = max( 0, min( 365, $retention_count ) );
+
+		// Per-schedule file exclusions (relative paths). Drop empties and traversal attempts
+		// (`..`) and absolute paths. The dump phase ignores unknown / non-existent paths,
+		// so we deliberately do NOT verify each path exists at save time.
+		$raw_excluded_files = isset( $data['excluded_files'] ) ? (array) $data['excluded_files'] : [];
+		$excluded_files     = [];
+		foreach ( $raw_excluded_files as $raw_path ) {
+			$path = sanitize_text_field( (string) $raw_path );
+			if ( '' === $path ) {
+				continue;
+			}
+			if ( false !== strpos( $path, '..' ) ) {
+				continue;
+			}
+			// Reject absolute paths — exclusions are relative to ABSPATH.
+			if ( '/' === substr( $path, 0, 1 ) || preg_match( '#^[A-Za-z]:[\\\\/]#', $path ) ) {
+				continue;
+			}
+			$excluded_files[] = $path;
+		}
+		$excluded_files = array_values( array_unique( $excluded_files ) );
+
+		// Per-schedule excluded DB tables. Don't intersect against `SHOW TABLES` here —
+		// table list might be momentarily stale; the dump phase will silently ignore unknown names.
+		$raw_excluded_tables = isset( $data['excluded_tables'] ) ? (array) $data['excluded_tables'] : [];
+		$excluded_tables     = [];
+		foreach ( $raw_excluded_tables as $raw_table ) {
+			$table = sanitize_text_field( (string) $raw_table );
+			if ( '' === $table ) {
+				continue;
+			}
+			$excluded_tables[] = $table;
+		}
+		$excluded_tables = array_values( array_unique( $excluded_tables ) );
+
+		return [
+			'id'                   => '',
+			'name'                 => $name,
+			'frequency'            => $frequency,
+			'time'                 => $time,
+			'day_of_week'          => $day_of_week,
+			'include_db'           => $include_db,
+			'include_files'        => $include_files,
+			'storage_destinations' => $storage,
+			'retention_count'      => $retention_count,
+			'enabled'              => $enabled,
+			'excluded_files'       => $excluded_files,
+			'excluded_tables'      => $excluded_tables,
+			'created_at'           => 0,
+		];
+	}
+
+	/**
+	 * Schedule (or re-schedule) the cron event for a given entry.
+	 *
+	 * @param string              $id    Schedule id.
+	 * @param array<string,mixed> $entry Normalised schedule data.
+	 *
+	 * @return void
+	 */
+	private function schedule_cron_event( string $id, array $entry ): void {
+		$timestamp = $this->calculate_next_run(
+			(string) $entry['time'],
+			(string) $entry['frequency'],
+			isset( $entry['day_of_week'] ) ? (int) $entry['day_of_week'] : null
+		);
+
+		wp_schedule_event( $timestamp, (string) $entry['frequency'], self::HOOK_PREFIX . $id );
+	}
+
+	/**
+	 * Generate a unique schedule id (collision-resistant for plausible schedule counts).
+	 *
+	 * @param array<string,mixed> $existing Currently saved schedules.
+	 *
+	 * @return string
+	 */
+	private function generate_id( array $existing ): string {
+		do {
+			$id = 'sched_' . substr( md5( uniqid( '', true ) ), 0, 8 );
+		} while ( isset( $existing[ $id ] ) );
+
+		return $id;
 	}
 
 	/**
@@ -225,24 +608,6 @@ final class Scheduler {
 		}
 
 		$this->send_notification( $result, $cleanup_result, $backup_id );
-	}
-
-	/**
-	 * Get next scheduled backup time
-	 *
-	 * @return int|false Timestamp of next scheduled backup or false if not scheduled
-	 */
-	public function get_next_scheduled() {
-		return wp_next_scheduled( 'backupease_scheduled_backup' );
-	}
-
-	/**
-	 * Check if scheduled backups are enabled
-	 *
-	 * @return bool
-	 */
-	public function is_scheduled(): bool {
-		return false !== $this->get_next_scheduled();
 	}
 
 	/**

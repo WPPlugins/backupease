@@ -43,7 +43,6 @@ final class Logger {
 	 * Private constructor to enforce singleton pattern
 	 */
 	private function __construct() {
-		// Staging dir lives under wp_upload_dir() per WordPress.org guidelines.
 		$this->log_file = Paths::get_staging_dir() . '/backupease.log';
 	}
 

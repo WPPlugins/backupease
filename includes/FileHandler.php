@@ -14,19 +14,11 @@ defined( 'ABSPATH' ) || exit;
 final class FileHandler {
 	private static ?FileHandler $instance = null;
 	private ?WP_Filesystem_Base $filesystem = null;
-	private string $staging_dir;
-	private string $downloads_dir;
 
 	/**
 	 * Private constructor
 	 */
 	private function __construct() {
-		// All writable state lives under wp_upload_dir() per WordPress.org guidelines.
-		// We intentionally derive these every request from Paths::get_*() rather
-		// than reading them from settings, so the canonical location can never
-		// drift to wp-content or another plugin-internal directory.
-		$this->staging_dir   = Paths::get_staging_dir();
-		$this->downloads_dir = Paths::get_downloads_dir();
 	}
 
 	/**
@@ -54,11 +46,9 @@ final class FileHandler {
 
 		global $wp_filesystem;
 
-		// Load the filesystem API if not already loaded.
-		// ABSPATH here is the standard WordPress pattern for loading core admin
-		// include files; there is no public function alternative documented for this.
+		// Load the filesystem API if not already loaded
 		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php'; // phpcs:ignore WordPress.PHP.DiscouragedConstants
+			require_once ABSPATH . 'wp-admin/includes/file.php';
 		}
 
 		// Try to initialize with direct method first
@@ -113,21 +103,21 @@ final class FileHandler {
 		}
 
 		// Create directory if it doesn't exist
-		if ( ! $fs->is_dir( $this->staging_dir ) ) {
-			if ( ! $fs->mkdir( $this->staging_dir, FS_CHMOD_DIR ) ) {
+		if ( ! $fs->is_dir( Paths::get_staging_dir() ) ) {
+			if ( ! $fs->mkdir( Paths::get_staging_dir(), FS_CHMOD_DIR ) ) {
 				return new WP_Error(
 					'mkdir_failed',
 					sprintf(
 						/* translators: %s: directory path */
 						__( 'Failed to create staging directory: %s', 'backupease' ),
-						$this->staging_dir
+						Paths::get_staging_dir()
 					)
 				);
 			}
 		}
 
 		// Create .htaccess to block web access
-		$htaccess_file    = $this->staging_dir . '/.htaccess';
+		$htaccess_file    = Paths::get_staging_dir() . '/.htaccess';
 		$htaccess_content = "# BackupEase Staging Directory - No Web Access\n";
 		$htaccess_content .= "Options -Indexes\n";
 		$htaccess_content .= "<IfModule mod_authz_core.c>\n";
@@ -142,7 +132,7 @@ final class FileHandler {
 		}
 
 		// Create index.php
-		$index_file    = $this->staging_dir . '/index.php';
+		$index_file    = Paths::get_staging_dir() . '/index.php';
 		$index_content = "<?php\n// Silence is golden\n";
 
 		if ( ! $fs->exists( $index_file ) ) {
@@ -167,14 +157,14 @@ final class FileHandler {
 			return $fs;
 		}
 
-		if ( ! $fs->is_dir( $this->downloads_dir ) ) {
-			if ( ! $fs->mkdir( $this->downloads_dir, FS_CHMOD_DIR ) ) {
+		if ( ! $fs->is_dir( Paths::get_downloads_dir() ) ) {
+			if ( ! $fs->mkdir( Paths::get_downloads_dir(), FS_CHMOD_DIR ) ) {
 				return new WP_Error(
 					'mkdir_failed',
 					sprintf(
 						/* translators: %s: directory path */
 						__( 'Failed to create downloads directory: %s', 'backupease' ),
-						$this->downloads_dir
+						Paths::get_downloads_dir()
 					)
 				);
 			}
@@ -184,7 +174,7 @@ final class FileHandler {
 		// Must include Require all granted + FollowSymLinks to override any parent deny
 		// rules (e.g. blocking .sql files) and to allow symlink fallback serving.
 		// Always overwrite so existing installations get the updated rules.
-		$htaccess_file    = $this->downloads_dir . '/.htaccess';
+		$htaccess_file    = Paths::get_downloads_dir() . '/.htaccess';
 		$htaccess_content = "# BackupEase Downloads - Temporary direct-access files\n";
 		$htaccess_content .= "Options -Indexes +FollowSymLinks\n";
 		$htaccess_content .= "<IfModule mod_authz_core.c>\n";
@@ -202,7 +192,7 @@ final class FileHandler {
 		$fs->put_contents( $htaccess_file, $htaccess_content, FS_CHMOD_FILE );
 
 		// Silence is golden
-		$index_file    = $this->downloads_dir . '/index.php';
+		$index_file    = Paths::get_downloads_dir() . '/index.php';
 		$index_content = "<?php\n// Silence is golden\n";
 
 		if ( ! $fs->exists( $index_file ) ) {
@@ -247,7 +237,7 @@ final class FileHandler {
 		// Generate unguessable token (32 alphanumeric chars = 62^32 combinations)
 		$token         = wp_generate_password( 32, false );
 		$link_filename = $token . '-' . $basename;
-		$link_path     = $this->downloads_dir . '/' . $link_filename;
+		$link_path     = Paths::get_downloads_dir() . '/' . $link_filename;
 
 		// Try hard link first (zero disk space, same inode)
 		$linked = @link( $file_path, $link_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -278,12 +268,12 @@ final class FileHandler {
 	 * @return string|null Direct download URL if found, null otherwise.
 	 */
 	private function find_existing_download_link( string $basename ): ?string {
-		if ( ! is_dir( $this->downloads_dir ) ) {
+		if ( ! is_dir( Paths::get_downloads_dir() ) ) {
 			return null;
 		}
 
 		$suffix = '-' . $basename;
-		$items  = @scandir( $this->downloads_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$items  = @scandir( Paths::get_downloads_dir() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
 		if ( ! is_array( $items ) ) {
 			return null;
@@ -295,7 +285,7 @@ final class FileHandler {
 		foreach ( $items as $item ) {
 			// Check if filename ends with -{basename}
 			if ( strlen( $item ) > strlen( $suffix ) && substr( $item, -strlen( $suffix ) ) === $suffix ) {
-				$item_path = $this->downloads_dir . '/' . $item;
+				$item_path = Paths::get_downloads_dir() . '/' . $item;
 				$age       = $now - (int) @filemtime( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
 				if ( $age < $max_age ) {
@@ -316,11 +306,11 @@ final class FileHandler {
 	 * @return void
 	 */
 	public function cleanup_download_links(): void {
-		if ( ! is_dir( $this->downloads_dir ) ) {
+		if ( ! is_dir( Paths::get_downloads_dir() ) ) {
 			return;
 		}
 
-		$items = @scandir( $this->downloads_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$items = @scandir( Paths::get_downloads_dir() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( ! is_array( $items ) ) {
 			return;
 		}
@@ -334,7 +324,7 @@ final class FileHandler {
 				continue;
 			}
 
-			$item_path = $this->downloads_dir . '/' . $item;
+			$item_path = Paths::get_downloads_dir() . '/' . $item;
 			$age       = $now - (int) @filemtime( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
 			if ( $age > $max_age ) {
@@ -356,17 +346,17 @@ final class FileHandler {
 			return $fs;
 		}
 
-		if ( ! $fs->is_dir( $this->downloads_dir ) ) {
+		if ( ! $fs->is_dir( Paths::get_downloads_dir() ) ) {
 			return true;
 		}
 
-		$list = $fs->dirlist( $this->downloads_dir, false, false );
+		$list = $fs->dirlist( Paths::get_downloads_dir(), false, false );
 		if ( ! is_array( $list ) ) {
 			return true;
 		}
 
 		foreach ( $list as $item ) {
-			$item_path = trailingslashit( $this->downloads_dir ) . $item['name'];
+			$item_path = trailingslashit( Paths::get_downloads_dir() ) . $item['name'];
 
 			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php' ], true ) ) {
 				continue;
@@ -383,7 +373,7 @@ final class FileHandler {
 		}
 
 		if ( $remove_all ) {
-			$fs->rmdir( $this->downloads_dir, true );
+			$fs->rmdir( Paths::get_downloads_dir(), true );
 		}
 
 		return true;
@@ -496,7 +486,7 @@ final class FileHandler {
 	 * @return bool True if excluded, false otherwise
 	 */
 	private function is_path_excluded( string $path, array $exclusions ): bool {
-		// Normalize path to relative (relative to the WordPress site root)
+		// Normalize path to relative
 		$relative_path = Paths::relative_to_site_root( $path );
 
 		// Check each exclusion pattern
@@ -590,7 +580,7 @@ final class FileHandler {
 		}
 
 		// Get free disk space
-		$free_space = @disk_free_space( $this->staging_dir );
+		$free_space = @disk_free_space( Paths::get_staging_dir() );
 
 		if ( false === $free_space ) {
 			// If we can't determine free space, allow the operation but warn
@@ -628,19 +618,19 @@ final class FileHandler {
 			return $fs;
 		}
 
-		if ( ! $fs->is_dir( $this->staging_dir ) ) {
+		if ( ! $fs->is_dir( Paths::get_staging_dir() ) ) {
 			return true;
 		}
 
 		// Get all files in staging directory
-		$list = $fs->dirlist( $this->staging_dir, false, false );
+		$list = $fs->dirlist( Paths::get_staging_dir(), false, false );
 
 		if ( ! is_array( $list ) ) {
 			return true;
 		}
 
 		foreach ( $list as $item ) {
-			$item_path = trailingslashit( $this->staging_dir ) . $item['name'];
+			$item_path = trailingslashit( Paths::get_staging_dir() ) . $item['name'];
 
 			// Skip security files unless removing all
 			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php' ], true ) ) {
@@ -656,7 +646,7 @@ final class FileHandler {
 
 		// Remove directory itself if requested
 		if ( $remove_all ) {
-			$fs->rmdir( $this->staging_dir, true );
+			$fs->rmdir( Paths::get_staging_dir(), true );
 		}
 
 		return true;
@@ -824,24 +814,6 @@ final class FileHandler {
 		}
 
 		return true;
-	}
-
-	/**
-	 * Get staging directory path
-	 *
-	 * @return string Staging directory path
-	 */
-	public function get_staging_dir(): string {
-		return $this->staging_dir;
-	}
-
-	/**
-	 * Get downloads directory path
-	 *
-	 * @return string Downloads directory path
-	 */
-	public function get_downloads_dir(): string {
-		return $this->downloads_dir;
 	}
 
 	/**

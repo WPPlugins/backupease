@@ -3,6 +3,7 @@ namespace BackupEase\CLI;
 
 use WP_CLI;
 use BackupEase\BackupEngine;
+use BackupEase\Paths;
 use BackupEase\Backup\DatabaseDumper;
 use BackupEase\Backup\ArchiveBuilder;
 
@@ -168,7 +169,7 @@ class BackupCommand {
 				// Attempt WP-CLI db dump. If exec() is disabled on the server,
 				// start_dump() automatically falls back to the PHP chunked dump.
 				$dumper  = new DatabaseDumper();
-				$db_file = \BackupEase\Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+				$db_file = Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 				
 				// Store the database dumper in state so we can interrupt if needed
 				$state['dumping'] = true;
@@ -232,11 +233,13 @@ class BackupCommand {
 				$state['progress'] = 35;
 				$engine->save_state( $state );
 
-				$settings   = \BackupEase\Plugin::get_settings();
-				$exclusions = $settings['exclusions'] ?? [];
+				$settings = \BackupEase\Plugin::get_settings();
+				// Prefer per-run exclusions persisted to state by BackupEngine::start_backup().
+				// Fall back to global settings for legacy state files written before this feature.
+				$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
 
 				$builder  = new ArchiveBuilder();
-				$zip_file = \BackupEase\Paths::get_staging_dir() . '/backup-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
+				$zip_file = Paths::get_staging_dir() . '/backup-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
 				
 				// Persist zip_file BEFORE starting the archive so state is correct even if
 				// the process is interrupted, and so update_zip_progress() (called internally
@@ -247,11 +250,10 @@ class BackupCommand {
 
 				// Prefer system ZIP for efficiency; PHP chunked mode is the fallback when
 				// the zip binary or proc_open is unavailable on this environment.
-				$site_root = \BackupEase\Paths::get_site_root();
 				\BackupEase\Logger::info( '[WP-CLI] Starting file archive: ' . basename( $zip_file ) );
-				\BackupEase\Logger::info( '[WP-CLI] Source directory: ' . $site_root );
+				\BackupEase\Logger::info( '[WP-CLI] Source directory: ' . Paths::get_site_root() );
 				\BackupEase\Logger::info( '[WP-CLI] Exclusions: ' . ( empty( $exclusions ) ? 'none' : implode( ', ', $exclusions ) ) );
-				$result = $builder->start_archive( $zip_file, $site_root, $exclusions );
+				$result = $builder->start_archive( $zip_file, Paths::get_site_root(), $exclusions );
 
 				if ( is_wp_error( $result ) ) {
 					throw new \Exception( $result->get_error_message() );
@@ -531,6 +533,7 @@ class BackupCommand {
 							'completed_at'              => $state['completed_at'],
 							'method'                    => 'wpcli',
 							'trigger'                   => $state['trigger'] ?? 'manual',
+							'label'                     => $state['label'] ?? '',
 							'db_file'                   => $state['db_file'] ?? '',
 							'zip_file'                  => $state['zip_file'] ?? '',
 							'status'                    => 'complete',
@@ -623,7 +626,7 @@ class BackupCommand {
 	 * @when after_wp_load
 	 */
 	public function dump_database( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? \BackupEase\Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 
 		WP_CLI::log( 'Starting database dump...' );
 
@@ -661,7 +664,10 @@ class BackupCommand {
 	 * : Output ZIP file path
 	 *
 	 * [--source=<dir>]
-	 * : Source directory to archive (defaults to the WordPress site root).
+	 * : Source directory to archive
+	 * ---
+	 * default: ABSPATH
+	 * ---
 	 *
 	 * ## EXAMPLES
 	 *
@@ -671,8 +677,8 @@ class BackupCommand {
 	 * @when after_wp_load
 	 */
 	public function create_archive( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? \BackupEase\Paths::get_staging_dir() . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
-		$source_dir  = $assoc_args['source'] ?? \BackupEase\Paths::get_site_root();
+		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
+		$source_dir  = $assoc_args['source'] ?? Paths::get_site_root();
 
 		WP_CLI::log( 'Starting archive creation...' );
 

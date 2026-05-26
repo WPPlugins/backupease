@@ -5,6 +5,7 @@ use WP_Error;
 use ZipArchive;
 use BackupEase\FileHandler;
 use BackupEase\BackupEngine;
+use BackupEase\Paths;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -832,7 +833,7 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		$relative_path = \BackupEase\Paths::relative_to_site_root( $file_path );
+		$relative_path = Paths::relative_to_site_root( $file_path );
 		$add_result    = $zip->addFile( $file_path, $relative_path );
 
 		$zip->close();
@@ -1068,7 +1069,7 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return bool True if the file was added successfully, false otherwise.
 	 */
 	private function safe_add_file( ZipArchive $zip, string $file_path ): bool {
-		$relative_path = \BackupEase\Paths::relative_to_site_root( $file_path );
+		$relative_path = Paths::relative_to_site_root( $file_path );
 
 		// Guard: file must still exist and be readable
 		if ( ! file_exists( $file_path ) || ! is_readable( $file_path ) ) {

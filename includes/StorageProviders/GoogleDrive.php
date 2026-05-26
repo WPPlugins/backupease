@@ -448,6 +448,44 @@ class GoogleDrive implements StorageInterface {
 	}
 
 	/**
+	 * Look up a non-trashed file in the configured folder by exact name.
+	 *
+	 * Used to avoid re-uploading a backup file that already exists on Drive
+	 * when the local in-progress state has been lost (cron retry, manual rerun).
+	 *
+	 * @param string $name Exact remote file name (basename of the local backup file).
+	 *
+	 * @return string|null File ID if a match is found, null otherwise (also null on API error).
+	 */
+	public function find_file_by_name( string $name ): ?string {
+		if ( ! $this->is_authenticated() || '' === $name ) {
+			return null;
+		}
+
+		// Escape characters with special meaning in Drive query strings.
+		$escaped = str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $name );
+
+		$query = "name = '" . $escaped . "' and trashed = false";
+
+		if ( $this->folder_id ) {
+			$query .= " and '" . $this->folder_id . "' in parents";
+		}
+
+		$result = $this->api->list_files( [
+			'q'        => $query,
+			'pageSize' => 1,
+			'fields'   => 'files(id,name)',
+			'orderBy'  => 'createdTime desc',
+		] );
+
+		if ( is_wp_error( $result ) || empty( $result['files'] ) ) {
+			return null;
+		}
+
+		return $result['files'][0]['id'] ?? null;
+	}
+
+	/**
 	 * Get file metadata
 	 *
 	 * @param string $remote_file_id Remote file ID
@@ -570,7 +608,7 @@ class GoogleDrive implements StorageInterface {
 		$settings['google_drive_refresh']  = $token['refresh_token'] ?? '';
 		$settings['google_drive_expires']  = time() + ( $token['expires_in'] ?? 3600 );
 		unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
-		update_option( 'backupease_settings', $settings );
+		Plugin::save_settings( $settings );
 	}
 
 	/**

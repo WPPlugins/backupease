@@ -1,0 +1,203 @@
+<?php
+/**
+ * Backup Log Table Partial
+ *
+ * Variables injected from ajax_get_backup_log_history():
+ *
+ * @var array  $backups          Processed backup records for the current page.
+ * @var int    $current_page     Current page number.
+ * @var int    $total_pages      Total number of pages.
+ * @var int    $per_page         Records per page.
+ * @var int    $total_filtered   Total records after filters.
+ * @var array  $storage_labels   Slug → human label map.
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+use BackupEase\Icons;
+
+// ── Static SVG icons ─────────────────────────────────────────────────────────
+$backupease_svg_download = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>';
+$backupease_svg_trash    = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>';
+$backupease_svg_server   = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6H4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm0 8H4a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2z"/></svg>';
+$backupease_svg_gdrive   = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 19h20L12 2z"/><path d="M2 19h8.5M21.5 19h-8.5M12 2l4.25 7.5M12 2L7.75 9.5M7.75 9.5H16.25"/></svg>';
+
+$backupease_storage_icons = [
+	'local'       => $backupease_svg_server,
+	'googledrive' => $backupease_svg_gdrive,
+];
+
+$backupease_type_labels = [
+	'full'     => __( 'Full', 'backupease' ),
+	'database' => __( 'Database', 'backupease' ),
+	'files'    => __( 'Files', 'backupease' ),
+];
+
+if ( empty( $backups ) ) {
+	?>
+	<tr>
+		<td colspan="8" style="text-align: center; padding: 40px 16px; color: var(--be-muted);">
+			<?php esc_html_e( 'No backups found matching your filters.', 'backupease' ); ?>
+		</td>
+	</tr>
+	<?php
+} else {
+	foreach ( $backups as $backupease_backup ) {
+		$backupease_ts       = ! empty( $backupease_backup['started_at'] ) ? strtotime( $backupease_backup['started_at'] ) : 0;
+		$backupease_date_str = $backupease_ts ? date_i18n( 'M j, Y', $backupease_ts ) : '—';
+		$backupease_time_str = $backupease_ts ? date_i18n( 'g:i a', $backupease_ts ) : '';
+
+		$backupease_type_label   = $backupease_type_labels[ $backupease_backup['type'] ] ?? esc_html__( 'Full', 'backupease' );
+		$backupease_method_label = ( 'wpcli' === $backupease_backup['method'] ) ? 'WP-CLI' : 'PHP';
+
+		// Status pill class + label.
+		$backupease_status_class = 'pill-muted';
+		$backupease_status_label = '—';
+		if ( 'success' === $backupease_backup['status_key'] ) {
+			$backupease_status_class = 'pill-success';
+			$backupease_status_label = '&#10003; ' . __( 'Success', 'backupease' );
+		} elseif ( 'warning' === $backupease_backup['status_key'] ) {
+			$backupease_status_class = 'pill-warn';
+			$backupease_status_label = '&#9888; ' . __( 'Warning', 'backupease' );
+		} elseif ( 'failed' === $backupease_backup['status_key'] ) {
+			$backupease_status_class = 'pill-fail';
+			$backupease_status_label = '&#10007; ' . __( 'Failed', 'backupease' );
+		}
+
+		// Build download URL — prefer ZIP, fall back to DB.
+		$backupease_download_url = '';
+		if ( $backupease_backup['can_download_zip'] ) {
+			$backupease_download_url = add_query_arg(
+				[
+					'action'    => 'backupease_download_backup',
+					'security'  => wp_create_nonce( 'download_backup' ),
+					'backup_id' => $backupease_backup['id'],
+					'file_type' => 'zip',
+				],
+				admin_url( 'admin-ajax.php' )
+			);
+		} elseif ( $backupease_backup['can_download_db'] ) {
+			$backupease_download_url = add_query_arg(
+				[
+					'action'    => 'backupease_download_backup',
+					'security'  => wp_create_nonce( 'download_backup' ),
+					'backup_id' => $backupease_backup['id'],
+					'file_type' => 'db',
+				],
+				admin_url( 'admin-ajax.php' )
+			);
+		}
+		?>
+		<tr>
+			<td>
+				<div class="cell-datetime">
+					<div class="date"><?php echo esc_html( $backupease_date_str ); ?></div>
+					<?php if ( $backupease_time_str ) { ?>
+						<div class="time"><?php echo esc_html( $backupease_time_str ); ?></div>
+					<?php } ?>
+				</div>
+			</td>
+			<td>
+				<span class="pill pill-citron"><?php echo esc_html( $backupease_type_label ); ?></span>
+			</td>
+			<td>
+				<span class="be-log-duration"><?php echo esc_html( $backupease_backup['size_formatted'] ); ?></span>
+			</td>
+			<td>
+				<span class="be-log-duration"><?php echo esc_html( $backupease_backup['duration_formatted'] ); ?></span>
+			</td>
+			<td>
+				<span class="pill pill-citron"><?php echo esc_html( $backupease_method_label ); ?></span>
+			</td>
+			<td>
+				<?php foreach ( $backupease_backup['storage_locations'] as $backupease_loc ) { ?>
+					<span class="pill pill-muted" style="margin: 1px 2px;">
+						<?php echo wp_kses( $backupease_storage_icons[ $backupease_loc ] ?? $backupease_svg_server, Icons::get_allowed_svg_tags() ); ?>
+						<?php echo esc_html( $storage_labels[ $backupease_loc ] ?? ucfirst( $backupease_loc ) ); ?>
+					</span>
+				<?php } ?>
+			</td>
+			<td>
+				<span class="pill <?php echo esc_attr( $backupease_status_class ); ?>"><?php echo esc_html( $backupease_status_label ); ?></span>
+				<?php if ( ! empty( $backupease_backup['error'] ) ) { ?>
+					<div class="be-log-error-hint"><?php echo esc_html( $backupease_backup['error'] ); ?></div>
+				<?php } ?>
+			</td>
+			<td>
+				<div class="action-group">
+					<?php if ( $backupease_download_url ) { ?>
+						<a href="<?php echo esc_url( $backupease_download_url ); ?>" class="act-btn">
+							<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
+							<?php esc_html_e( 'Download', 'backupease' ); ?>
+						</a>
+					<?php } ?>
+					<button
+						type="button"
+						class="act-btn danger backupease-log-delete"
+						data-backup-id="<?php echo esc_attr( (string) $backupease_backup['id'] ); ?>"
+					><?php echo wp_kses( $backupease_svg_trash, Icons::get_allowed_svg_tags() ); ?></button>
+				</div>
+			</td>
+		</tr>
+		<?php
+	}
+}
+
+// ── Table footer: count + pagination ─────────────────────────────────────────
+$backupease_offset_start = ( ( $current_page - 1 ) * $per_page ) + 1;
+$backupease_offset_end   = min( $current_page * $per_page, $total_filtered );
+?>
+<tr class="backupease-log-footer-row" data-footer="1">
+	<td colspan="8" style="padding: 0;">
+		<div class="table-footer">
+			<div class="table-count">
+				<?php
+				if ( $total_filtered > 0 ) {
+					echo esc_html(
+						sprintf(
+							/* translators: 1: first entry number, 2: last entry number, 3: total */
+							__( 'Showing %1$d–%2$d of %3$d entries', 'backupease' ),
+							$backupease_offset_start,
+							$backupease_offset_end,
+							$total_filtered
+						)
+					);
+				} else {
+					esc_html_e( 'No entries', 'backupease' );
+				}
+				?>
+			</div>
+			<?php if ( $total_pages > 1 ) { ?>
+				<div class="pagination">
+					<button
+						type="button"
+						class="page-btn backupease-log-page-btn"
+						data-page="<?php echo esc_attr( (string) max( 1, $current_page - 1 ) ); ?>"
+						<?php if ( 1 === $current_page ) { ?>
+							disabled
+						<?php } ?>
+					>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+					</button>
+					<?php for ( $backupease_p = 1; $backupease_p <= $total_pages; $backupease_p++ ) { ?>
+						<button
+							type="button"
+							class="page-btn backupease-log-page-btn<?php echo ( $backupease_p === $current_page ) ? ' active' : ''; ?>"
+							data-page="<?php echo esc_attr( (string) $backupease_p ); ?>"
+						><?php echo esc_html( (string) $backupease_p ); ?></button>
+					<?php } ?>
+					<button
+						type="button"
+						class="page-btn backupease-log-page-btn"
+						data-page="<?php echo esc_attr( (string) min( $total_pages, $current_page + 1 ) ); ?>"
+						<?php if ( $current_page === $total_pages ) { ?>
+							disabled
+						<?php } ?>
+					>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+					</button>
+				</div>
+			<?php } ?>
+		</div>
+	</td>
+</tr>

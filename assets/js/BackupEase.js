@@ -5,13 +5,24 @@
 
 ( function( $ ) {
 	'use strict';
-	
+
+	const SVG_OPEN = '<svg class="be-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
+	const ICON_ARCHIVE  = SVG_OPEN + '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
+	const ICON_FILES    = SVG_OPEN + '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><polyline points="14 3 14 8 19 8"/></svg>';
+	const ICON_DATABASE = SVG_OPEN + '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v6c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 11v6c0 1.7 4 3 9 3s9-1.3 9-3v-6"/></svg>';
+
 	const BackupEase = {
 		progressEventSource: null,
 		timerInterval: null,
 		startTime: null,
+		progressContainer: '#backup-progress',
+		activeTimerId: 'progress-timer',
+		activeStartButton: null,
 		currentBackupsPage: 1,
 		currentBackupsPerPage: 10,
+		// Tracks whether the file-tree has been loaded into the schedule-form picker yet.
+		// Used to lazy-mount on first open to avoid duplicate AJAX calls.
+		_scheduleTreeLoaded: false,
 		
 		/**
 		 * Initialize
@@ -30,12 +41,21 @@
 			if( BackupEaseAjaxObj.initialSizes ) {
 				$( '#database-size' ).text( BackupEaseAjaxObj.initialSizes.database_size );
 				$( '#files-size' ).text( BackupEaseAjaxObj.initialSizes.files_size );
+				this.applySizesToSummary( BackupEaseAjaxObj.initialSizes.database_size, BackupEaseAjaxObj.initialSizes.files_size );
 			}
 			else {
 				this.loadDashboardSizes();
 			}
-			
+
+			// Initialize summary sidebar (seeds destination from default-checked cards).
+			this.updateBackupSummary();
+
+			// Ensure tables pane is hidden on load (belt-and-suspenders with the inline style in HTML).
+			$( '#exclusions-tables-section' ).hide();
+			$( '.excl-tab[data-excl-tab="files"]' ).addClass( 'active' );
+
 			this.checkForRunningBackup();
+			this.initSettingsSidebar();
 		},
 		
 		/**
@@ -65,30 +85,35 @@
 				} );
 			} );
 			
-			// Toggle scheduled exclusions panel
-			$( '#toggle-exclusions-scheduled' ).on( 'click', function() {
-				$( '#exclusions-panel-scheduled' ).slideToggle( function() {
-					if( $( this ).is( ':visible' ) && $( '#file-tree-browser-scheduled ul' ).length === 0 ) {
-						BackupEase.loadFileTree( null, $( '#file-tree-browser-scheduled' ) );
-					}
-				} );
+			// Tab bar inside the schedule-form exclusions sub-panel (Files / Tables).
+			$( document ).on( 'click', '#backupease-schedule-exclusions-section .excl-tab', function() {
+				const tab    = $( this ).attr( 'data-excl-tab' );
+				const $scope = $( '#backupease-schedule-exclusions-section' );
+				$scope.find( '.excl-tab' ).removeClass( 'active' );
+				$( this ).addClass( 'active' );
+				$scope.find( '.excl-pane' ).removeClass( 'active' ).hide();
+				if( 'files-schedule' === tab ) {
+					$scope.find( '#exclusions-files-section-schedule' ).addClass( 'active' ).show();
+				} else if( 'tables-schedule' === tab ) {
+					$scope.find( '#exclusions-tables-section-schedule' ).addClass( 'active' ).show();
+				}
 			} );
 			
 			// Exclude selected folders
 			$( '#move-files-right-btn' ).on( 'click', this.moveFilesRight.bind( this ) );
-			$( '#move-files-right-btn-scheduled' ).on( 'click', this.moveFilesRightScheduled.bind( this ) );
+			$( '#move-files-right-btn-schedule' ).on( 'click', this.moveFilesRightScheduled.bind( this ) );
 			
 			// Remove exclusion
 			
 			// Save exclusions
 			$( '#move-files-left-btn' ).on( 'click', this.moveFilesLeft.bind( this ) );
-			$( '#move-files-left-btn-scheduled' ).on( 'click', this.moveFilesLeftScheduled.bind( this ) );
+			$( '#move-files-left-btn-schedule' ).on( 'click', this.moveFilesLeftScheduled.bind( this ) );
 			
 			// Save table exclusions
 			$( '#move-tables-right-btn' ).on( 'click', this.moveTablesRight.bind( this ) );
-			$( '#move-tables-right-btn-scheduled' ).on( 'click', this.moveTablesRightScheduled.bind( this ) );
+			$( '#move-tables-right-btn-schedule' ).on( 'click', this.moveTablesRightScheduled.bind( this ) );
 			$( '#move-tables-left-btn' ).on( 'click', this.moveTablesLeft.bind( this ) );
-			$( '#move-tables-left-btn-scheduled' ).on( 'click', this.moveTablesLeftScheduled.bind( this ) );
+			$( '#move-tables-left-btn-schedule' ).on( 'click', this.moveTablesLeftScheduled.bind( this ) );
 			
 			// Show/hide exclusion sub-sections based on backup content checkboxes
 			$( '#backup-database' ).on( 'change', this.handleBackupDatabaseChange.bind( this ) );
@@ -100,17 +125,18 @@
 			// File tree expand/collapse
 			$( document ).on( 'click', '.backupease-tree-item', this.toggleTreeItem.bind( this ) );
 			
-			// Schedule backup form
-			$( '#schedule-backup-form' ).on( 'submit', this.scheduleBackup.bind( this ) );
-			
-			// Unschedule backup
-			$( '#unschedule-backup-btn' ).on( 'click', this.unscheduleBackup.bind( this ) );
+			// Multi-schedule UI bindings
+			$( '#backupease-new-schedule-btn' ).on( 'click', this.newSchedule.bind( this ) );
+			$( '#backupease-schedule-cancel' ).on( 'click', this.cancelScheduleForm.bind( this ) );
+			$( '#backupease-schedule-form' ).on( 'submit', this.submitScheduleForm.bind( this ) );
+			$( '#backupease-schedule-frequency' ).on( 'change', this.handleScheduleFormFrequencyChange.bind( this ) );
+			$( document ).on( 'click', '.backupease-schedule-run', this.runScheduleNow.bind( this ) );
+			$( document ).on( 'click', '.backupease-schedule-edit', this.editSchedule.bind( this ) );
+			$( document ).on( 'click', '.backupease-schedule-delete', this.deleteSchedule.bind( this ) );
+			$( document ).on( 'click keydown', '.backupease-schedule-toggle', this.toggleSchedule.bind( this ) );
 			
 			// Per-page dropdown for recent backups
 			$( '#backups-per-page-select' ).on( 'change', this.handleBackupsPerPageChange.bind( this ) );
-			
-			// Save schedule settings
-			$( '#save-schedule-settings-btn' ).on( 'click', this.saveScheduleSettings.bind( this ) );
 			
 			// Toggle failure-only row visibility based on notifications checkbox
 			$( '#schedule-notifications' ).on( 'change', function() {
@@ -131,6 +157,7 @@
 			
 			// Cancel backup
 			$( '#cancel-backup-btn' ).on( 'click', this.cancelBackup.bind( this ) );
+			$( '#schedule-cancel-btn' ).on( 'click', this.cancelBackup.bind( this ) );
 			
 			// Delete from specific provider
 			$( document ).on( 'click', '.backupease-delete-from-provider', this.deleteFromProvider.bind( this ) );
@@ -144,11 +171,20 @@
 			// Copy file path for FTP/File Manager download
 			$( document ).on( 'click', '.backupease-copy-path', this.copyPath.bind( this ) );
 			
-			// Backup Log tab
-			$( '#refresh-log-btn' ).on( 'click', this.loadBackupLog.bind( this ) );
+			// Backup Log tab — activity log buttons (textarea section)
+			$( '#refresh-log-btn' ).on( 'click', this.loadActivityLog.bind( this ) );
 			$( '#copy-log-btn' ).on( 'click', this.copyLog.bind( this ) );
 			$( '#download-log-btn' ).on( 'click', this.downloadLog.bind( this ) );
 			$( '#clear-log-btn' ).on( 'click', this.clearLog.bind( this ) );
+
+			// Backup Log tab — history table filter dropdowns
+			$( document ).on( 'change', '#backuplog-filter-type, #backuplog-filter-status, #backuplog-filter-storage', this.handleBackupLogFilter.bind( this ) );
+
+			// Backup Log tab — history table pagination
+			$( document ).on( 'click', '#backupease-log-table-container .backupease-log-page-btn', this.handleBackupLogPaginate.bind( this ) );
+
+			// Backup Log tab — delete individual backup from the log table
+			$( document ).on( 'click', '.backupease-log-delete', this.deleteFromLogTable.bind( this ) );
 			
 			// Manual cleanup
 			$( '#run-cleanup-btn' ).on( 'click', this.runCleanup.bind( this ) );
@@ -177,8 +213,93 @@
 			
 			// Enable connect button after client ID and secret are filled
 			$( '#google-drive-client-id, #google-drive-client-secret' ).on( 'input', this.validateGoogleDriveCredentials.bind( this ) );
+
+			// Manual Backup tab: type card click
+			$( document ).on( 'click', '.type-card', this.handleTypeCardClick.bind( this ) );
+
+			// Manual Backup tab: storage card click
+			$( document ).on( 'click', '.storage-card', this.handleStorageCardClick.bind( this ) );
+
+			// Manual Backup tab: exclusions tab switch
+			$( document ).on( 'click', '.excl-tab', this.handleExclTabClick.bind( this ) );
+
+			// Manual Backup tab: inline GD save & connect
+			$( document ).on( 'click', '#manual-connect-googledrive-btn', this.handleManualGoogleDriveConnect.bind( this ) );
+
+			// Manual Backup tab: live summary update on label change
+			$( document ).on( 'input', '#backup-label-input', this.updateBackupSummary.bind( this ) );
+
+			// Mount the per-schedule file tree once on page-init so the always-visible
+			// scheduled-exclusions picker has its file browser populated without needing
+			// a toggle click. Mirrors the Manual Backup tab's behavior.
+			if ( $( '#file-tree-browser-schedule' ).length && ! BackupEase._scheduleTreeLoaded ) {
+				BackupEase.loadFileTree( null, $( '#file-tree-browser-schedule' ) );
+				BackupEase._scheduleTreeLoaded = true;
+			}
 		},
 		
+		/**
+		 * Initialize settings sidebar panel navigation.
+		 */
+		initSettingsSidebar: function() {
+			$( document ).on( 'click', '.settings-nav-btn', function() {
+				const panel = $( this ).data( 'settingsPanel' );
+				$( '.settings-nav-btn' ).removeClass( 'active' );
+				$( this ).addClass( 'active' );
+				$( '.settings-panel' ).hide();
+				$( '#settings-panel-' + panel ).show();
+			} );
+
+			$( document ).on( 'click', '.gd-credentials-toggle', function( e ) {
+				e.preventDefault();
+				$( this ).next( '.gd-credentials-guide' ).slideToggle( 200 );
+			} );
+
+			// Sync toggle-track visual state when hidden checkbox changes (notifications panel).
+			$( document ).on( 'change', '#settings-panel-notifications input[type="checkbox"]', function() {
+				$( this ).closest( '.toggle-wrap' ).find( '.toggle-track' ).toggleClass( 'on', $( this ).is( ':checked' ) );
+			} );
+
+			// Compression format type-card selection.
+			$( document ).on( 'click', '#settings-panel-compression .type-card', function() {
+				const $card = $( this );
+				const $radio = $card.find( 'input[type="radio"]' );
+				if( ! $radio.length ) {
+					return;
+				}
+				$card.closest( '.field-group' ).find( '.type-card' ).removeClass( 'selected' );
+				$card.addClass( 'selected' );
+				$radio.prop( 'checked', true );
+			} );
+
+			$( document ).on( 'click', '#backupease-redetect-wpcli-btn', function() {
+				const $btn = $( this );
+				const $result = $( '#backupease-redetect-result' );
+				$btn.prop( 'disabled', true );
+				$.post( BackupEaseAjaxObj.ajax_url, {
+					action: 'backupease_redetect_wpcli',
+					nonce: BackupEaseAjaxObj.nonce,
+				}, function( response ) {
+					$btn.prop( 'disabled', false );
+					if ( response.success && response.data.available ) {
+						$result
+							.removeClass( 'field-status-err' )
+							.addClass( 'field-status-ok' )
+							.html(
+								'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg> WP-CLI detected at ' + response.data.path
+							)
+							.show();
+					} else {
+						$result
+							.removeClass( 'field-status-ok' )
+							.addClass( 'field-status-err' )
+							.text( ( response.data && response.data.reason ) ? response.data.reason : 'WP-CLI not found.' )
+							.show();
+					}
+				} );
+			} );
+		},
+
 		/**
 		 * Initialize tabs
 		 */
@@ -221,13 +342,18 @@
 			$( '#' + tabName ).addClass( 'active' );
 			
 			// Auto-load backup log when that tab becomes active
-			if( 'backup-log' === tabName ) {
+			if ( 'backup-log' === tabName ) {
 				this.loadBackupLog();
 			}
-			
+
 			// Load cleanup preview when settings tab becomes active
-			if( 'settings' === tabName ) {
+			if ( 'settings' === tabName ) {
 				this.loadCleanupPreview();
+			}
+
+			// Lazy-load file tree when switching to manual-backup tab.
+			if ( 'manual-backup' === tabName && $( '#file-tree-browser ul' ).length === 0 ) {
+				BackupEase.loadFileTree();
 			}
 		},
 		
@@ -260,10 +386,12 @@
 					else {
 						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
 						BackupEase.showNotice( 'error', message );
+						$( document ).trigger( 'backupease:settings_save_error' );
 					}
 				},
 				error: function() {
 					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					$( document ).trigger( 'backupease:settings_save_error' );
 				},
 				complete: function() {
 					$button.prop( 'disabled', false ).html( originalText );
@@ -282,12 +410,14 @@
 			const includeFiles = $( '#backup-files' ).is( ':checked' );
 			
 			const storageData = {};
-			$( '#manual-backup .backupease-storage-selection input[type="checkbox"]' ).each( function() {
+			$( '#manual-backup input[type="checkbox"][id^="backup-storage-"]' ).each( function() {
 				const id = $( this ).attr( 'id' );
 				if( id && 0 === id.indexOf( 'backup-storage-' ) ) {
 					storageData[ 'storage_' + id.slice( 'backup-storage-'.length ) ] = $( this ).is( ':checked' );
 				}
 			} );
+
+			const backupLabel = $( '#backup-label-input' ).val() || '';
 			const anyStorage = Object.keys( storageData ).some( function( k ) {
 				return storageData[ k ];
 			} );
@@ -302,18 +432,19 @@
 				return;
 			}
 			
-			// Disable button
+			// Disable button and update label
 			$button.prop( 'disabled', true );
-			
+			$button.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.running || 'Running\u2026' );
+			BackupEase.activeStartButton = $button;
+
 			// Show progress bar, cancel button, and start timer
-			$( '#backup-progress' ).removeClass( 'backupease-progress-complete backupease-progress-error' ).fadeIn();
+			BackupEase.progressContainer = '#backup-progress';
+			BackupEase.activeTimerId = 'progress-timer';
+			BackupEase.resetProgressBar( '#backup-progress' );
+			$( '#backup-progress' ).fadeIn();
 			$( '#cancel-backup-btn' ).show();
-			BackupEase.startTimer();
-			
-			// Scroll to top to show progress bar
-			$( 'html, body' ).animate( {
-				scrollTop: $( '.backupease-dashboard' ).offset().top - 50
-			}, 500 );
+			BackupEase.startTimer( 'progress-timer' );
+			BackupEase._appendLogLine( BackupEaseAjaxObj.i18n.initializingBackup || 'Initializing backup process\u2026', '' );
 			
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
@@ -323,14 +454,21 @@
 					security: BackupEaseAjaxObj.security.startBackup,
 					include_db: includeDB,
 					include_files: includeFiles,
+					label: backupLabel,
 				}, storageData ),
 				success: function( response ) {
 					if( response.success ) {
 						BackupEase.showNotice( 'success', response.data.message || BackupEaseAjaxObj.i18n.backupStarted );
-						
+
+						// Log the initial state phase immediately so the progress log
+						// is never blank while waiting for the first SSE message.
+						if ( response.data.state ) {
+							BackupEase.updateProgress( response.data.state );
+						}
+
 						// Check if using WP-CLI or PHP fallback
 						const method = response.data.method || 'php';
-						
+
 						if( method === 'wpcli' ) {
 							// WP-CLI mode: Only stream progress (WP-CLI runs in background)
 							BackupEase.startProgressStream();
@@ -342,15 +480,21 @@
 					}
 					else {
 						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
-						BackupEase.showNotice( 'error', message );
-						$( '#backup-progress' ).fadeOut();
+						BackupEase._appendLogLine( message, 'err' );
+						BackupEase.stopTimer();
+						$( BackupEase.progressContainer ).addClass( 'backupease-progress-error' );
+						$( '#cancel-backup-btn' ).hide();
 						$button.prop( 'disabled', false );
+						$button.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.startBackup || 'Start Backup' );
 					}
 				},
 				error: function() {
-					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
-					$( '#backup-progress' ).fadeOut();
+					BackupEase._appendLogLine( BackupEaseAjaxObj.i18n.unknownError, 'err' );
+					BackupEase.stopTimer();
+					$( BackupEase.progressContainer ).addClass( 'backupease-progress-error' );
+					$( '#cancel-backup-btn' ).hide();
 					$button.prop( 'disabled', false );
+					$button.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.startBackup || 'Start Backup' );
 				}
 			} );
 		},
@@ -366,13 +510,6 @@
 		 * reconnects that each receive no message.
 		 */
 		startProgressStream: function() {
-			// Reset progress bar
-			$( '#backup-progress' ).removeClass( 'backupease-progress-complete backupease-progress-error' );
-			$( '#progress-percentage' ).text( '0%' );
-			$( '#progress-fill' ).css( 'width', '0%' );
-			$( '#progress-status' ).text( 'Initializing...' );
-			$( '#progress-details' ).text( '' );
-			
 			const url = BackupEaseAjaxObj.ajaxUrl
 				+ '?action=backupease_stream_progress'
 				+ '&security=' + encodeURIComponent( BackupEaseAjaxObj.security.checkProgress );
@@ -420,65 +557,108 @@
 		 * Update progress UI
 		 */
 		updateProgress: function( state ) {
-			if( !state ) {
+			if ( ! state ) {
 				return;
 			}
-			
-			// Update status text
-			$( '#progress-status' ).text( state.phase || 'Processing...' );
-			
-			// Update percentage with smooth transition
+
+			const $container = $( BackupEase.progressContainer );
+
+			// Update percentage and progress bar fill.
 			const progress = Math.round( state.progress || 0 );
-			$( '#progress-percentage' ).text( progress + '%' );
-			
-			// Add CSS transition for smooth progress bar movement
-			const $progressFill = $( '#progress-fill' );
-			if( !$progressFill.css( 'transition' ) || $progressFill.css( 'transition' ) === 'none' ) {
-				$progressFill.css( 'transition', 'width 0.5s ease-in-out' );
-			}
-			$progressFill.css( 'width', progress + '%' );
-			
-			// Update details with more information
-			let details = '';
-			if( state.files_total > 0 ) {
-				details = 'Files: ' + state.files_done + ' / ' + state.files_total;
-			}
-			
-			// Add bytes processed information if available
-			if( state.bytes_processed && state.total_bytes ) {
-				if( details ) {
-					details += ' | ';
+			$container.find( '.pct' ).text( progress + '%' );
+			$container.find( '.progress-bar-fill' ).css( 'width', progress + '%' );
+
+			// Append a log line for every state update that has a phase message.
+			if ( state.phase ) {
+				let msg = state.phase;
+
+				// Append file/byte context when available.
+				if ( state.files_total > 0 ) {
+					msg += ' (' + state.files_done + '/' + state.files_total + ' files)';
+				} else if ( state.bytes_processed && state.total_bytes ) {
+					msg += ' (' + BackupEase.formatBytes( state.bytes_processed ) + ' / ' + BackupEase.formatBytes( state.total_bytes ) + ')';
 				}
-				details += 'Processed: ' + this.formatBytes( state.bytes_processed ) + ' / ' + this.formatBytes( state.total_bytes );
+
+				let lineCls = '';
+				if ( 'complete' === state.status ) {
+					lineCls = 'ok';
+				} else if ( 'error' === state.status ) {
+					lineCls = 'err';
+				}
+
+				BackupEase._appendLogLine( msg, lineCls, state.last_updated_at || null );
 			}
-			
-			$( '#progress-details' ).text( details );
-			
-			// Check if complete
-			if( state.status === 'complete' ) {
+
+			// Check if complete.
+			if ( 'complete' === state.status ) {
 				BackupEase.stopProgressStream();
 				BackupEase.stopTimer();
 				BackupEase.showNotice( 'success', BackupEaseAjaxObj.i18n.backupComplete );
-				$( '#start-backup-btn' ).prop( 'disabled', false );
-				
-				// Add success class to turn progress bar green
-				$( '#backup-progress' ).addClass( 'backupease-progress-complete' );
-				$( '#cancel-backup-btn' ).hide();
-				
-				// Refresh the Recent Backups table without a full page reload
+				$container.find( '.progress-label > span:first-child' ).text( BackupEaseAjaxObj.i18n.backupComplete || 'Backup complete' );
+				$container.addClass( 'backupease-progress-complete' );
+				$container.find( '.be-cancel-btn' ).hide();
+				if ( BackupEase.activeStartButton ) {
+					BackupEase.activeStartButton.prop( 'disabled', false );
+					if ( '#backup-progress' === BackupEase.progressContainer ) {
+						BackupEase.activeStartButton.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.runAgain || 'Run Again' );
+					}
+				}
+
+				// Refresh the Recent Backups table without a full page reload.
 				BackupEase.refreshRecentBackups();
 			}
-			
-			// Check if error
-			if( state.status === 'error' ) {
+
+			// Check if error.
+			if ( 'error' === state.status ) {
 				BackupEase.stopProgressStream();
 				BackupEase.stopTimer();
 				BackupEase.showNotice( 'error', state.error || BackupEaseAjaxObj.i18n.backupFailed );
-				$( '#start-backup-btn' ).prop( 'disabled', false );
-				
-				// Add error class to turn progress bar red
-				$( '#backup-progress' ).addClass( 'backupease-progress-error' );
-				$( '#cancel-backup-btn' ).hide();
+				$container.addClass( 'backupease-progress-error' );
+				$container.find( '.be-cancel-btn' ).hide();
+				if ( BackupEase.activeStartButton ) {
+					BackupEase.activeStartButton.prop( 'disabled', false );
+					if ( '#backup-progress' === BackupEase.progressContainer ) {
+						BackupEase.activeStartButton.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.startBackup || 'Start Backup' );
+					}
+				}
+			}
+		},
+
+		/**
+		 * Reset a progress bar container back to its initial empty state.
+		 *
+		 * @param {string} containerId CSS selector for the progress-wrap element.
+		 * @return {void}
+		 */
+		resetProgressBar: function( containerId ) {
+			const $c = $( containerId );
+			$c.removeClass( 'backupease-progress-complete backupease-progress-error' );
+			$c.find( '.pct' ).text( '0%' );
+			$c.find( '.progress-bar-fill' ).css( 'width', '0%' );
+			$c.find( '.progress-log' ).empty();
+		},
+
+		/**
+		 * Append a single log line to the active progress container.
+		 *
+		 * @param {string} msg Message text.
+		 * @param {string} cls Optional modifier class: 'ok', 'warn', 'err'.
+		 * @return {void}
+		 */
+		_appendLogLine: function( msg, cls, serverTs ) {
+			const ts = serverTs
+				? new Date( serverTs * 1000 ).toLocaleTimeString( 'en-US', { hour12: false } )
+				: new Date().toLocaleTimeString( 'en-US', { hour12: false } );
+			const $line = $( '<div class="log-line">' )
+				.append( $( '<span class="ts">' ).text( ts ) )
+				.append( $( '<span class="msg">' ).text( msg ) );
+			if ( cls ) {
+				$line.addClass( cls );
+			}
+			const $log = $( BackupEase.progressContainer ).find( '.progress-log' );
+			$log.append( $line );
+			if ( $log[ 0 ] ) {
+				$log[ 0 ].scrollTop = $log[ 0 ].scrollHeight;
 			}
 		},
 		
@@ -589,6 +769,7 @@
 					if( response.success && response.data ) {
 						$( '#database-size' ).html( response.data.database_size );
 						$( '#files-size' ).html( response.data.files_size );
+						BackupEase.applySizesToSummary( response.data.database_size, response.data.files_size );
 					}
 					else {
 						$( '#database-size' ).html( BackupEaseAjaxObj.i18n.unknownError );
@@ -601,6 +782,269 @@
 				}
 			} );
 		},
+
+		/**
+		 * Parse a formatted size string like "74.26 MB" into MB.
+		 *
+		 * @param {string} formatted The human-readable size string.
+		 * @return {number} Size in megabytes.
+		 */
+		parseSizeToMB: function( formatted ) {
+			if( !formatted ) {
+				return 0;
+			}
+			const match = String( formatted ).match( /([\d.]+)\s*(KB|MB|GB|TB|B)/i );
+			if( !match ) {
+				return 0;
+			}
+			const value = parseFloat( match[ 1 ] );
+			const unit = match[ 2 ].toUpperCase();
+			if( 'GB' === unit ) {
+				return value * 1024;
+			}
+			if( 'TB' === unit ) {
+				return value * 1024 * 1024;
+			}
+			if( 'KB' === unit ) {
+				return value / 1024;
+			}
+			if( 'B' === unit ) {
+				return value / ( 1024 * 1024 );
+			}
+			return value;
+		},
+
+		/**
+		 * Apply size strings to the Backup Summary card and refresh the estimate.
+		 *
+		 * @param {string} dbFormatted    Database size string (e.g. "74.26 MB").
+		 * @param {string} filesFormatted Files size string.
+		 * @return {void}
+		 */
+		applySizesToSummary: function( dbFormatted, filesFormatted ) {
+			const $dbSummary = $( '#summary-db-size' );
+			const $filesSummary = $( '#summary-files-size' );
+			if( $dbSummary.length ) {
+				$dbSummary.text( dbFormatted ).attr( 'data-mb', BackupEase.parseSizeToMB( dbFormatted ) );
+			}
+			if( $filesSummary.length ) {
+				$filesSummary.text( filesFormatted ).attr( 'data-mb', BackupEase.parseSizeToMB( filesFormatted ) );
+			}
+			BackupEase.updateBackupSummary();
+		},
+
+		/**
+		 * Handle Backup Type card click. Maps card type to hidden DB/Files checkboxes.
+		 *
+		 * @param {Event} e Click event.
+		 * @return {void}
+		 */
+		handleTypeCardClick: function( e ) {
+			const $card = $( e.currentTarget );
+			const type = $card.data( 'type' );
+			$( '.type-card' ).removeClass( 'selected' );
+			$card.addClass( 'selected' );
+			const wantDB = ( 'full' === type || 'db' === type );
+			const wantFiles = ( 'full' === type || 'files' === type );
+			$( '#backup-database' ).prop( 'checked', wantDB ).trigger( 'change' );
+			$( '#backup-files' ).prop( 'checked', wantFiles ).trigger( 'change' );
+			BackupEase.updateBackupSummary();
+			BackupEase.toggleExclTabsForType( type );
+		},
+
+		/**
+		 * Show/hide exclusion tabs based on selected backup type and switch
+		 * to the remaining tab when the active one is hidden.
+		 *
+		 * @param {string} type Backup type ('full', 'db', or 'files').
+		 * @return {void}
+		 */
+		toggleExclTabsForType: function( type ) {
+			const $filesTab  = $( '.excl-tab[data-excl-tab="files"]' );
+			const $tablesTab = $( '.excl-tab[data-excl-tab="tables"]' );
+
+			if ( 'db' === type ) {
+				$filesTab.hide();
+				$tablesTab.show().trigger( 'click' );
+			}
+			else if ( 'files' === type ) {
+				$tablesTab.hide();
+				$filesTab.show().trigger( 'click' );
+			}
+			else {
+				$filesTab.show();
+				$tablesTab.show();
+				$filesTab.trigger( 'click' );
+			}
+		},
+
+		/**
+		 * Handle Storage Destination card click. Toggles hidden checkbox + selected class.
+		 * Special-cases the Google Drive "needs-setup" state (expands inline panel).
+		 *
+		 * @param {Event} e Click event.
+		 * @return {void}
+		 */
+		handleStorageCardClick: function( e ) {
+			// Ignore clicks coming from inputs or buttons inside the inline GD setup.
+			if( $( e.target ).closest( '.gd-inline-setup, input, button' ).length ) {
+				return;
+			}
+			const $card = $( e.currentTarget );
+
+			// Schedule-form storage cards: simple toggle, no manual-backup side-effects.
+			if( $card.closest( '.new-schedule-panel' ).length ) {
+				const $cbSched = $card.find( 'input[type="checkbox"]' );
+				if( ! $cbSched.length || $cbSched.prop( 'disabled' ) ) {
+					return;
+				}
+				const nextSched = ! $cbSched.prop( 'checked' );
+				$cbSched.prop( 'checked', nextSched ).trigger( 'change' );
+				$card.toggleClass( 'selected', nextSched );
+				return;
+			}
+
+			// Settings panel storage cards: simple toggle, no manual-backup side-effects.
+			if( $card.closest( '#settings-panel-storage' ).length ) {
+				const $cbSettings = $card.find( 'input[type="checkbox"]' );
+				if( ! $cbSettings.length || $cbSettings.prop( 'disabled' ) ) {
+					return;
+				}
+				const nextSettings = ! $cbSettings.prop( 'checked' );
+				$cbSettings.prop( 'checked', nextSettings ).trigger( 'change' );
+				$card.toggleClass( 'selected', nextSettings );
+				return;
+			}
+
+			const storage = $card.data( 'storage' );
+			if( 'googledrive' === storage && $card.hasClass( 'needs-setup' ) ) {
+				$( '#manual-gd-inline-setup' ).slideToggle( 200 );
+				return;
+			}
+			const $cb = $card.find( 'input[type="checkbox"]' );
+			if( !$cb.length || $cb.prop( 'disabled' ) ) {
+				return;
+			}
+			const next = ! $cb.prop( 'checked' );
+			$cb.prop( 'checked', next ).trigger( 'change' );
+			$card.toggleClass( 'selected', next );
+			BackupEase.updateBackupSummary();
+		},
+
+		/**
+		 * Handle Exclusions tab switch (Files & Folders / Database Tables).
+		 *
+		 * @param {Event} e Click event.
+		 * @return {void}
+		 */
+		handleExclTabClick: function( e ) {
+			const $tab = $( e.currentTarget );
+			// The per-schedule exclusions picker (#backupease-schedule-exclusions-section)
+			// has its own scoped click handler. Bail here so this manual-tab handler does
+			// not clobber the schedule picker's pane visibility via global selectors.
+			if ( $tab.closest( '#backupease-schedule-exclusions-section' ).length ) {
+				return;
+			}
+			const target = $tab.data( 'exclTab' );
+			// Scope all DOM mutations to the manual exclusions card so they cannot leak
+			// into the schedule picker (which lives in a different .form-card).
+			const $scope = $tab.closest( '.form-card' );
+			$scope.find( '.excl-tab' ).removeClass( 'active' );
+			$tab.addClass( 'active' );
+			$scope.find( '.excl-pane' ).removeClass( 'active' ).hide();
+			$scope.find( '#exclusions-' + target + '-section' ).addClass( 'active' ).show();
+			// Lazy-load file tree on first reveal.
+			if ( 'files' === target && $( '#file-tree-browser ul' ).length === 0 ) {
+				BackupEase.loadFileTree();
+			}
+		},
+
+		/**
+		 * Save Google Drive credentials entered inline on the Manual Backup tab and
+		 * redirect to the OAuth consent screen.
+		 *
+		 * @param {Event} e Click event.
+		 * @return {void}
+		 */
+		handleManualGoogleDriveConnect: function( e ) {
+			e.preventDefault();
+			const $button = $( e.currentTarget );
+			const clientId = $( '#manual-google-drive-client-id' ).val().trim();
+			const clientSecret = $( '#manual-google-drive-client-secret' ).val().trim();
+
+			if( !clientId || !clientSecret ) {
+				BackupEase.showNotice( 'error', 'Please fill in both Client ID and Client Secret before connecting.' );
+				return;
+			}
+
+			const originalHtml = $button.html();
+			$button.prop( 'disabled', true ).html( 'Saving...' );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_save_gd_creds',
+					security: BackupEaseAjaxObj.security.saveGdCreds,
+					client_id: clientId,
+					client_secret: clientSecret
+				},
+				success: function( response ) {
+					if( response.success ) {
+						const redirectUri = BackupEaseAjaxObj.oauthRedirectUri;
+						const scope = 'https://www.googleapis.com/auth/drive.file';
+						const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' +
+							'client_id=' + encodeURIComponent( clientId ) +
+							'&redirect_uri=' + encodeURIComponent( redirectUri ) +
+							'&response_type=code' +
+							'&scope=' + encodeURIComponent( scope ) +
+							'&access_type=offline' +
+							'&prompt=consent' +
+							'&state=' + encodeURIComponent( BackupEaseAjaxObj.oauthNonce );
+						window.location.href = authUrl;
+					}
+					else {
+						const message = response.data && response.data.message ? response.data.message : 'Failed to save credentials.';
+						BackupEase.showNotice( 'error', message );
+						$button.prop( 'disabled', false ).html( originalHtml );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', 'Network error while saving credentials.' );
+					$button.prop( 'disabled', false ).html( originalHtml );
+				}
+			} );
+		},
+
+		/**
+		 * Update the Backup Summary sidebar based on current selections.
+		 *
+		 * @return {void}
+		 */
+		updateBackupSummary: function() {
+			const type = $( '.type-card.selected' ).data( 'type' ) || 'full';
+			const typeLabels = { full: 'Full Backup', db: 'Database Only', files: 'Files Only' };
+			$( '#summary-type' ).text( typeLabels[ type ] || 'Full Backup' );
+
+			const dbMB = parseFloat( $( '#summary-db-size' ).attr( 'data-mb' ) ) || 0;
+			const filesMB = parseFloat( $( '#summary-files-size' ).attr( 'data-mb' ) ) || 0;
+			let est = 0;
+			if( 'full' === type ) {
+				est = dbMB + filesMB;
+			}
+			else if( 'db' === type ) {
+				est = dbMB;
+			}
+			else {
+				est = filesMB;
+			}
+			$( '#summary-estimated' ).text( est > 0 ? '~' + est.toFixed( est < 10 ? 2 : 0 ) + ' MB' : '\u2014' );
+
+			const dests = $( '.storage-card.selected .storage-card-label' ).map( function() {
+				return $( this ).text().trim();
+			} ).get();
+			$( '#summary-destination' ).text( dests.length ? dests.join( ', ' ) : '\u2014' );
+		},
 		
 		/**
 		 * Show admin notice
@@ -608,27 +1052,27 @@
 		showNotice: function( type, message, persistent ) {
 			const $notice = $( '<div class="notice notice-' + type + ' is-dismissible"><p></p></div>' );
 			$notice.find( 'p' ).text( message );
-			
-			// Remove existing notices (except persistent errors and Google Drive auth error)
-			$( '.backupease-dashboard .notice:not(.persistent-error)' ).remove();
-			
+
+			// Remove existing notices from bottom container (except persistent errors)
+			$( '#backupease-notices-container .notice:not(.persistent-error)' ).remove();
+
 			// Mark as persistent if it's an error
 			if( type === 'error' && persistent !== false ) {
 				$notice.addClass( 'persistent-error' );
 			}
-			
-			// Add new notice after header (not inside it)
-			const $header = $( '.backupease-header' );
-			if( $header.length ) {
-				$notice.insertAfter( $header );
+
+			// Add new notice to bottom container
+			const $container = $( '#backupease-notices-container' );
+			if( $container.length ) {
+				$notice.appendTo( $container );
 			}
 			else {
-				$( '.backupease-dashboard' ).prepend( $notice );
+				$( '.backupease-dashboard' ).append( $notice );
 			}
-			
+
 			// Auto-dismiss based on type and persistence
 			let dismissDelay = 5000; // Default 5 seconds
-			
+
 			if( type === 'error' ) {
 				if( persistent !== false ) {
 					dismissDelay = 30000; // Errors stay for 30 seconds
@@ -640,13 +1084,13 @@
 			else if( type === 'warning' ) {
 				dismissDelay = 10000; // Warnings stay for 10 seconds
 			}
-			
+
 			setTimeout( function() {
 				$notice.fadeOut( function() {
 					$( this ).remove();
 				} );
 			}, dismissDelay );
-			
+
 			// Make dismissible
 			$( document ).trigger( 'wp-updates-notice-added' );
 		},
@@ -678,7 +1122,7 @@
 						
 						// Change folder icon to open if there are children
 						if( response.data && response.data.length > 0 ) {
-							$parentItem.find( '.dashicons-category' ).removeClass( 'dashicons-category' ).addClass( 'dashicons-open-folder' );
+							$parentItem.addClass( 'is-open' );
 						}
 					}
 					else {
@@ -725,10 +1169,10 @@
 				
 				// Add icon based on type
 				if( isFolder ) {
-					$item.append( '<span class="dashicons dashicons-category"></span>' );
+					$item.append( ICON_ARCHIVE );
 				}
 				else {
-					$item.append( '<span class="dashicons dashicons-media-default"></span>' );
+					$item.append( ICON_FILES );
 				}
 				
 				// Add item name
@@ -777,14 +1221,14 @@
 				$item.removeClass( 'is-expanded' );
 				$item.attr( 'data-expanded', 'false' );
 				$item.parent().find( '> .backupease-tree-children' ).remove();
-				
-				// Change icon back to closed folder
-				$item.find( '.dashicons-open-folder' ).removeClass( 'dashicons-open-folder' ).addClass( 'dashicons-category' );
+				$item.removeClass( 'is-open' );
+				$item.find( '.dashicons' ).first().removeClass( 'dashicons-arrow-down' ).addClass( 'dashicons-arrow-right' );
 			}
 			else {
 				// Expand
 				$item.addClass( 'is-expanded' );
 				$item.attr( 'data-expanded', 'true' );
+				$item.find( '.dashicons' ).first().removeClass( 'dashicons-arrow-right' ).addClass( 'dashicons-arrow-down' );
 				
 				// Show spinner next to folder name
 				const $spinner = $( '<span class="spinner is-active" style="float: none; margin: 0 0 0 8px;"></span>' );
@@ -829,7 +1273,7 @@
 				const $item = $( '<div class="backupease-excluded-item"></div>' );
 				$item.attr( 'data-path', relativePath );
 				$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
-				$item.append( '<span class="dashicons dashicons-category"></span>' );
+				$item.append( ICON_ARCHIVE );
 				$item.append( '<span class="exclusion-path">' + relativePath + '</span>' );
 				
 				$excludedList.append( $item );
@@ -888,14 +1332,14 @@
 		moveFilesRightScheduled: function( e ) {
 			e.preventDefault();
 			
-			const $checkedBoxes = $( '#file-tree-browser-scheduled input[type="checkbox"]:checked' );
+			const $checkedBoxes = $( '#file-tree-browser-schedule input[type="checkbox"]:checked' );
 			
 			if( $checkedBoxes.length === 0 ) {
 				BackupEase.showNotice( 'warning', 'Please select at least one folder to exclude' );
 				return;
 			}
 			
-			const $excludedList = $( '#excluded-paths-list-scheduled' );
+			const $excludedList = $( '#excluded-paths-list-schedule' );
 			
 			// Remove empty state if exists
 			$excludedList.find( '.backupease-empty-state' ).remove();
@@ -913,7 +1357,7 @@
 				const $item = $( '<div class="backupease-excluded-item"></div>' );
 				$item.attr( 'data-path', relativePath );
 				$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
-				$item.append( '<span class="dashicons dashicons-category"></span>' );
+				$item.append( ICON_ARCHIVE );
 				$item.append( '<span class="exclusion-path">' + relativePath + '</span>' );
 				
 				$excludedList.append( $item );
@@ -922,145 +1366,99 @@
 				$( this ).prop( 'checked', false );
 			} );
 			
-			// Auto-save the exclusions
-			BackupEase._saveFileExclusions( '#excluded-paths-list-scheduled', true );
+			// Picker holds state in the DOM until the schedule form is submitted —
+			// no auto-save here (mirrors the form-submit semantics rather than the
+			// global-settings auto-save on the Manual tab).
 			BackupEase.showNotice( 'success', $checkedBoxes.length + ' folder(s) moved to excluded paths.' );
 		},
-		
+
 		/**
-		 * Save exclusions (scheduled panel)
+		 * Schedule-form file exclusions: remove selected paths.
+		 *
+		 * Picker holds state in the DOM until the schedule form is submitted; no auto-save.
 		 */
 		moveFilesLeftScheduled: function( e ) {
 			e.preventDefault();
-			
-			const $checkedItems = $( '#excluded-paths-list-scheduled input[type="checkbox"]:checked' ).closest( '.backupease-excluded-item' );
-			
+
+			const $checkedItems = $( '#excluded-paths-list-schedule input[type="checkbox"]:checked' ).closest( '.backupease-excluded-item' );
+
 			if( $checkedItems.length === 0 ) {
 				BackupEase.showNotice( 'warning', 'Please select at least one item to remove' );
 				return;
 			}
-			
+
 			$checkedItems.remove();
-			
-			if( $( '#excluded-paths-list-scheduled .backupease-excluded-item' ).length === 0 ) {
-				$( '#excluded-paths-list-scheduled' ).html( '<p class="backupease-empty-state">No exclusions configured</p>' );
+
+			if( $( '#excluded-paths-list-schedule .backupease-excluded-item' ).length === 0 ) {
+				$( '#excluded-paths-list-schedule' ).html( '<p class="backupease-empty-state">No exclusions configured</p>' );
 			}
-			
-			BackupEase._saveFileExclusions( '#excluded-paths-list-scheduled', true );
 		},
 		
 		/**
 		 * Schedule backup
 		 */
-		scheduleBackup: function( e ) {
-			e.preventDefault();
-			
-			const $form = $( '#schedule-backup-form' );
-			const $button = $form.find( 'button[type="submit"]' );
-			const originalText = $button.html();
-			
-			const frequency = $( '#schedule-frequency' ).val();
-			const time = $( '#schedule-time' ).val();
-			const includeDB = $( '#schedule-backup-database' ).is( ':checked' );
-			const includeFiles = $( '#schedule-backup-files' ).is( ':checked' );
-			let dayVal = null;
-			if( 'weekly' === frequency || 'monthly' === frequency ) {
-				dayVal = $( '#schedule-day-of-week' ).val();
-			}
-			
-			const scheduleStorageData = {};
-			$( '#scheduled-backups .backupease-storage-selection input[type="checkbox"]' ).each( function() {
-				const id = $( this ).attr( 'id' );
-				if( id && 0 === id.indexOf( 'schedule-storage-' ) ) {
-					scheduleStorageData[ 'schedule_storage_' + id.slice( 'schedule-storage-'.length ) ] = $( this ).is( ':checked' );
-				}
-			} );
-			const anyScheduleStorage = Object.keys( scheduleStorageData ).some( function( k ) {
-				return scheduleStorageData[ k ];
-			} );
-			
-			// Validation
-			if( !time ) {
-				BackupEase.showNotice( 'error', 'Please select a time for the backup' );
-				return;
-			}
-			
-			if( !includeDB && !includeFiles ) {
-				BackupEase.showNotice( 'error', 'Please select at least one backup option (Database or Files)' );
-				return;
-			}
-			
-			if( !anyScheduleStorage ) {
-				BackupEase.showNotice( 'error', 'Please select at least one storage destination' );
-				return;
-			}
-			
-			// Disable button
-			$button.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Scheduling...' );
-			
-			$.ajax( {
-				url: BackupEaseAjaxObj.ajaxUrl,
-				type: 'POST',
-				data: $.extend( {
-					action: 'backupease_schedule_backup',
-					security: BackupEaseAjaxObj.security.scheduleBackup,
-					frequency: frequency,
-					time: time,
-					day: dayVal,
-					include_db: includeDB,
-					include_files: includeFiles,
-				}, scheduleStorageData ),
-				success: function( response ) {
-					if( response.success ) {
-						BackupEase.showNotice( 'success', response.data.message );
-						// Reload page to show updated schedule status
-						setTimeout( function() {
-							location.reload();
-						}, 1500 );
-					}
-					else {
-						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
-						BackupEase.showNotice( 'error', message );
-					}
-				},
-				error: function() {
-					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
-				},
-				complete: function() {
-					$button.prop( 'disabled', false ).html( originalText );
-				}
-			} );
-		},
-		
 		/**
-		 * Unschedule backup
+		 * Open the form for creating a new schedule.
 		 */
-		unscheduleBackup: function( e ) {
+		newSchedule: function( e ) {
 			e.preventDefault();
-			
-			if( !confirm( 'Are you sure you want to disable scheduled backups?' ) ) {
+
+			const $btn = $( '#backupease-new-schedule-btn' );
+			if( $btn.is( ':disabled' ) ) {
 				return;
 			}
-			
-			const $button = $( e.currentTarget );
-			const originalText = $button.html();
-			
-			$button.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Disabling...' );
-			
+
+			BackupEase._resetScheduleForm();
+			$( '#backupease-schedule-form-title' ).text( 'Add New Schedule' );
+			$( '.be-submit-label' ).text( 'Save Schedule' );
+			BackupEase._showScheduleForm();
+		},
+
+		/**
+		 * Cancel the form and hide it.
+		 */
+		cancelScheduleForm: function( e ) {
+			if ( e ) {
+				e.preventDefault();
+			}
+			$( '#backupease-schedule-form-section' ).attr( 'hidden', 'hidden' ).hide();
+			BackupEase._resetScheduleForm();
+		},
+
+		/**
+		 * Frequency dropdown inside the schedule form. Day of Week is disabled
+		 * when frequency is daily, since it only applies to weekly/monthly runs.
+		 */
+		handleScheduleFormFrequencyChange: function() {
+			const isDaily = 'daily' === $( '#backupease-schedule-frequency' ).val();
+			$( '#backupease-schedule-day-of-week' ).prop( 'disabled', isDaily );
+			$( '#backupease-schedule-day-row' ).toggleClass( 'is-disabled', isDaily );
+		},
+
+		/**
+		 * Edit an existing schedule by id (delegated click handler).
+		 */
+		editSchedule: function( e ) {
+			e.preventDefault();
+			const id = $( e.currentTarget ).data( 'id' );
+			if( ! id ) {
+				return;
+			}
+
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
 				type: 'POST',
 				data: {
-					action: 'backupease_unschedule_backup',
-					security: BackupEaseAjaxObj.security.unscheduleBackup
+					action: 'backupease_get_schedule',
+					security: BackupEaseAjaxObj.security.getSchedule,
+					id: id
 				},
 				success: function( response ) {
-					if( response.success ) {
-						BackupEase.showNotice( 'success', response.data.message );
-						// Reload page to hide schedule status card
-						setTimeout( function() {
-							location.reload();
-						}, 1500 );
+					if( response.success && response.data && response.data.schedule ) {
+						BackupEase._populateScheduleForm( response.data.schedule );
+						$( '#backupease-schedule-form-title' ).text( 'Edit Schedule' );
+						$( '.be-submit-label' ).text( 'Update Schedule' );
+						BackupEase._showScheduleForm();
 					}
 					else {
 						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
@@ -1069,11 +1467,523 @@
 				},
 				error: function() {
 					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+				}
+			} );
+		},
+
+		/**
+		 * Delete a schedule (delegated click handler).
+		 */
+		deleteSchedule: function( e ) {
+			e.preventDefault();
+			const $btn = $( e.currentTarget );
+			const id = $btn.data( 'id' );
+			if( ! id ) {
+				return;
+			}
+
+			if( ! confirm( 'Are you sure you want to delete this schedule?' ) ) {
+				return;
+			}
+
+			$btn.prop( 'disabled', true );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_delete_schedule',
+					security: BackupEaseAjaxObj.security.deleteSchedule,
+					id: id
 				},
-				complete: function() {
+				success: function( response ) {
+					if( response.success ) {
+						BackupEase.showNotice( 'success', response.data.message );
+						$( '.schedule-card[data-id="' + id + '"]' ).remove();
+						BackupEase._refreshScheduleListState();
+					}
+					else {
+						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+						BackupEase.showNotice( 'error', message );
+						$btn.prop( 'disabled', false );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					$btn.prop( 'disabled', false );
+				}
+			} );
+		},
+
+		/**
+		 * Toggle a schedule on/off (delegated click/keydown handler).
+		 */
+		toggleSchedule: function( e ) {
+			// Keyboard guard: only Space (32) or Enter (13) activate the switch.
+			if ( 'keydown' === e.type && 13 !== e.which && 32 !== e.which ) {
+				return;
+			}
+			if ( 'keydown' === e.type ) {
+				e.preventDefault();
+			}
+
+			const $wrap = $( e.currentTarget );
+			const $track = $wrap.find( '.toggle-track' );
+			const $card = $wrap.closest( '.schedule-card' );
+			const id = $wrap.data( 'id' );
+			const enabled = ! $track.hasClass( 'on' ); // desired new state
+
+			if ( ! id ) {
+				return;
+			}
+
+			// Optimistic UI update.
+			$track.toggleClass( 'on', enabled );
+			$wrap.attr( 'aria-checked', enabled ? 'true' : 'false' );
+			$card.toggleClass( 'disabled', ! enabled );
+
+			// Update pill status.
+			const $pill = $card.find( '.schedule-name .pill' );
+			const updatePill = function( isEnabled ) {
+				$pill
+					.removeClass( 'pill-moss pill-muted' )
+					.addClass( isEnabled ? 'pill-moss' : 'pill-muted' )
+					.text( isEnabled ? BackupEaseAjaxObj.i18n.scheduleActive : BackupEaseAjaxObj.i18n.schedulePaused );
+			};
+			updatePill( enabled );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_toggle_schedule',
+					security: BackupEaseAjaxObj.security.toggleSchedule,
+					id: id,
+					enabled: enabled ? '1' : '0'
+				},
+				success: function( response ) {
+					if ( response.success && response.data && response.data.schedule ) {
+						BackupEase._updateScheduleRowNextRun( response.data.schedule );
+						BackupEase.showNotice( 'success', response.data.message || BackupEaseAjaxObj.i18n.unknownError );
+					} else {
+						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+						BackupEase.showNotice( 'error', message );
+						// Revert.
+						$track.toggleClass( 'on', ! enabled );
+						$wrap.attr( 'aria-checked', ! enabled ? 'true' : 'false' );
+						$card.toggleClass( 'disabled', enabled );
+						updatePill( ! enabled );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					// Revert.
+					$track.toggleClass( 'on', ! enabled );
+					$wrap.attr( 'aria-checked', ! enabled ? 'true' : 'false' );
+					$card.toggleClass( 'disabled', enabled );
+					updatePill( ! enabled );
+				}
+			} );
+		},
+
+		/**
+		 * Submit handler for the schedule form (create or update).
+		 */
+		submitScheduleForm: function( e ) {
+			e.preventDefault();
+
+			const $form = $( '#backupease-schedule-form' );
+			const $button = $( '#backupease-schedule-submit' );
+			const originalText = $button.html();
+
+			const id = $( '#backupease-schedule-id' ).val();
+			const name = $.trim( $( '#backupease-schedule-name' ).val() || '' );
+			const frequency = $( '#backupease-schedule-frequency' ).val();
+			const time = $( '#backupease-schedule-time' ).val();
+			const dayOfWeek = $( '#backupease-schedule-day-of-week' ).val();
+			const backupType = $( '#backupease-schedule-backup-type' ).val() || 'full';
+			const includeDb = ( 'full' === backupType ) || ( 'database' === backupType );
+			const includeFiles = ( 'full' === backupType ) || ( 'files' === backupType );
+			const retentionRaw = parseInt( $( '#backupease-schedule-retention' ).val(), 10 );
+			const retentionCount = isNaN( retentionRaw ) ? 0 : Math.max( 0, Math.min( 365, retentionRaw ) );
+
+			$( '#backupease-schedule-include-db' ).val( includeDb ? '1' : '0' );
+			$( '#backupease-schedule-include-files' ).val( includeFiles ? '1' : '0' );
+
+			const storage = [];
+			$form.find( '.backupease-schedule-storage:checked' ).each( function() {
+				storage.push( $( this ).val() );
+			} );
+
+			if( ! name ) {
+				BackupEase.showNotice( 'error', 'Please enter a schedule name' );
+				return;
+			}
+
+			if( ! time ) {
+				BackupEase.showNotice( 'error', 'Please select a time for the backup' );
+				return;
+			}
+
+			if( ! includeDb && ! includeFiles ) {
+				BackupEase.showNotice( 'error', 'Please select at least one backup option (Database or Files)' );
+				return;
+			}
+
+			if( 0 === storage.length ) {
+				BackupEase.showNotice( 'error', 'Please select at least one storage destination' );
+				return;
+			}
+
+			$button.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Saving...' );
+
+			// Per-schedule exclusions are held in the DOM by the shuttle picker.
+			// Serialise them into the payload as arrays — jQuery $.ajax with
+			// traditional:false sends them as excluded_files[]=… for the PHP (array) reader.
+			const excludedFiles = $( '#excluded-paths-list-schedule .backupease-excluded-item' )
+				.map( function() { return $( this ).attr( 'data-path' ); } )
+				.get()
+				.filter( Boolean );
+			const excludedTables = $( '#excluded-tables-list-schedule .backupease-excluded-item' )
+				.map( function() { return $( this ).attr( 'data-table' ); } )
+				.get()
+				.filter( Boolean );
+
+			const isUpdate = !! id;
+			const payload = {
+				action: isUpdate ? 'backupease_update_schedule' : 'backupease_create_schedule',
+				security: isUpdate ? BackupEaseAjaxObj.security.updateSchedule : BackupEaseAjaxObj.security.createSchedule,
+				name: name,
+				frequency: frequency,
+				time: time,
+				day_of_week: dayOfWeek,
+				include_db: includeDb ? '1' : '0',
+				include_files: includeFiles ? '1' : '0',
+				enabled: '1',
+				retention_count: String( retentionCount ),
+				storage_destinations: storage,
+				excluded_files: excludedFiles,
+				excluded_tables: excludedTables
+			};
+			if( isUpdate ) {
+				payload.id = id;
+			}
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: payload,
+				traditional: false,
+				success: function( response ) {
+					if( response.success ) {
+						BackupEase.showNotice( 'success', response.data.message );
+						// Reload to repaint the table from server-rendered markup.
+						setTimeout( function() {
+							location.reload();
+						}, 800 );
+					}
+					else {
+						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+						BackupEase.showNotice( 'error', message );
+						$button.prop( 'disabled', false ).html( originalText );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
 					$button.prop( 'disabled', false ).html( originalText );
 				}
 			} );
+		},
+
+		// ─────────────────────────────────────────────
+		// Schedule form internals
+		// ─────────────────────────────────────────────
+
+		_showScheduleForm: function() {
+			const $section = $( '#backupease-schedule-form-section' );
+			$section.removeAttr( 'hidden' ).show();
+			BackupEase.handleScheduleFormFrequencyChange();
+
+			// Lazy-mount the file tree the first time the schedule form is shown so
+			// the user can use the picker without manually clicking the toggle first.
+			// The toggle's own click handler also guards on the same flag.
+			if( ! BackupEase._scheduleTreeLoaded ) {
+				BackupEase.loadFileTree( null, $( '#file-tree-browser-schedule' ) );
+				BackupEase._scheduleTreeLoaded = true;
+			}
+
+			$( 'html, body' ).animate( { scrollTop: $section.offset().top - 40 }, 300 );
+		},
+
+		/**
+		 * Cached parsed list of all DB tables (from data-all-tables JSON on the section root).
+		 * Used by _resetScheduleExclusions() to deterministically rebuild the available pane.
+		 */
+		_getScheduleAllTables: function() {
+			const raw = $( '#backupease-schedule-exclusions-section' ).attr( 'data-all-tables' ) || '[]';
+			try {
+				const parsed = JSON.parse( raw );
+				return Array.isArray( parsed ) ? parsed : [];
+			} catch ( err ) {
+				return [];
+			}
+		},
+
+		/**
+		 * Wipe the schedule-form exclusions picker back to its empty initial state:
+		 * empty paths list, all tables in available column, none excluded.
+		 *
+		 * @param {boolean} seedDefaults  When true, pre-populates the excluded-paths
+		 *                                list with the plugin's default safety paths
+		 *                                (wp-content/cache, staging dir, plugin backup
+		 *                                folder). Used for the New Schedule flow.
+		 */
+		_resetScheduleExclusions: function( seedDefaults ) {
+			// Defensive: clear any inline display:none / wrong active state on the panes
+			// (could have been set by stale state or other handlers) and put the Files
+			// pane in front by default. CSS handles the actual show/hide via .active.
+			const $section = $( '#backupease-schedule-exclusions-section' );
+			$section.find( '.excl-tab' ).removeClass( 'active' );
+			$section.find( '.excl-tab[data-excl-tab="files-schedule"]' ).addClass( 'active' );
+			$section.find( '.excl-pane' ).removeClass( 'active' ).removeAttr( 'style' );
+			$section.find( '#exclusions-files-section-schedule' ).addClass( 'active' );
+
+			$( '#excluded-paths-list-schedule' ).html(
+				'<p class="backupease-empty-state">No exclusions configured</p>'
+			);
+
+			const allTables   = BackupEase._getScheduleAllTables();
+			const $available  = $( '#available-tables-list-schedule' ).empty();
+			$.each( allTables, function( _, tableName ) {
+				const $label = $( '<label class="backupease-checkbox-label"></label>' );
+				$label.append( '<input type="checkbox" class="exclude-table-checkbox-schedule" value="' + tableName + '" />' );
+				$label.append( ICON_DATABASE );
+				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
+				$available.append( $label );
+			} );
+			$( '#excluded-tables-list-schedule' ).html(
+				'<p class="backupease-empty-state">No tables excluded</p>'
+			);
+
+			if ( ! seedDefaults ) {
+				return;
+			}
+
+			const defaults = ( window.BackupEaseAjaxObj && BackupEaseAjaxObj.defaultExclusions ) || [];
+			if ( defaults.length > 0 ) {
+				const $excludedPaths = $( '#excluded-paths-list-schedule' ).empty();
+				$.each( defaults, function( _, relativePath ) {
+					const $item = $( '<div class="backupease-excluded-item"></div>' );
+					$item.attr( 'data-path', relativePath );
+					$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
+					$item.append( ICON_ARCHIVE );
+					$item.append( $( '<span class="exclusion-path"></span>' ).text( relativePath ) );
+					$excludedPaths.append( $item );
+				} );
+			}
+		},
+
+		_resetScheduleForm: function() {
+			$( '#backupease-schedule-id' ).val( '' );
+			$( '#backupease-schedule-name' ).val( '' );
+			$( '#backupease-schedule-frequency' ).val( 'daily' );
+			$( '#backupease-schedule-day-of-week' ).val( '1' );
+			$( '#backupease-schedule-time' ).val( '02:00' );
+			$( '#backupease-schedule-backup-type' ).val( 'full' );
+			$( '#backupease-schedule-include-db' ).val( '1' );
+			$( '#backupease-schedule-include-files' ).val( '1' );
+			$( '#backupease-schedule-retention' ).val( '7' );
+			$( '#backupease-schedule-storage-grid .backupease-schedule-storage' ).each( function() {
+				const isLocal = ( 'local' === $( this ).val() );
+				$( this ).prop( 'checked', isLocal );
+				$( this ).closest( '.storage-card' ).toggleClass( 'selected', isLocal );
+			} );
+			// New schedule: seed the picker with the plugin's default safety exclusions
+			// so the user sees up-front which paths will be excluded by default.
+			BackupEase._resetScheduleExclusions( true );
+			BackupEase.handleScheduleFormFrequencyChange();
+		},
+
+		_populateScheduleForm: function( schedule ) {
+			// Reset the exclusions picker first so leftover items from a previous edit
+			// (or an open Add-Schedule form) cannot leak into the hydrated state. Do NOT
+			// seed defaults here — we want to faithfully reflect what was saved for this
+			// schedule. The runtime engine still merges defaults in for safety.
+			BackupEase._resetScheduleExclusions( false );
+
+			$( '#backupease-schedule-id' ).val( schedule.id || '' );
+			$( '#backupease-schedule-name' ).val( schedule.name || '' );
+			$( '#backupease-schedule-frequency' ).val( schedule.frequency || 'daily' );
+			$( '#backupease-schedule-day-of-week' ).val( null !== schedule.day_of_week && undefined !== schedule.day_of_week ? schedule.day_of_week : 1 );
+			$( '#backupease-schedule-time' ).val( schedule.time || '02:00' );
+
+			const includeDb = !! schedule.include_db;
+			const includeFiles = !! schedule.include_files;
+			let backupType = 'full';
+			if ( includeDb && ! includeFiles ) {
+				backupType = 'database';
+			} else if ( ! includeDb && includeFiles ) {
+				backupType = 'files';
+			}
+			$( '#backupease-schedule-backup-type' ).val( backupType );
+			$( '#backupease-schedule-include-db' ).val( includeDb ? '1' : '0' );
+			$( '#backupease-schedule-include-files' ).val( includeFiles ? '1' : '0' );
+
+			const retention = parseInt( schedule.retention_count, 10 );
+			$( '#backupease-schedule-retention' ).val( isNaN( retention ) || retention < 0 ? 7 : retention );
+
+			const storage = schedule.storage_destinations || [];
+			$( '#backupease-schedule-storage-grid .backupease-schedule-storage' ).each( function() {
+				const inList = -1 !== storage.indexOf( $( this ).val() );
+				$( this ).prop( 'checked', inList );
+				$( this ).closest( '.storage-card' ).toggleClass( 'selected', inList );
+			} );
+
+			// Hydrate per-schedule exclusions picker. Reset was performed at the top of
+			// this function, so we can append directly.
+			const excludedFiles  = ( schedule.excluded_files || [] ).filter( Boolean );
+			const excludedTables = ( schedule.excluded_tables || [] ).filter( Boolean );
+
+			if( excludedFiles.length > 0 ) {
+				const $excludedPaths = $( '#excluded-paths-list-schedule' ).empty();
+				$.each( excludedFiles, function( _, relativePath ) {
+					const $item = $( '<div class="backupease-excluded-item"></div>' );
+					$item.attr( 'data-path', relativePath );
+					$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
+					$item.append( ICON_ARCHIVE );
+					$item.append( $( '<span class="exclusion-path"></span>' ).text( relativePath ) );
+					$excludedPaths.append( $item );
+				} );
+			}
+
+			if( excludedTables.length > 0 ) {
+				const $excludedTablesList = $( '#excluded-tables-list-schedule' ).empty();
+				const $available          = $( '#available-tables-list-schedule' );
+
+				$.each( excludedTables, function( _, tableName ) {
+					// Move matching label from available → excluded (mirrors moveTablesRightScheduled DOM template).
+					$available.find( 'input[value="' + tableName + '"]' ).closest( 'label' ).remove();
+
+					const $item = $( '<div class="backupease-excluded-item"></div>' );
+					$item.attr( 'data-table', tableName );
+					$item.append( '<input type="checkbox" class="excluded-table-item-checkbox" />' );
+					$item.append( ICON_DATABASE );
+					$item.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
+					$excludedTablesList.append( $item );
+				} );
+			}
+
+			// Ensure the file tree is mounted (covers the case where the picker is
+			// opened before page-init finished, or after a tab swap reset the DOM).
+			if( ! BackupEase._scheduleTreeLoaded ) {
+				BackupEase.loadFileTree( null, $( '#file-tree-browser-schedule' ) );
+				BackupEase._scheduleTreeLoaded = true;
+			}
+		},
+
+
+		/**
+		 * Run a schedule immediately (delegated click handler).
+		 */
+		runScheduleNow: function( e ) {
+			e.preventDefault();
+			const $btn = $( e.currentTarget );
+			const id   = $btn.data( 'id' );
+			$btn.prop( 'disabled', true );
+
+			// Show progress bar immediately — before the AJAX call — so the user
+			// gets instant feedback (mirrors the handleStartBackup pattern).
+			BackupEase.progressContainer = '#schedule-progress';
+			BackupEase.activeTimerId     = 'schedule-progress-timer';
+			BackupEase.activeStartButton = $btn;
+			BackupEase.resetProgressBar( '#schedule-progress' );
+			$( '#schedule-progress' ).fadeIn();
+			$( '#schedule-cancel-btn' ).show();
+			BackupEase.startTimer( 'schedule-progress-timer' );
+			BackupEase._appendLogLine( BackupEaseAjaxObj.i18n.initializingBackup || 'Initializing backup process\u2026', '' );
+			$( 'html, body' ).animate( {
+				scrollTop: $( '#schedule-progress' ).offset().top - 40
+			}, 300 );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action:   'backupease_run_schedule_now',
+					security: BackupEaseAjaxObj.security.runScheduleNow,
+					id:       id
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.showNotice( 'success', response.data.message || BackupEaseAjaxObj.i18n.backupStarted );
+
+						// Echo the initial server state into the log.
+						if ( response.data.state ) {
+							BackupEase.updateProgress( response.data.state );
+						}
+
+						const method = response.data.method || 'wpcli';
+						if ( method === 'wpcli' ) {
+							BackupEase.startProgressStream();
+						} else {
+							BackupEase.runFullBackup();
+						}
+					} else {
+						const msg = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+						BackupEase.showNotice( 'error', msg );
+						BackupEase.stopTimer();
+						$( '#schedule-progress' ).hide();
+						$( '#schedule-cancel-btn' ).hide();
+						$btn.prop( 'disabled', false );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					BackupEase.stopTimer();
+					$( '#schedule-progress' ).hide();
+					$( '#schedule-cancel-btn' ).hide();
+					$btn.prop( 'disabled', false );
+				}
+			} );
+		},
+		_updateScheduleRowNextRun: function( schedule ) {
+			const $card = $( '.schedule-card[data-id="' + schedule.id + '"]' );
+			if( ! $card.length ) {
+				return;
+			}
+			const $lastMeta = $card.find( '.schedule-meta-item' ).last();
+			const $svg = $lastMeta.find( 'svg' );
+
+			$lastMeta.empty().append( $svg.clone() );
+
+			if( schedule.enabled && schedule.next_run_display ) {
+				$lastMeta.append( document.createTextNode( ' Next: ' + schedule.next_run_display ) );
+			}
+			else {
+				$lastMeta.append( document.createTextNode( ' Not scheduled' ) );
+			}
+
+			$card.toggleClass( 'disabled', ! schedule.enabled );
+		},
+
+		_refreshScheduleListState: function() {
+			const $grid = $( '#backupease-schedule-list-body' );
+			const remaining = $grid.find( '.schedule-card' ).length;
+			const max = ( BackupEaseAjaxObj.schedules && BackupEaseAjaxObj.schedules.maxAllowed ) || 1;
+			const isPro = !! ( BackupEaseAjaxObj.schedules && BackupEaseAjaxObj.schedules.isPro );
+
+			$( '#backupease-new-schedule-btn' ).prop( 'disabled', remaining >= max );
+
+			if( ! isPro && remaining >= max ) {
+				$( '#backupease-schedule-upsell' ).show();
+			}
+			else {
+				$( '#backupease-schedule-upsell' ).hide();
+			}
+
+			if( 0 === remaining ) {
+				$grid.html( '<div class="schedules-empty-state"><p>No backup schedules configured yet.</p><p class="description">Click &ldquo;New Schedule&rdquo; above to create your first automated backup.</p></div>' );
+			}
 		},
 		
 		/**
@@ -1152,12 +2062,13 @@
 					if( response.success && response.data ) {
 						$( '#database-size' ).html( response.data.database_size );
 						$( '#files-size' ).html( response.data.files_size );
-						
+						BackupEase.applySizesToSummary( response.data.database_size, response.data.files_size );
+
 						// Update timestamp
 						if( response.data.timestamp ) {
 							$( '#size-timestamp small' ).text( 'Last calculated: just now' );
 						}
-						
+
 						BackupEase.showNotice( 'success', 'Size calculation complete!' );
 					}
 					else {
@@ -1197,15 +2108,24 @@
 						const size = response.data.size_formatted;
 						
 						if( count > 0 ) {
-							$preview.html(
-								'<span class="dashicons dashicons-warning" style="color:#d63638; vertical-align: middle;"></span> ' +
-								count + ' orphaned file(s) using <strong>' + size + '</strong> found. Click <em>Run Cleanup Now</em> to remove them.'
-							).show();
+							$preview
+								.removeClass( 'field-status-ok' )
+								.addClass( 'field-status-err' )
+								.html(
+									'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
+									count + ' orphaned file(s) using <strong>' + size + '</strong> found. Click <em>Run Cleanup Now</em> to remove them.'
+								)
+								.show();
 						}
 						else {
-							$preview.html(
-								'<span class="dashicons dashicons-yes-alt" style="color:#00a32a; vertical-align: middle;"></span> No orphaned files found. Your backup folder is clean.'
-							).show();
+							$preview
+								.removeClass( 'field-status-err' )
+								.addClass( 'field-status-ok' )
+								.html(
+									'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>' +
+									'No orphaned files found. Your backup folder is clean.'
+								)
+								.show();
 						}
 					}
 					else {
@@ -1468,19 +2388,21 @@
 						// Check if backup is in progress
 						if( status === 'initializing' || status === 'dumping_database' || status === 'zipping_files' || status === 'uploading' ) {
 							// Show progress bar and start timer
+							BackupEase.progressContainer = '#backup-progress';
+							BackupEase.activeTimerId     = 'progress-timer';
 							$( '#backup-progress' ).fadeIn();
 							BackupEase.updateProgress( response.data );
-							
+
 							// Start timer based on backup start time
-							if( response.data.started_at ) {
+							if ( response.data.started_at ) {
 								const startedAt = new Date( response.data.started_at.replace( ' ', 'T' ) );
 								BackupEase.startTime = startedAt.getTime();
 								BackupEase.timerInterval = setInterval( function() {
-									const elapsed = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
-									const minutes = Math.floor( elapsed / 60 );
-									const seconds = elapsed % 60;
+									const elapsed   = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
+									const minutes   = Math.floor( elapsed / 60 );
+									const seconds   = elapsed % 60;
 									const formatted = String( minutes ).padStart( 2, '0' ) + ':' + String( seconds ).padStart( 2, '0' );
-									$( '#progress-timer' ).text( formatted );
+									$( '#' + BackupEase.activeTimerId ).text( formatted );
 								}, 1000 );
 							}
 							
@@ -1597,18 +2519,23 @@
 					if( response.success ) {
 						const message = response.data.message || 'Backup canceled';
 						const stateDeleted = response.data.state_deleted;
-						
-						// If state file wasn't deleted, the process might still be running
-						if( !stateDeleted ) {
-							BackupEase.showNotice( 'warning', message + ' (Note: Backup process may still be running. It will complete and stop automatically.)' );
-						}
-						else {
-							BackupEase.showNotice( 'info', message );
-						}
-						
+
 						BackupEase.stopProgressStream();
-						$( '#backup-progress' ).fadeOut();
-						$( '#start-backup-btn' ).prop( 'disabled', false );
+						BackupEase.stopTimer();
+
+						let cancelMsg = message;
+						if ( ! stateDeleted ) {
+							cancelMsg += ' (Note: Backup process may still be running. It will complete and stop automatically.)';
+						}
+						BackupEase._appendLogLine( cancelMsg, 'warn' );
+						$( BackupEase.progressContainer ).addClass( 'backupease-progress-error' );
+						$( BackupEase.progressContainer ).find( '.be-cancel-btn' ).hide();
+						if ( BackupEase.activeStartButton ) {
+							BackupEase.activeStartButton.prop( 'disabled', false );
+							if ( '#backup-progress' === BackupEase.progressContainer ) {
+								BackupEase.activeStartButton.find( '.be-btn-label' ).text( BackupEaseAjaxObj.i18n.startBackup || 'Start Backup' );
+							}
+						}
 					}
 					else {
 						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
@@ -1627,16 +2554,17 @@
 		/**
 		 * Start timer
 		 */
-		startTimer: function() {
+		startTimer: function( timerId ) {
+			BackupEase.activeTimerId = timerId || 'progress-timer';
 			BackupEase.startTime = Date.now();
-			$( '#progress-timer' ).text( '00:00' );
-			
+			$( '#' + BackupEase.activeTimerId ).text( '00:00' );
+
 			BackupEase.timerInterval = setInterval( function() {
-				const elapsed = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
-				const minutes = Math.floor( elapsed / 60 );
-				const seconds = elapsed % 60;
+				const elapsed   = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
+				const minutes   = Math.floor( elapsed / 60 );
+				const seconds   = elapsed % 60;
 				const formatted = String( minutes ).padStart( 2, '0' ) + ':' + String( seconds ).padStart( 2, '0' );
-				$( '#progress-timer' ).text( formatted );
+				$( '#' + BackupEase.activeTimerId ).text( formatted );
 			}, 1000 );
 		},
 		
@@ -1768,29 +2696,32 @@
 		 */
 		retryUpload: function( e ) {
 			e.preventDefault();
-			
-			const $btn = $( e.currentTarget );
-			const backupId = $btn.data( 'backup-id' );
-			const provider = $btn.data( 'provider' );
-			const providerLabel = 'local' === provider ? 'Local Server' : provider.charAt( 0 ).toUpperCase() + provider.slice( 1 ).replace( /drive/i, 'Drive' );
-			
-			const $row = $btn.closest( 'tr' );
+
+			const $btn         = $( e.currentTarget );
+			const backupId     = $btn.data( 'backup-id' );
+			const provider     = $btn.data( 'provider' );
+			const providerLabel = 'local' === provider
+				? 'Local Server'
+				: provider.charAt( 0 ).toUpperCase() + provider.slice( 1 ).replace( /drive/i, 'Drive' );
+
+			const $row       = $btn.closest( 'tr' );
 			const originalHtml = $btn.html();
-			
-			// --- Show progress bar ---
-			const $progress = $( '#backup-progress' );
-			$progress
-				.removeClass( 'backupease-progress-complete backupease-progress-error' )
-				.fadeIn();
-			$( '#cancel-backup-btn' )
+
+			// Set shared progress state — mirrors handleStartBackup / runScheduleNow pattern.
+			BackupEase.progressContainer = '#retry-upload-progress';
+			BackupEase.activeTimerId     = 'retry-upload-timer';
+			const $container = $( '#retry-upload-progress' );
+			BackupEase.resetProgressBar( '#retry-upload-progress' );
+			$container.fadeIn();
+			$container.find( '.be-cancel-btn' )
 				.show()
 				.off( 'click.retryUpload' )
 				.one( 'click.retryUpload', function( evt ) {
 					evt.preventDefault();
 					stopPolling();
 					BackupEase.stopTimer();
-					$progress.fadeOut( function() {
-						$progress.removeClass( 'backupease-progress-complete backupease-progress-error' );
+					$container.fadeOut( function() {
+						$container.removeClass( 'backupease-progress-complete backupease-progress-error' );
 					} );
 					$btn.html( originalHtml );
 					$btn.prop( 'disabled', false );
@@ -1799,103 +2730,100 @@
 						BackupEaseAjaxObj.i18n.uploadRunningInBackground || 'Upload is running in the background.'
 					);
 				} );
-			$( '#progress-status' ).text( 'Uploading to ' + providerLabel + '...' );
-			$( '#progress-fill' ).css( 'width', '0%' );
-			$( '#progress-percentage' ).text( '0%' );
-			$( '#progress-details' ).text( '' );
-			BackupEase.startTimer();
-			
+			BackupEase.startTimer( 'retry-upload-timer' );
+			BackupEase._appendLogLine( 'Starting upload to ' + providerLabel + '\u2026', '' );
+			$( 'html, body' ).animate( {
+				scrollTop: $container.offset().top - 40
+			}, 300 );
+
 			$btn.prop( 'disabled', true );
 			$btn.html( '<span class="dashicons dashicons-update spin"></span>' );
-			
+
 			// --- Helper: stop polling ---
 			let pollInterval = null;
-			
+			let lastPhase    = '';
+
 			const stopPolling = function() {
-				if( pollInterval ) {
+				if ( pollInterval ) {
 					clearInterval( pollInterval );
 					pollInterval = null;
 				}
 			};
-			
+
 			// --- Helper: show upload error ---
 			const onUploadError = function( message ) {
 				stopPolling();
 				BackupEase.stopTimer();
-				
-				$( '#progress-status' ).text( message || BackupEaseAjaxObj.i18n.uploadFailed || 'Upload failed' );
-				$( '#progress-details' ).text( '' );
-				$progress.addClass( 'backupease-progress-error' );
-				
+				BackupEase._appendLogLine( message || BackupEaseAjaxObj.i18n.uploadFailed || 'Upload failed', 'err' );
+				$container.addClass( 'backupease-progress-error' );
+				$container.find( '.be-cancel-btn' ).hide();
+
 				setTimeout( function() {
-					$progress.fadeOut( function() {
-						$progress.removeClass( 'backupease-progress-complete backupease-progress-error' );
-						$( '#cancel-backup-btn' ).off( 'click.retryUpload' ).show();
+					$container.fadeOut( function() {
+						$container.removeClass( 'backupease-progress-complete backupease-progress-error' );
 					} );
 				}, 5000 );
-				
+
 				$btn.html( originalHtml );
 				$btn.prop( 'disabled', false );
 			};
-			
-			// --- Step 1: Poll progress every 2 seconds (short-lived requests, no proxy timeout) ---
+
+			// --- Step 1: Poll progress (short-lived requests, no proxy timeout) ---
 			const pollProgress = function() {
 				$.ajax( {
 					url: BackupEaseAjaxObj.ajaxUrl,
 					type: 'POST',
 					data: {
-						action: 'backupease_get_upload_progress',
-						security: BackupEaseAjaxObj.security.getUploadProgress,
+						action:    'backupease_get_upload_progress',
+						security:  BackupEaseAjaxObj.security.getUploadProgress,
 						backup_id: backupId,
 					},
 					success: function( response ) {
-						if( !response.success ) {
+						if ( ! response.success ) {
 							return; // Transient read error — keep polling
 						}
 						const state = response.data;
-						const pct = Math.round( state.progress || 0 );
-						
-						$( '#progress-fill' ).css( 'width', pct + '%' );
-						$( '#progress-percentage' ).text( pct + '%' );
-						
-						if( state.phase ) {
-							$( '#progress-status' ).text( state.phase );
+						const pct   = Math.round( state.progress || 0 );
+
+						$container.find( '.pct' ).text( pct + '%' );
+						$container.find( '.progress-bar-fill' ).css( 'width', pct + '%' );
+
+						// Log each distinct phase change; append byte context when available.
+						if ( state.phase && state.phase !== lastPhase ) {
+							let msg = state.phase;
+							if ( state.uploaded && state.total && state.total > 0 ) {
+								msg += ' (' + BackupEase.formatBytes( state.uploaded ) + ' / ' + BackupEase.formatBytes( state.total ) + ')';
+							}
+							BackupEase._appendLogLine( msg, '' );
+							lastPhase = state.phase;
 						}
-						if( state.uploaded && state.total && state.total > 0 ) {
-							$( '#progress-details' ).text(
-								BackupEase.formatBytes( state.uploaded ) + ' / ' + BackupEase.formatBytes( state.total )
-							);
-						}
-						
-						if( 'complete' === state.status ) {
+
+						if ( 'complete' === state.status ) {
 							stopPolling();
 							BackupEase.stopTimer();
-							
-							$( '#progress-fill' ).css( 'width', '100%' );
-							$( '#progress-percentage' ).text( '100%' );
-							$( '#progress-status' ).text( state.phase || BackupEaseAjaxObj.i18n.uploadComplete || 'Upload complete' );
-							$( '#progress-details' ).text( '' );
-							$progress.addClass( 'backupease-progress-complete' );
-							
-							BackupEase.showNotice( 'success', state.message || BackupEaseAjaxObj.i18n.uploadComplete );
-							
-							if( state.actions_html ) {
+
+							$container.find( '.pct' ).text( '100%' );
+							$container.find( '.progress-bar-fill' ).css( 'width', '100%' );
+							BackupEase._appendLogLine( state.phase || BackupEaseAjaxObj.i18n.uploadComplete || 'Upload complete', 'ok' );
+							$container.addClass( 'backupease-progress-complete' );
+							$container.find( '.be-cancel-btn' ).hide();
+
+							BackupEase.showNotice( 'success', state.message || BackupEaseAjaxObj.i18n.uploadComplete || 'Upload complete' );
+
+							if ( state.actions_html ) {
 								$btn.replaceWith( state.actions_html );
 								BackupEase.bindRecentBackupsEvents( $row.closest( 'table' ) );
+							} else {
+								BackupEase.refreshRecentBackups();
 							}
-							else {
-								location.reload();
-							}
-							
+
 							setTimeout( function() {
-								$progress.fadeOut( function() {
-									$progress.removeClass( 'backupease-progress-complete backupease-progress-error' );
-									$( '#cancel-backup-btn' ).off( 'click.retryUpload' ).show();
+								$container.fadeOut( function() {
+									$container.removeClass( 'backupease-progress-complete backupease-progress-error' );
 								} );
 							}, 3000 );
-							
-						}
-						else if( 'error' === state.status ) {
+
+						} else if ( 'error' === state.status ) {
 							onUploadError( state.phase || BackupEaseAjaxObj.i18n.uploadFailed || 'Upload failed' );
 						}
 					},
@@ -1904,26 +2832,26 @@
 					}
 				} );
 			};
-			
+
 			pollProgress();
 			pollInterval = setInterval( pollProgress, 5000 );
-			
+
 			// --- Step 2: Fire the non-blocking loopback — returns immediately with {status:'started'} ---
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
 				type: 'POST',
 				data: {
-					action: 'backupease_retry_upload',
-					security: BackupEaseAjaxObj.security.retryUpload,
+					action:    'backupease_retry_upload',
+					security:  BackupEaseAjaxObj.security.retryUpload,
 					backup_id: backupId,
-					provider: provider,
+					provider:  provider,
 				},
 				success: function( response ) {
-					if( !response.success ) {
+					if ( ! response.success ) {
 						const msg = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
 						onUploadError( msg );
 					}
-					// On success ( status: 'started' ), do nothing — SSE drives everything.
+					// On success ( status: 'started' ), polling drives the UI.
 				},
 				error: function() {
 					onUploadError( BackupEaseAjaxObj.i18n.unknownError || 'Failed to start upload' );
@@ -2147,30 +3075,43 @@
 		 */
 		connectGoogleDrive: function( e ) {
 			e.preventDefault();
-			
+
 			const clientId = $( '#google-drive-client-id' ).val().trim();
 			const clientSecret = $( '#google-drive-client-secret' ).val().trim();
-			
+
 			if( !clientId || !clientSecret ) {
 				BackupEase.showNotice( 'error', 'Please fill in both Client ID and Client Secret before connecting.' );
 				return;
 			}
-			
-			// Build OAuth URL - routes through WordPress admin so no direct-access file is needed.
-			// The matching server-side handler is Plugin::handle_google_oauth_callback() hooked on admin_init.
-			const redirectUri = BackupEaseAjaxObj.oauthRedirectUri;
-			const scope = 'https://www.googleapis.com/auth/drive.file';
-			const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' +
-				'client_id=' + encodeURIComponent( clientId ) +
-				'&redirect_uri=' + encodeURIComponent( redirectUri ) +
-				'&response_type=code' +
-				'&scope=' + encodeURIComponent( scope ) +
-				'&access_type=offline' +
-				'&prompt=consent' +
-				'&state=' + encodeURIComponent( BackupEaseAjaxObj.oauthNonce );
-			
-			// Redirect to Google OAuth
-			window.location.href = authUrl;
+
+			// Disable connect button and show loading state
+			const $connectBtn = $( '#connect-googledrive-btn' );
+			const originalHtml = $connectBtn.html();
+			$connectBtn.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Saving...' );
+
+			// Listen for successful settings save → redirect to Google OAuth
+			$( document ).one( 'backupease:settings_saved', function() {
+				const redirectUri = BackupEaseAjaxObj.oauthRedirectUri;
+				const scope = 'https://www.googleapis.com/auth/drive.file';
+				const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' +
+					'client_id=' + encodeURIComponent( clientId ) +
+					'&redirect_uri=' + encodeURIComponent( redirectUri ) +
+					'&response_type=code' +
+					'&scope=' + encodeURIComponent( scope ) +
+					'&access_type=offline' +
+					'&prompt=consent' +
+					'&state=' + encodeURIComponent( BackupEaseAjaxObj.oauthNonce );
+
+				window.location.href = authUrl;
+			} );
+
+			// Listen for settings save error → restore button
+			$( document ).one( 'backupease:settings_save_error', function() {
+				$connectBtn.prop( 'disabled', false ).html( originalHtml );
+			} );
+
+			// Trigger the settings save (reuses existing handleSettingsSave flow)
+			$( '#backupease-settings-form' ).trigger( 'submit' );
 		},
 		
 		/**
@@ -2218,17 +3159,163 @@
 		},
 		
 		/**
-		 * Load the backup log from the server
+		 * Load the Backup Log tab: history table + activity log textarea.
+		 * Called automatically when the tab becomes active.
 		 */
 		loadBackupLog: function() {
+			this.loadBackupLogHistory();
+			this.loadActivityLog();
+		},
+
+		/**
+		 * Load (or reload) the backup history table.
+		 *
+		 * @param {number} [page] Page number to load (defaults to 1).
+		 */
+		loadBackupLogHistory: function( page ) {
+			page = page || 1;
+
+			const $tbody = $( '#backupease-log-tbody' );
+
+			// Show loading row.
+			$tbody.html(
+				'<tr><td colspan="8" style="text-align:center;padding:40px 16px;">' +
+				'<span class="spinner is-active" style="float:none;margin:0 8px 0 0;"></span>' +
+				( BackupEaseAjaxObj.i18n.loading || 'Loading\u2026' ) +
+				'</td></tr>'
+			);
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action:          'backupease_get_backup_log_history',
+					security:        BackupEaseAjaxObj.security.getBackupLogHistory,
+					filter_type:     $( '#backuplog-filter-type' ).val() || 'all',
+					filter_status:   $( '#backuplog-filter-status' ).val() || 'all',
+					filter_storage:  $( '#backuplog-filter-storage' ).val() || 'all',
+					page:            page,
+					per_page:        20,
+				},
+				success: function( response ) {
+					if ( ! response.success ) {
+						$tbody.html( '<tr><td colspan="8" style="text-align:center;padding:40px 16px;color:var(--be-danger);">' + ( BackupEaseAjaxObj.i18n.unknownError || 'An error occurred.' ) + '</td></tr>' );
+						return;
+					}
+
+					const d = response.data;
+
+					// Update stats cards.
+					$( '#log-stat-total' ).text( d.stats.total );
+					$( '#log-stat-successful' ).text( d.stats.successful );
+					$( '#log-stat-warnings' ).text( d.stats.warnings );
+					$( '#log-stat-failed' ).text( d.stats.failed );
+
+					// Populate storage filter dropdown (only on first load — when it has just the "All Storage" option).
+					if ( d.storage_options && d.storage_options.length && $( '#backuplog-filter-storage option' ).length <= 1 ) {
+						const $storageSelect = $( '#backuplog-filter-storage' );
+						$.each( d.storage_options, function( i, opt ) {
+							$storageSelect.append( $( '<option>' ).val( opt.slug ).text( opt.label ) );
+						} );
+					}
+
+					// Inject table rows.
+					$tbody.html( d.html );
+				},
+				error: function() {
+					$tbody.html( '<tr><td colspan="8" style="text-align:center;padding:40px 16px;color:var(--be-danger);">' + ( BackupEaseAjaxObj.i18n.unknownError || 'An error occurred.' ) + '</td></tr>' );
+				},
+			} );
+		},
+
+		/**
+		 * Handle filter dropdown change on the backup log tab.
+		 */
+		handleBackupLogFilter: function() {
+			BackupEase.loadBackupLogHistory( 1 );
+		},
+
+		/**
+		 * Handle pagination button click on the backup log table.
+		 *
+		 * @param {Event} e Click event.
+		 */
+		handleBackupLogPaginate: function( e ) {
+			const page = parseInt( $( e.currentTarget ).data( 'page' ), 10 );
+			if ( ! isNaN( page ) && page > 0 ) {
+				BackupEase.loadBackupLogHistory( page );
+			}
+		},
+
+		/**
+		 * Delete a backup from the log table (all storage locations).
+		 *
+		 * @param {Event} e Click event.
+		 */
+		deleteFromLogTable: function( e ) {
+			e.preventDefault();
+
+			const $btn    = $( e.currentTarget );
+			const id      = $btn.data( 'backup-id' );
+			const $row    = $btn.closest( 'tr' );
+
+			if ( ! id ) {
+				return;
+			}
+
+			if ( ! window.confirm( 'Are you sure you want to delete this backup from all storage locations? This action cannot be undone.' ) ) {
+				return;
+			}
+
+			$btn.prop( 'disabled', true );
+			$btn.html( '<span class="dashicons dashicons-update spin"></span>' );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action:    'backupease_delete_backup',
+					security:  BackupEaseAjaxObj.security.deleteBackup,
+					backup_id: id,
+					provider:  'all',
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.showNotice( 'success', response.data.message || 'Backup deleted.' );
+						$row.fadeOut( function() {
+							$( this ).remove();
+							// Reload to refresh stats and reflow pagination.
+							BackupEase.loadBackupLogHistory();
+						} );
+					}
+					else {
+						const msg = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+						BackupEase.showNotice( 'error', msg );
+						$btn.prop( 'disabled', false );
+						$btn.html( '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>' );
+					}
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					$btn.prop( 'disabled', false );
+					$btn.html( '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>' );
+				},
+			} );
+		},
+
+		/**
+		 * Load the activity log textarea (the raw plugin log file).
+		 * Previously the body of loadBackupLog.
+		 */
+		loadActivityLog: function() {
 			const $loading = $( '#backupease-log-loading' );
 			const $textarea = $( '#backupease-log-textarea' );
 			const $refresh = $( '#refresh-log-btn' );
-			
+
 			$loading.show();
 			$textarea.hide();
 			$refresh.prop( 'disabled', true );
-			
+
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
 				type: 'POST',
@@ -2404,23 +3491,31 @@
 		 * Toggle files exclusion section visibility based on Include Files checkbox (manual backup)
 		 */
 		handleBackupFilesChange: function() {
-			if( $( '#backup-files' ).is( ':checked' ) ) {
-				$( '#exclusions-files-section' ).slideDown();
-			}
-			else {
-				$( '#exclusions-files-section' ).slideUp();
+			const $filesTab = $( '.excl-tab[data-excl-tab="files"]' );
+			if ( $( '#backup-files' ).is( ':checked' ) ) {
+				$filesTab.show();
+			} else {
+				$filesTab.hide();
+				// If the files pane is currently active, switch to tables tab.
+				if ( $( '#exclusions-files-section' ).is( ':visible' ) ) {
+					$( '.excl-tab[data-excl-tab="tables"]' ).trigger( 'click' );
+				}
 			}
 		},
-		
+
 		/**
-		 * Toggle tables exclusion section visibility based on Include Database checkbox (manual backup)
+		 * Toggle tables exclusion tab visibility based on Include Database checkbox (manual backup)
 		 */
 		handleBackupDatabaseChange: function() {
-			if( $( '#backup-database' ).is( ':checked' ) ) {
-				$( '#exclusions-tables-section' ).slideDown();
-			}
-			else {
-				$( '#exclusions-tables-section' ).slideUp();
+			const $tablesTab = $( '.excl-tab[data-excl-tab="tables"]' );
+			if ( $( '#backup-database' ).is( ':checked' ) ) {
+				$tablesTab.show();
+			} else {
+				$tablesTab.hide();
+				// If the tables pane is currently active, switch to files tab.
+				if ( $( '#exclusions-tables-section' ).is( ':visible' ) ) {
+					$( '.excl-tab[data-excl-tab="files"]' ).trigger( 'click' );
+				}
 			}
 		},
 		
@@ -2429,10 +3524,10 @@
 		 */
 		handleScheduleFilesChange: function() {
 			if( $( '#schedule-backup-files' ).is( ':checked' ) ) {
-				$( '#exclusions-files-section-scheduled' ).slideDown();
+				$( '#exclusions-files-section-schedule' ).slideDown();
 			}
 			else {
-				$( '#exclusions-files-section-scheduled' ).slideUp();
+				$( '#exclusions-files-section-schedule' ).slideUp();
 			}
 		},
 		
@@ -2441,10 +3536,10 @@
 		 */
 		handleScheduleDatabaseChange: function() {
 			if( $( '#schedule-backup-database' ).is( ':checked' ) ) {
-				$( '#exclusions-tables-section-scheduled' ).slideDown();
+				$( '#exclusions-tables-section-schedule' ).slideDown();
 			}
 			else {
-				$( '#exclusions-tables-section-scheduled' ).slideUp();
+				$( '#exclusions-tables-section-schedule' ).slideUp();
 			}
 		},
 		
@@ -2490,7 +3585,7 @@
 				const $item = $( '<div class="backupease-excluded-item"></div>' );
 				$item.attr( 'data-table', tableName );
 				$item.append( '<input type="checkbox" class="excluded-table-item-checkbox" />' );
-				$item.append( '<span class="dashicons dashicons-database"></span>' );
+				$item.append( ICON_DATABASE );
 				$item.append( '<span class="exclusion-path">' + tableName + '</span>' );
 				$excludedList.append( $item );
 			} );
@@ -2499,40 +3594,40 @@
 		},
 		
 		/**
-		 * Save table exclusions (scheduled backup panel)
+		 * Schedule-form table exclusions: move selected tables to the excluded list.
+		 *
+		 * Picker holds state in the DOM until the schedule form is submitted; no auto-save.
 		 */
 		moveTablesRightScheduled: function( e ) {
 			e.preventDefault();
-			
-			const $checkedBoxes = $( '#available-tables-list-scheduled input[type="checkbox"]:checked' );
-			
+
+			const $checkedBoxes = $( '#available-tables-list-schedule input[type="checkbox"]:checked' );
+
 			if( $checkedBoxes.length === 0 ) {
 				BackupEase.showNotice( 'warning', 'Please select at least one table to exclude' );
 				return;
 			}
-			
-			const $excludedList = $( '#excluded-tables-list-scheduled' );
+
+			const $excludedList = $( '#excluded-tables-list-schedule' );
 			$excludedList.find( '.backupease-empty-state' ).remove();
-			
+
 			$checkedBoxes.each( function() {
 				const $checkbox = $( this );
 				const tableName = $checkbox.val();
-				
+
 				if( $excludedList.find( '[data-table="' + tableName + '"]' ).length > 0 ) {
 					return;
 				}
-				
+
 				$checkbox.closest( 'label' ).remove();
-				
+
 				const $item = $( '<div class="backupease-excluded-item"></div>' );
 				$item.attr( 'data-table', tableName );
 				$item.append( '<input type="checkbox" class="excluded-table-item-checkbox" />' );
-				$item.append( '<span class="dashicons dashicons-database"></span>' );
+				$item.append( ICON_DATABASE );
 				$item.append( '<span class="exclusion-path">' + tableName + '</span>' );
 				$excludedList.append( $item );
 			} );
-			
-			BackupEase._saveTableExclusions( true );
 		},
 		
 		/**
@@ -2554,11 +3649,12 @@
 				const tableName = $( this ).attr( 'data-table' );
 				const $label = $( '<label class="backupease-checkbox-label"></label>' );
 				$label.append( '<input type="checkbox" class="exclude-table-checkbox" value="' + tableName + '" />' );
-				$label.append( tableName );
+				$label.append( ICON_DATABASE );
+				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
 				$availableList.append( $label );
 				$( this ).remove();
 			} );
-			
+
 			if( $( '#excluded-tables-list .backupease-excluded-item' ).length === 0 ) {
 				$( '#excluded-tables-list' ).html( '<p class="backupease-empty-state">No tables excluded</p>' );
 			}
@@ -2567,34 +3663,35 @@
 		},
 		
 		/**
-		 * Move tables left - scheduled panel
+		 * Schedule-form table exclusions: remove selected tables from the excluded list.
+		 *
+		 * Picker holds state in the DOM until the schedule form is submitted; no auto-save.
 		 */
 		moveTablesLeftScheduled: function( e ) {
 			e.preventDefault();
-			
-			const $checkedItems = $( '#excluded-tables-list-scheduled input[type="checkbox"]:checked' ).closest( '.backupease-excluded-item' );
-			
+
+			const $checkedItems = $( '#excluded-tables-list-schedule input[type="checkbox"]:checked' ).closest( '.backupease-excluded-item' );
+
 			if( $checkedItems.length === 0 ) {
 				BackupEase.showNotice( 'warning', 'Please select at least one table to remove' );
 				return;
 			}
-			
-			const $availableList = $( '#available-tables-list-scheduled' );
-			
+
+			const $availableList = $( '#available-tables-list-schedule' );
+
 			$checkedItems.each( function() {
 				const tableName = $( this ).attr( 'data-table' );
 				const $label = $( '<label class="backupease-checkbox-label"></label>' );
-				$label.append( '<input type="checkbox" class="exclude-table-checkbox-scheduled" value="' + tableName + '" />' );
-				$label.append( tableName );
+				$label.append( '<input type="checkbox" class="exclude-table-checkbox-schedule" value="' + tableName + '" />' );
+				$label.append( ICON_DATABASE );
+				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
 				$availableList.append( $label );
 				$( this ).remove();
 			} );
-			
-			if( $( '#excluded-tables-list-scheduled .backupease-excluded-item' ).length === 0 ) {
-				$( '#excluded-tables-list-scheduled' ).html( '<p class="backupease-empty-state">No tables excluded</p>' );
+
+			if( $( '#excluded-tables-list-schedule .backupease-excluded-item' ).length === 0 ) {
+				$( '#excluded-tables-list-schedule' ).html( '<p class="backupease-empty-state">No tables excluded</p>' );
 			}
-			
-			BackupEase._saveTableExclusions( true );
 		},
 		
 		/**
@@ -2619,7 +3716,7 @@
 				},
 				success: function( response ) {
 					if( response.success ) {
-						const otherSelector = isScheduled ? '#excluded-paths-list' : '#excluded-paths-list-scheduled';
+						const otherSelector = isScheduled ? '#excluded-paths-list' : '#excluded-paths-list-schedule';
 						$( otherSelector ).empty();
 						if( exclusions.length === 0 ) {
 							$( otherSelector ).html( '<p class="backupease-empty-state">No exclusions configured</p>' );
@@ -2629,7 +3726,7 @@
 								const $item = $( '<div class="backupease-excluded-item"></div>' );
 								$item.attr( 'data-path', path );
 								$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
-								$item.append( '<span class="dashicons dashicons-category"></span>' );
+								$item.append( ICON_ARCHIVE );
 								$item.append( '<span class="exclusion-path">' + path + '</span>' );
 								$( otherSelector ).append( $item );
 							} );
@@ -2646,7 +3743,7 @@
 		 * Save table exclusions and sync both panels
 		 */
 		_saveTableExclusions: function( isScheduled ) {
-			const listSelector = isScheduled ? '#excluded-tables-list-scheduled' : '#excluded-tables-list';
+			const listSelector = isScheduled ? '#excluded-tables-list-schedule' : '#excluded-tables-list';
 			const excludedTables = [];
 			
 			$( listSelector + ' .backupease-excluded-item' ).each( function() {
@@ -2679,9 +3776,9 @@
 		 * Sync the other table panel after a save
 		 */
 		_syncTablePanel: function( excludedTables, isScheduled ) {
-			const availableSelector = isScheduled ? '#available-tables-list' : '#available-tables-list-scheduled';
-			const excludedSelector = isScheduled ? '#excluded-tables-list' : '#excluded-tables-list-scheduled';
-			const checkboxClass = isScheduled ? 'exclude-table-checkbox' : 'exclude-table-checkbox-scheduled';
+			const availableSelector = isScheduled ? '#available-tables-list' : '#available-tables-list-schedule';
+			const excludedSelector = isScheduled ? '#excluded-tables-list' : '#excluded-tables-list-schedule';
+			const checkboxClass = isScheduled ? 'exclude-table-checkbox' : 'exclude-table-checkbox-schedule';
 			const allTables = [];
 			
 			$( availableSelector + ' input[type="checkbox"]' ).each( function() {
@@ -2699,14 +3796,15 @@
 					const $item = $( '<div class="backupease-excluded-item"></div>' );
 					$item.attr( 'data-table', table );
 					$item.append( '<input type="checkbox" class="excluded-table-item-checkbox" />' );
-					$item.append( '<span class="dashicons dashicons-database"></span>' );
+					$item.append( ICON_DATABASE );
 					$item.append( '<span class="exclusion-path">' + table + '</span>' );
 					$( excludedSelector ).append( $item );
 				}
 				else {
 					const $label = $( '<label class="backupease-checkbox-label"></label>' );
 					$label.append( '<input type="checkbox" class="' + checkboxClass + '" value="' + table + '" />' );
-					$label.append( table );
+					$label.append( ICON_DATABASE );
+					$label.append( $( '<span class="exclusion-path"></span>' ).text( table ) );
 					$( availableSelector ).append( $label );
 				}
 			} );

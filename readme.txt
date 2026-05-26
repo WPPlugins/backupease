@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: backup, restore, database, migration, scheduled backups
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.0.0
+Stable tag: 2.0.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -25,7 +25,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 ✓ **Real-Time Progress** - Monitor backup progress with detailed status updates
 ✓ **WP-CLI Integration** - Background processing for large sites without timeout issues
 ✓ **Google Drive Storage** - Upload backups to Google Drive with OAuth integration
-✓ **Backup Retention** - Auto-delete old backups by count, age, or both — per storage provider
+✓ **Backup Retention** - Auto-delete old backups by count, age, or both - per storage provider
 ✓ **Encrypted Credentials** - OAuth tokens and API secrets are AES-256-CBC encrypted at rest
 ✓ **Server Capability Detection** - Detects available PHP exec functions; automatically falls back when exec() is disabled
 
@@ -56,8 +56,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 - **Custom Time**: Set the exact time for scheduled backups.
 - **Timezone-Aware Scheduling**: Backup times respect your WordPress site timezone for accurate scheduling.
 - **Email Notifications**: Get notified when scheduled backups complete or fail, including cleanup statistics.
-- **WordPress Cron**: Reliable scheduling using WordPress native cron system.
-- **Auto-Detection**: Automatically detects and schedules next backup time.
+- **WordPress Cron**: Reliable scheduling via server cron or by using WordPress native cron system.
 
 = Storage & Files =
 - **Local Storage**: Store backups directly on your web server.
@@ -66,15 +65,12 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 - **Encrypted Credentials**: Google Drive OAuth tokens and client secrets are encrypted at rest using AES-256-CBC; legacy plaintext values are auto-migrated on first save.
 - **File Exclusions**: Exclude cache, staging, and other unnecessary directories.
 - **Smart Sizing**: Calculate database and file sizes before backup.
-- **Custom Staging Directory**: Define where temporary backup files are created.
 
 = Performance & Control =
 - **Aggressiveness Levels**: Choose Low, Medium, or High processing intensity.
 - **Chunked Processing**: Break large operations into manageable chunks.
 - **Timeout Prevention**: Avoid server timeout issues with smart processing.
-- **Resource Management**: Configurable batch sizes and execution limits.
 - **Background Processing**: WP-CLI mode runs backups in the background.
-- **Cached Size Calculation**: Backup sizes are calculated once and cached; passed to the dashboard at page load to eliminate an extra AJAX round-trip.
 - **Step Time Limits**: Each backup step adjusts PHP time limit based on aggressiveness level to prevent mid-step timeouts.
 
 = Developer Features =
@@ -170,7 +166,7 @@ No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available 
 Backup time depends on your site size and server resources. Small sites (< 1GB) typically complete in minutes. Large sites may take longer. The aggressiveness setting controls how intensive the backup process is.
 
 = Where are backups stored? =
-By default, backups are stored in wp-content/backupease-staging on your server. You can also configure Google Drive integration to store backups off-site.
+By default, backups are stored in wp-content/uploads/backupease/staging on your server. You can also configure Google Drive integration to store backups off-site.
 
 = Can I exclude certain files from backups? =
 Yes, you can configure file and folder exclusions in the Settings tab. Common exclusions include cache directories, staging directories, and temporary files.
@@ -185,7 +181,13 @@ Yes, you can cancel a backup in progress using the Cancel button on the progress
 Currently, BackupEase focuses on creating backups. You can download the database (.sql) and files (.zip) separately and restore them manually or use your hosting control panel's restore tools. Automated restoration is planned for a future release.
 
 = Does BackupEase work on WordPress Multisite? =
-Basic compatibility exists, but full Multisite support is not guaranteed in version 1.0.0. We recommend testing on a staging multisite before use on production.
+Basic compatibility exists.
+
+Practical implications if you run it on Multisite:
+- Network-activate or per-site activate - both work, but admin UI appears under each subsite's admin (no Network Admin page).
+- Backups will include everything (good for disaster recovery, bad if you wanted per-subsite isolation).
+- Restoring would restore the entire network from one archive - there's no per-subsite restore.
+- Scheduled backups configured on subsite A won't be visible from subsite B; each site has its own schedule list.
 
 = How is my Google Drive credentials protected? =
 BackupEase encrypts your Google Drive OAuth tokens and client secret at rest using AES-256-CBC. The encryption key is derived from your WordPress secret keys. Existing plaintext credentials are automatically migrated to encrypted form the first time you save settings.
@@ -213,15 +215,22 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 2. Manual Backup
 3. Scheduled Backups
 4. Backup Log
-5. Settings
-
+5. License
+6. Settings
 
 == Changelog ==
 
+= 2.0.0 =
+- Redesign release: Brand-new dark-theme admin UI with the "moss" accent palette across the Dashboard, Manual Backup, Scheduled Backups, Backup Log, License, and Settings tabs.
+- Fixed: Exclusions not showing on Scheduled Backups.
+- Fixed: Google Drive integration using saved settings value instead of current input.
+- Added: Dedicated Backup Log screen separated from the dashboard, with its own paginated table view.
+- Added: New License tab introducing the BackupEase Pro upgrade path.
+- Improved: More accurate server-capability detection: `ServerCapabilities` now explicitly checks PHP `exec()` availability and reports whether WP-CLI `wp db export` can run, falling back to PHP chunked mode automatically when it cannot.
+- Improved: More reliable WP-CLI detection using a recheck transient so capability changes on the host are picked up without manual reactivation.
+- Improved: Hardened settings persistence.
+- Improved: Better Pro plugin support.
+- Updated: Translations template.
+
 = 1.0.0 =
 - Initial release of BackupEase
-
-== Upgrade Notice ==
-
-= 1.0.0 =
-First release of BackupEase. Install to start protecting your WordPress site with automated backups.

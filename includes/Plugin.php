@@ -70,10 +70,23 @@ final class Plugin {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
 		}
-		
+
 		return self::$instance;
 	}
-	
+
+	/**
+	 * Whether the BackupEase Pro plugin is active.
+	 *
+	 * Pro defines `BACKUPEASE_PRO_VERSION` at file-load time, so this check
+	 * is reliable from `plugins_loaded` onwards. Used by the Scheduler cap
+	 * helper and the dashboard upsell.
+	 *
+	 * @return bool
+	 */
+	public static function is_pro_active(): bool {
+		return defined( 'BACKUPEASE_PRO_VERSION' );
+	}
+
 	/**
 	 * Plugin activation hook
 	 *
@@ -83,33 +96,96 @@ final class Plugin {
 		// Detect and store server capabilities first — detect_wpcli() reads
 		// these results to decide whether exec() is available for WP-CLI mode.
 		ServerCapabilities::detect_and_store();
-		
-		// Set default settings
-		$wpcli_path       = self::detect_wpcli();
-		$php_cli_path     = self::resolve_php_cli_binary();
+
+		// Detect WP-CLI and PHP CLI binaries.
+		$wpcli_path   = self::detect_wpcli();
+		$php_cli_path = self::resolve_php_cli_binary();
+
+		// Default settings used only for keys that are not already present.
 		$default_settings = [
 			'aggressiveness'     => 'medium',
-			'staging_dir'        => Paths::get_staging_dir(),
 			'wpcli_enabled'      => ! empty( $wpcli_path ),
 			'wpcli_path'         => $wpcli_path,
 			'php_cli_path'       => $php_cli_path,
 			'storage_provider'   => 'local',
 			'google_drive_token' => '',
-			'exclusions'         => [
-				'wp-content/cache',
-				'wp-content/uploads/backupease',
-			],
+			'exclusions'         => \BackupEase\Features\Exclusions::get_default_exclusions(),
 			'retention_enabled'  => true,
 			'retention_policy'   => 'count',
 			'retention_count'    => 5,
 			'retention_days'     => 30,
 		];
-		
-		add_option( 'backupease_settings', $default_settings );
-		
+
+		// Merge defaults *into* any existing settings so user choices (aggressiveness,
+		// exclusions, retention) survive a re-activation, but ALWAYS overwrite the
+		// detection-derived keys with the freshly-detected values. add_option() is a
+		// no-op when the option already exists, which previously left stale
+		// wpcli_enabled = false values around after upgrades — that was the root
+		// cause of the "WP-CLI shows disabled until I click Re-detect" bug.
+		$existing_settings              = get_option( 'backupease_settings', [] );
+		$merged_settings                = is_array( $existing_settings ) ? array_merge( $default_settings, $existing_settings ) : $default_settings;
+		$merged_settings['wpcli_enabled'] = ! empty( $wpcli_path );
+		$merged_settings['wpcli_path']    = $wpcli_path;
+		$merged_settings['php_cli_path']  = $php_cli_path;
+
+		// Retro-fit migration: ensure the plugin's own backup folder
+		// (wp-content/uploads/backupease) is listed in saved exclusions for sites
+		// that were installed before this default was introduced. Preserves any
+		// user-added paths.
+		$backupease_base_dir_relative = Paths::relative_to_site_root( Paths::get_base_dir()['basedir'] );
+		if ( ! isset( $merged_settings['exclusions'] ) || ! is_array( $merged_settings['exclusions'] ) ) {
+			$merged_settings['exclusions'] = [];
+		}
+		if ( ! in_array( $backupease_base_dir_relative, $merged_settings['exclusions'], true ) ) {
+			$merged_settings['exclusions'][] = $backupease_base_dir_relative;
+		}
+
+		update_option( 'backupease_settings', $merged_settings );
+
+		// Defensive second chance: schedule a one-shot re-detection on the next
+		// admin page view. Activation hooks sometimes run in a different SAPI/env
+		// context than normal admin requests (e.g. CGI/FastCGI workers with a
+		// stripped PATH), which can cause false-negative WP-CLI detection. The
+		// admin_init handler consumes this transient and re-runs detection in a
+		// regular request context.
+		set_transient( 'backupease_pending_wpcli_recheck', 1, HOUR_IN_SECONDS );
+
 		// Create staging directory using FileHandler
 		$file_handler = FileHandler::get_instance();
 		$file_handler->create_staging_dir();
+	}
+
+	/**
+	 * Re-run WP-CLI detection on the next admin page view after activation.
+	 *
+	 * Activation hooks sometimes run in a CGI/FastCGI worker whose environment
+	 * differs from the regular admin request that subsequently renders the
+	 * dashboard. If the activation-time detection returned a false negative,
+	 * this handler corrects the stored settings the first time an administrator
+	 * loads wp-admin, removing the need to click the "Re-detect WP-CLI" button.
+	 *
+	 * @return void
+	 */
+	public static function maybe_recheck_wpcli_after_activation(): void {
+		if ( ! is_admin() || wp_doing_ajax() ) {
+			return;
+		}
+		if ( ! get_transient( 'backupease_pending_wpcli_recheck' ) ) {
+			return;
+		}
+
+		// Consume the transient first so a failure in detection does not loop.
+		delete_transient( 'backupease_pending_wpcli_recheck' );
+
+		ServerCapabilities::detect_and_store();
+		$wpcli_path   = self::detect_wpcli();
+		$php_cli_path = self::resolve_php_cli_binary();
+
+		$settings                   = self::get_settings();
+		$settings['wpcli_enabled']  = ! empty( $wpcli_path );
+		$settings['wpcli_path']     = $wpcli_path;
+		$settings['php_cli_path']   = $php_cli_path;
+		self::save_settings( $settings );
 	}
 	
 	/**
@@ -118,8 +194,17 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function deactivate(): void {
-		// Clear any scheduled cron jobs
+		// Clear the legacy global cron job (in case migration never ran).
 		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
+
+		// Clear all per-id scheduled-backup cron events.
+		$schedules = get_option( 'backupease_schedules', [] );
+		if ( is_array( $schedules ) ) {
+			foreach ( array_keys( $schedules ) as $id ) {
+				wp_clear_scheduled_hook( 'backupease_scheduled_backup_' . (string) $id );
+			}
+		}
+
 		wp_clear_scheduled_hook( 'backupease_cleanup_downloads' );
 
 		// Clean up temporary download links
@@ -239,18 +324,28 @@ final class Plugin {
 		add_action( 'admin_enqueue_scripts', [ $this, 'admin_enqueue_scripts' ] );
 		add_action( 'admin_init', [ $this, 'handle_google_oauth_callback' ] );
 		add_action( 'admin_init', [ $this, 'maybe_auto_exclude_backup_dirs' ] );
+		add_action( 'admin_init', [ self::class, 'maybe_recheck_wpcli_after_activation' ] );
+		add_action( 'rest_api_init', [ $this, 'register_rest_routes' ] );
 		
 		// AJAX handlers
 		add_action( 'wp_ajax_backupease_save_settings', [ $this, 'ajax_save_settings' ] );
+		add_action( 'wp_ajax_backupease_save_gd_creds', [ $this, 'ajax_save_gd_creds' ] );
 		add_action( 'wp_ajax_backupease_start_backup', [ $this, 'ajax_start_backup' ] );
 		add_action( 'wp_ajax_backupease_check_progress', [ $this, 'ajax_check_progress' ] );
 		add_action( 'wp_ajax_backupease_stream_progress', [ $this, 'ajax_stream_progress' ] );
 		add_action( 'wp_ajax_backupease_test_storage', [ $this, 'ajax_test_storage' ] );
 		add_action( 'wp_ajax_backupease_get_sizes', [ $this, 'ajax_get_sizes' ] );
 		add_action( 'wp_ajax_backupease_get_file_tree', [ $this, 'ajax_get_file_tree' ] );
-		add_action( 'wp_ajax_backupease_schedule_backup', [ $this, 'ajax_schedule_backup' ] );
-		add_action( 'wp_ajax_backupease_unschedule_backup', [ $this, 'ajax_unschedule_backup' ] );
+		add_action( 'wp_ajax_backupease_create_schedule', [ $this, 'ajax_create_schedule' ] );
+		add_action( 'wp_ajax_backupease_update_schedule', [ $this, 'ajax_update_schedule' ] );
+		add_action( 'wp_ajax_backupease_delete_schedule', [ $this, 'ajax_delete_schedule' ] );
+		add_action( 'wp_ajax_backupease_toggle_schedule', [ $this, 'ajax_toggle_schedule' ] );
+		add_action( 'wp_ajax_backupease_get_schedule', [ $this, 'ajax_get_schedule' ] );
 		add_action( 'wp_ajax_backupease_save_schedule_settings', [ $this, 'ajax_save_schedule_settings' ] );
+		add_action( 'wp_ajax_backupease_run_schedule_now', [ $this, 'ajax_run_schedule_now' ] );
+
+		// One-shot migration from the legacy single-schedule settings.
+		add_action( 'plugins_loaded', [ $this, 'maybe_migrate_schedules' ], 20 );
 		add_action( 'wp_ajax_backupease_recalculate_sizes', [ $this, 'ajax_recalculate_sizes' ] );
 		add_action( 'wp_ajax_backupease_redetect_wpcli', [ $this, 'ajax_redetect_wpcli' ] );
 		add_action( 'wp_ajax_backupease_process_step', [ $this, 'ajax_process_step' ] );
@@ -269,6 +364,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_retry_upload', [ $this, 'ajax_retry_upload' ] );
 		add_action( 'wp_ajax_backupease_get_upload_progress', [ $this, 'ajax_get_upload_progress' ] );
 		add_action( 'wp_ajax_backupease_do_retry_upload', [ $this, 'ajax_do_retry_upload' ] );
+		add_action( 'wp_ajax_backupease_get_backup_log_history', [ $this, 'ajax_get_backup_log_history' ] );
 	}
 	
 	/**
@@ -319,7 +415,7 @@ final class Plugin {
 				include BACKUPEASE_DIR . 'partials/dashboard.php';
 			},
 			BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png',
-			null
+			100
 		);
 	}
 	
@@ -333,35 +429,205 @@ final class Plugin {
 	}
 	
 	/**
+	 * Generate a one-time OAuth state token stored as a transient.
+	 *
+	 * WordPress nonces are user-tied and require cookie authentication to verify,
+	 * which is not available when Google performs the cross-site redirect back to
+	 * the REST endpoint. A transient carries the user ID independently of cookies.
+	 *
+	 * @return string Random state token.
+	 */
+	private static function generate_oauth_state(): string {
+		$token   = wp_generate_password( 32, false );
+		$user_id = get_current_user_id();
+		set_transient( 'backupease_oauth_state_' . $token, $user_id, 10 * MINUTE_IN_SECONDS );
+		return $token;
+	}
+
+	/**
+	 * Register REST API routes
+	 *
+	 * @return void
+	 */
+	public function register_rest_routes(): void {
+		register_rest_route(
+			'backupease/v1',
+			'/google/callback',
+			[
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => [ $this, 'handle_google_oauth_rest_callback' ],
+				'permission_callback' => '__return_true',
+			]
+		);
+	}
+
+	/**
+	 * Handle Google OAuth callback via REST API endpoint.
+	 *
+	 * This endpoint receives the redirect from Google after the user grants access.
+	 * Using a REST route avoids Wordfence WAF blocking the `iss=https://...` parameter
+	 * that Google appends when redirecting back to a wp-admin URL.
+	 *
+	 * @param \WP_REST_Request $request REST request object.
+	 *
+	 * @return void
+	 */
+	public function handle_google_oauth_rest_callback( \WP_REST_Request $request ): void {
+		$redirect_base = add_query_arg( [ 'page' => 'backupease' ], admin_url( 'admin.php' ) );
+
+		try {
+			// Verify OAuth state via transient (cookie-free: nonces require cookie auth which
+			// is unavailable for cross-site redirects from Google).
+			$state   = sanitize_text_field( (string) $request->get_param( 'state' ) );
+			$user_id = (int) get_transient( 'backupease_oauth_state_' . $state );
+
+			if ( empty( $state ) || ! $user_id ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( 'Invalid or expired OAuth state. Please try connecting again.' ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Consume the one-time token.
+			delete_transient( 'backupease_oauth_state_' . $state );
+
+			// Verify the initiating user still has admin capability.
+			if ( ! user_can( $user_id, 'manage_options' ) ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( 'You do not have sufficient permissions.' ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Check if the user denied access.
+			$error = $request->get_param( 'error' );
+			if ( ! empty( $error ) ) {
+				$error_description = $request->get_param( 'error_description' );
+				$error_message     = ! empty( $error_description )
+					? sanitize_text_field( (string) $error_description )
+					: sanitize_text_field( (string) $error );
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( $error_message ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Require authorization code.
+			$code = sanitize_text_field( (string) $request->get_param( 'code' ) );
+			if ( empty( $code ) ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( 'No authorization code received from Google.' ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Load saved credentials.
+			$settings = self::get_settings();
+			if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( 'Google Drive credentials not configured.' ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Exchange the authorization code for tokens.
+			$api = new StorageProviders\GoogleDriveAPI();
+			$api->set_credentials( [
+				'client_id'     => $settings['google_drive_client_id'],
+				'client_secret' => $settings['google_drive_client_secret'],
+				'access_token'  => '',
+				'refresh_token' => '',
+			] );
+
+			$redirect_uri = rest_url( 'backupease/v1/google/callback' );
+			$result       = $api->exchange_code( $code, $redirect_uri );
+
+			if ( is_wp_error( $result ) ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( $result->get_error_message() ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
+
+			// Persist tokens and clear any stale auth error.
+			$settings['google_drive_token']   = $result['access_token'];
+			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
+			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
+			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
+			self::save_settings( $settings );
+
+			wp_safe_redirect(
+				add_query_arg(
+					[ 'google_oauth_success' => '1' ],
+					$redirect_base
+				) . '#settings'
+			);
+			exit;
+
+		} catch ( \Exception $e ) {
+			wp_safe_redirect(
+				add_query_arg(
+					[ 'google_oauth_error' => rawurlencode( 'Error: ' . $e->getMessage() ) ],
+					$redirect_base
+				)
+			);
+			exit;
+		}
+	}
+
+	/**
 	 * Handle Google OAuth callback
 	 *
 	 * @return void
 	 */
 	public function handle_google_oauth_callback(): void {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth redirect callback; CSRF is mitigated by the signed `state` transient validated below (see get_transient( 'backupease_oauth_state_' . $state )) and current_user_can('manage_options').
 		// Check if this is a Google OAuth callback
 		if ( ! isset( $_GET['page'] ) || 'backupease' !== $_GET['page'] ) {
 			return;
 		}
-		
+
 		if ( ! isset( $_GET['google_oauth_callback'] ) ) {
 			return;
 		}
-		
+
 		// Check user permissions
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'backupease' ) );
 		}
-		
+
 		try {
-			// Verify OAuth state parameter to prevent CSRF attacks
-			$state = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';
-			if ( empty( $state ) || !wp_verify_nonce( $state, 'backupease_google_oauth' ) ) {
+			// Verify OAuth state via transient (same mechanism as the REST callback handler).
+			$state   = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';
+			$user_id = (int) get_transient( 'backupease_oauth_state_' . $state );
+
+			if ( empty( $state ) || ! $user_id ) {
 				wp_safe_redirect( add_query_arg( [
 					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( 'Invalid or expired OAuth state. Please try connecting again.' ),
 				], admin_url( 'admin.php' ) ) );
 				exit;
 			}
+
+			delete_transient( 'backupease_oauth_state_' . $state );
 			
 			// Check if user denied access
 			if ( isset( $_GET['error'] ) ) {
@@ -386,7 +652,8 @@ final class Plugin {
 			}
 			
 			$code = sanitize_text_field( wp_unslash( $_GET['code'] ) );
-			
+			// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
 			// Get current settings
 			$settings = self::get_settings();
 			
@@ -423,7 +690,7 @@ final class Plugin {
 			$settings['google_drive_token']   = $result['access_token'];
 			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
-			
+			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
 			self::save_settings( $settings );
 			
 			// Redirect to settings with success message
@@ -456,10 +723,6 @@ final class Plugin {
 	 * @return array Modified array of plugin metadata.
 	 */
 	public function plugin_row_meta( array $plugin_meta, string $plugin_file, array $plugin_data, string $status ): array {
-		if ( BACKUPEASE_BASENAME === $plugin_file || 'backupease-pro/backupease-pro.php' === $plugin_file ) {
-			$plugin_meta[1] = 'By <img src="' . BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png' . '" class="backupease-icon" alt="" /> PrecisionWP'; // phpcs:ignore PluginCheck.CodeAnalysis.ImageFunctions.NonEnqueuedImage
-		}
-		
 		if ( BACKUPEASE_BASENAME === $plugin_file ) {
 			$plugin_meta[] = '<a href="https://precisionwp.net/product/backupease/" target="_blank" aria-label="' . esc_attr__( '⚡ Upgrade to Pro', 'backupease' ) . '">' . esc_html__( '⚡ Upgrade to Pro', 'backupease' ) . '</a>';
 		}
@@ -507,18 +770,23 @@ final class Plugin {
 					'ajaxUrl'           => admin_url( 'admin-ajax.php' ),
 					'adminUrl'          => admin_url( 'admin.php' ),
 					'siteUrl'           => site_url(),
-					'oauthRedirectUri'  => admin_url( 'admin.php?page=backupease&google_oauth_callback=1' ),
-					'oauthNonce'        => wp_create_nonce( 'backupease_google_oauth' ),
+					'oauthRedirectUri'  => rest_url( 'backupease/v1/google/callback' ),
+					'oauthNonce'        => self::generate_oauth_state(),
 					'security'     => [
 						'saveSettings'         => wp_create_nonce( 'save_settings' ),
+						'saveGdCreds'          => wp_create_nonce( 'save_gd_creds' ),
 						'startBackup'          => wp_create_nonce( 'start_backup' ),
 						'checkProgress'        => wp_create_nonce( 'check_progress' ),
 						'testStorage'          => wp_create_nonce( 'test_storage' ),
 						'getSizes'             => wp_create_nonce( 'get_sizes' ),
 						'getFileTree'          => wp_create_nonce( 'get_file_tree' ),
-						'scheduleBackup'       => wp_create_nonce( 'schedule_backup' ),
-						'unscheduleBackup'     => wp_create_nonce( 'unschedule_backup' ),
+						'createSchedule'       => wp_create_nonce( 'create_schedule' ),
+						'updateSchedule'       => wp_create_nonce( 'update_schedule' ),
+						'deleteSchedule'       => wp_create_nonce( 'delete_schedule' ),
+						'toggleSchedule'       => wp_create_nonce( 'toggle_schedule' ),
+						'getSchedule'          => wp_create_nonce( 'get_schedule' ),
 						'saveScheduleSettings' => wp_create_nonce( 'save_schedule_settings' ),
+						'runScheduleNow'       => wp_create_nonce( 'run_schedule_now' ),
 						'recalculateSizes'     => wp_create_nonce( 'recalculate_sizes' ),
 						'redetectWpcli'        => wp_create_nonce( 'redetect_wpcli' ),
 						'processStep'          => wp_create_nonce( 'process_step' ),
@@ -527,6 +795,7 @@ final class Plugin {
 						'downloadBackup'       => wp_create_nonce( 'download_backup' ),
 						'deleteBackup'         => wp_create_nonce( 'delete_backup' ),
 						'getRecentBackups'     => wp_create_nonce( 'get_recent_backups' ),
+						'getBackupLogHistory'  => wp_create_nonce( 'get_backup_log_history' ),
 						'getBackupLog'         => wp_create_nonce( 'get_backup_log' ),
 						'downloadBackupLog'    => wp_create_nonce( 'download_backup_log' ),
 						'runCleanup'           => wp_create_nonce( 'run_cleanup' ),
@@ -536,7 +805,13 @@ final class Plugin {
 						'retryUpload'           => wp_create_nonce( 'backupease_security' ),
 						'getUploadProgress'     => wp_create_nonce( 'backupease_security' ),
 					],
-					'initialSizes' => $this->get_cached_dashboard_sizes(),
+					'initialSizes'      => $this->get_cached_dashboard_sizes(),
+					'defaultExclusions' => \BackupEase\Features\Exclusions::get_default_exclusions(),
+					'schedules'    => [
+						'isPro'      => self::is_pro_active(),
+						'maxAllowed' => self::$features->get_scheduler()->get_max_schedules(),
+						'upsellUrl'  => 'https://precisionwp.net/product/backupease/'
+					],
 					'i18n'         => [
 						'unknownError'      => esc_html__( 'An unknown error occurred. Refresh the page and try again.', 'backupease' ),
 						'backupStarted'     => esc_html__( 'Backup started successfully', 'backupease' ),
@@ -549,6 +824,8 @@ final class Plugin {
 						'logCleared'        => esc_html__( 'Log cleared successfully', 'backupease' ),
 						'uploadComplete'    => esc_html__( 'Upload completed successfully', 'backupease' ),
 						'uploadFailed'      => esc_html__( 'Upload failed', 'backupease' ),
+						'scheduleActive'    => esc_html__( 'Active', 'backupease' ),
+						'schedulePaused'    => esc_html__( 'Paused', 'backupease' ),
 					],
 				]
 			);
@@ -564,7 +841,7 @@ final class Plugin {
 	private function get_cached_dashboard_sizes(): ?array {
 		$db_cached     = get_transient( 'backupease_db_size' );
 		$exclusions    = self::$features->get_exclusions()->get_exclusions();
-		$dir_cache_key = 'backupease_dir_size_' . md5( Paths::get_site_root() . wp_json_encode( $exclusions ) );
+		$dir_cache_key = 'backupease_dir_size_' . md5( ABSPATH . wp_json_encode( $exclusions ) );
 		$dir_cached    = get_transient( $dir_cache_key );
 		
 		if ( false === $db_cached || false === $dir_cached ) {
@@ -603,8 +880,8 @@ final class Plugin {
 		// Decode JSON strings in the parsed data (e.g., exclusions array)
 		if ( isset( $parsed_data['backupease']['exclusions'] ) && is_string( $parsed_data['backupease']['exclusions'] ) ) {
 			$decoded = json_decode( $parsed_data['backupease']['exclusions'], true );
-			if ( is_array( $decoded ) ) {
-				$parsed_data['backupease']['exclusions'] = array_map( 'sanitize_text_field', array_map( 'wp_unslash', $decoded ) );
+			if ( null !== $decoded ) {
+				$parsed_data['backupease']['exclusions'] = $decoded;
 			}
 		}
 		
@@ -628,7 +905,47 @@ final class Plugin {
 		
 		wp_send_json_success( [ 'message' => esc_html__( 'Settings saved successfully', 'backupease' ) ] );
 	}
-	
+
+	/**
+	 * AJAX handler: Save Google Drive OAuth credentials from the inline Manual Backup setup panel.
+	 *
+	 * Persists the Client ID/Secret into the plugin settings option so the OAuth callback
+	 * can retrieve them after the user is redirected back from Google.
+	 *
+	 * @return void
+	 */
+	public function ajax_save_gd_creds(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'save_gd_creds' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Security check failed. Refresh the page and try again.', 'backupease' ) ], 403 );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action.', 'backupease' ) ], 403 );
+		}
+
+		$client_id     = isset( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( $_POST['client_id'] ) ) : '';
+		$client_secret = isset( $_POST['client_secret'] ) ? sanitize_text_field( wp_unslash( $_POST['client_secret'] ) ) : '';
+
+		if ( '' === $client_id || '' === $client_secret ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Both Client ID and Client Secret are required.', 'backupease' ) ] );
+		}
+
+		$existing_settings = self::get_settings();
+		$merged_settings   = array_merge(
+			$existing_settings,
+			[
+				'google_drive_client_id'     => $client_id,
+				'google_drive_client_secret' => $client_secret,
+			]
+		);
+
+		self::save_settings( $merged_settings );
+
+		Logger::info( 'Google Drive credentials saved via inline Manual Backup setup' );
+
+		wp_send_json_success( [ 'message' => esc_html__( 'Credentials saved.', 'backupease' ) ] );
+	}
+
 	/**
 	 * AJAX handler: Start backup
 	 *
@@ -645,15 +962,17 @@ final class Plugin {
 		
 		// Parse storage destinations from request
 		$storage_destinations = [];
-		if ( ! empty( $_POST['storage_local'] ) && 'true' === sanitize_text_field( wp_unslash( $_POST['storage_local'] ) ) ) {
+		if ( ! empty( $_POST['storage_local'] ) && 'true' === $_POST['storage_local'] ) {
 			$storage_destinations[] = 'local';
 		}
-		if ( ! empty( $_POST['storage_googledrive'] ) && 'true' === sanitize_text_field( wp_unslash( $_POST['storage_googledrive'] ) ) ) {
+		if ( ! empty( $_POST['storage_googledrive'] ) && 'true' === $_POST['storage_googledrive'] ) {
 			$storage_destinations[] = 'googledrive';
 		}
-
-		// Allow Pro/extensions to add their own storage destinations from POST data
-		$sanitized_post       = $this->wp_recursive_sanitize( wp_unslash( $_POST ) );
+		
+		// Allow Pro/extensions to add their own storage destinations from POST data.
+		// Pass a sanitized snapshot of $_POST so extension callbacks never receive raw input.
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$sanitized_post       = map_deep( wp_unslash( $_POST ), 'sanitize_text_field' );
 		$storage_destinations = apply_filters( 'backupease_parse_storage_destinations', $storage_destinations, $sanitized_post );
 		
 		// Validate at least one destination selected
@@ -663,9 +982,13 @@ final class Plugin {
 		
 		$include_db    = ! isset( $_POST['include_db'] ) || filter_var( wp_unslash( $_POST['include_db'] ), FILTER_VALIDATE_BOOLEAN );
 		$include_files = ! isset( $_POST['include_files'] ) || filter_var( wp_unslash( $_POST['include_files'] ), FILTER_VALIDATE_BOOLEAN );
-		
+
+		$label = isset( $_POST['label'] )
+			? sanitize_text_field( wp_unslash( $_POST['label'] ) )
+			: '';
+
 		$engine = BackupEngine::get_instance();
-		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files );
+		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'manual', $label );
 		
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( $result );
@@ -723,6 +1046,14 @@ final class Plugin {
 			die();
 		}
 
+		// Release the PHP session write lock before entering the long-running SSE loop.
+		// Without this, concurrent admin-ajax.php requests from the same browser that
+		// touch $_SESSION (most WP admin AJAX handlers do) block for the entire backup
+		// duration waiting to acquire the lock.
+		if ( PHP_SESSION_ACTIVE === session_status() ) {
+			session_write_close();
+		}
+
 		// Prevent gzip buffering from swallowing the stream — must be before headers.
 		// phpcs:ignore WordPress.PHP.IniSet.Risky, Squiz.PHP.DiscouragedFunctions.Discouraged -- required to flush SSE stream; no buffering allowed.
 		@ini_set( 'zlib.output_compression', 'Off' );
@@ -745,6 +1076,17 @@ final class Plugin {
 
 		$engine = BackupEngine::get_instance();
 
+		// Force proxy/CDN buffers past their minimum flush threshold.
+		// Many proxies buffer SSE until they accumulate 4–16 KB before forwarding to
+		// the browser, causing all messages to arrive in one burst. 16 KB of SSE
+		// comment padding (valid per spec, ignored by EventSource) blows past the
+		// threshold on the first write so subsequent messages stream in real-time.
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		echo ':' . str_repeat( ' ', 16381 ) . "\n\n";
+		flush();
+
+		$last_checksum = '';
+
 		while ( true ) {
 			if ( connection_aborted() ) {
 				break;
@@ -752,9 +1094,24 @@ final class Plugin {
 
 			$status = $engine->get_backup_status();
 
-			// Heartbeat comment keeps Cloudflare / proxies alive between ticks.
-			echo ": heartbeat\n\n";
-			echo 'data: ' . wp_json_encode( $status ) . "\n\n";
+			// Checksum over full JSON so any field change triggers a real data send.
+			// wp_json_encode(null) = "null" — consistent, so null state is safe.
+			$current_checksum = md5( wp_json_encode( $status ) );
+
+			if ( $current_checksum !== $last_checksum ) {
+				// State changed: send the full data event for the browser to update its UI.
+				echo 'data: ' . wp_json_encode( $status ) . "\n\n";
+				$last_checksum = $current_checksum;
+			} else {
+				// State unchanged: send a padded SSE comment as keepalive.
+				// Each heartbeat must be >= the proxy's buffer threshold to flush immediately.
+				// The initial 16 KB burst forces the first flush, but proxies re-buffer
+				// subsequent small writes until their threshold fills again (typically 4 KB),
+				// causing ~20-second burst batches at 2-second intervals. 4 KB per tick
+				// ensures every write exceeds the most common fastcgi_buffer_size default.
+				// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+				echo ': hb' . str_repeat( ' ', 4089 ) . "\n\n";
+			}
 
 			// Guard: some hosts re-enable buffering between loop iterations.
 			if ( ob_get_level() > 0 ) {
@@ -762,11 +1119,11 @@ final class Plugin {
 			}
 			flush();
 
-			if ( in_array( $status['status'], [ 'complete', 'error', 'idle' ], true ) ) {
+			if ( in_array( $status['status'] ?? '', [ 'complete', 'error', 'idle' ], true ) ) {
 				break;
 			}
 
-			sleep( 5 );
+			sleep( 2 );
 		}
 
 		die();
@@ -791,7 +1148,7 @@ final class Plugin {
 		if ( 'local' === $provider ) {
 			// For local storage, verify the staging directory is writable
 			$file_handler = FileHandler::get_instance();
-			$staging_dir  = $file_handler->get_staging_dir();
+			$staging_dir  = Paths::get_staging_dir();
 
 			if ( ! is_dir( $staging_dir ) ) {
 				$file_handler->create_staging_dir();
@@ -799,9 +1156,7 @@ final class Plugin {
 
 			global $wp_filesystem;
 			if ( empty( $wp_filesystem ) ) {
-				// ABSPATH here is the standard WordPress pattern for loading core
-				// admin include files; no public function alternative exists.
-				require_once ABSPATH . 'wp-admin/includes/file.php'; // phpcs:ignore WordPress.PHP.DiscouragedConstants
+				require_once ABSPATH . 'wp-admin/includes/file.php';
 				WP_Filesystem();
 			}
 
@@ -881,7 +1236,7 @@ final class Plugin {
 		
 		// Get files size
 		$exclusions = self::$features->get_exclusions()->get_exclusions();
-		$files_size = $file_handler->get_directory_size( Paths::get_site_root(), $exclusions );
+		$files_size = $file_handler->get_directory_size( ABSPATH, $exclusions );
 		
 		if ( is_wp_error( $files_size ) ) {
 			$files_size_formatted = __( 'Unable to calculate', 'backupease' );
@@ -909,13 +1264,12 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
 		}
 		
-		$site_root = Paths::get_site_root();
-		$path      = isset( $_POST['path'] ) ? sanitize_text_field( wp_unslash( $_POST['path'] ) ) : $site_root;
-
+		$path = isset( $_POST['path'] ) ? sanitize_text_field( wp_unslash( $_POST['path'] ) ) : ABSPATH;
+		
 		// Remove trailing slashes for consistent comparison
 		$path = untrailingslashit( $path );
-
-		// Security: ensure path is within the site root
+		
+		// Security: ensure path is within ABSPATH
 		$real_path = realpath( $path );
 		if ( false === $real_path ) {
 			// If realpath fails, try the path as-is if it exists
@@ -925,10 +1279,10 @@ final class Plugin {
 				wp_send_json_error( new WP_Error( 'invalid_path', esc_html__( 'Invalid path', 'backupease' ) ) );
 			}
 		}
-
+		
 		// Normalize paths for cross-platform comparison (handle Windows/Linux separators)
 		$normalized_real_path = untrailingslashit( str_replace( '\\', '/', $real_path ) );
-		$normalized_abspath   = untrailingslashit( str_replace( '\\', '/', $site_root ) );
+		$normalized_abspath   = untrailingslashit( str_replace( '\\', '/', ABSPATH ) );
 		
 		// Case-insensitive check on Windows, case-sensitive on Linux
 		$is_within_abspath = ( DIRECTORY_SEPARATOR === '\\' )
@@ -1332,84 +1686,319 @@ final class Plugin {
 	}
 	
 	/**
-	 * AJAX handler: Schedule backup
+	 * Read and sanitise schedule fields from $_POST.
+	 *
+	 * Returns the raw associative array expected by Scheduler::create_schedule()
+	 * / update_schedule(). Validation (frequency / time / storage allow-list) is
+	 * performed inside Scheduler::normalise_entry().
+	 *
+	 * @return array<string,mixed>
+	 */
+	private function read_schedule_input_from_post(): array {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- Nonce + capability verified in callers ajax_create_schedule() / ajax_update_schedule() before invoking this private helper.
+		// phpcs:disable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Each $_POST array is wp_unslash()'d then array_map( 'sanitize_text_field', ... )'d below; PHPCS cannot follow the local $raw variable.
+		$data = [];
+
+		if ( isset( $_POST['name'] ) ) {
+			$data['name'] = sanitize_text_field( wp_unslash( $_POST['name'] ) );
+		}
+		if ( isset( $_POST['frequency'] ) ) {
+			$data['frequency'] = sanitize_text_field( wp_unslash( $_POST['frequency'] ) );
+		}
+		if ( isset( $_POST['time'] ) ) {
+			$data['time'] = sanitize_text_field( wp_unslash( $_POST['time'] ) );
+		}
+		if ( isset( $_POST['day_of_week'] ) ) {
+			$data['day_of_week'] = (int) sanitize_text_field( wp_unslash( $_POST['day_of_week'] ) );
+		}
+		if ( isset( $_POST['include_db'] ) ) {
+			$data['include_db'] = filter_var( wp_unslash( $_POST['include_db'] ), FILTER_VALIDATE_BOOLEAN );
+		}
+		if ( isset( $_POST['include_files'] ) ) {
+			$data['include_files'] = filter_var( wp_unslash( $_POST['include_files'] ), FILTER_VALIDATE_BOOLEAN );
+		}
+		if ( isset( $_POST['enabled'] ) ) {
+			$data['enabled'] = filter_var( wp_unslash( $_POST['enabled'] ), FILTER_VALIDATE_BOOLEAN );
+		}
+		if ( isset( $_POST['retention_count'] ) ) {
+			$retention               = absint( wp_unslash( $_POST['retention_count'] ) );
+			$data['retention_count'] = max( 0, min( 365, $retention ) );
+		}
+		if ( isset( $_POST['storage_destinations'] ) && is_array( $_POST['storage_destinations'] ) ) {
+			$raw                          = wp_unslash( $_POST['storage_destinations'] );
+			$data['storage_destinations'] = array_values( array_map( 'sanitize_text_field', (array) $raw ) );
+		}
+
+		// Per-schedule file path exclusions (relative paths). Deeper validation
+		// (traversal / absolute-path filtering, dedupe) happens in Scheduler::normalise_entry().
+		if ( isset( $_POST['excluded_files'] ) && is_array( $_POST['excluded_files'] ) ) {
+			$raw                    = wp_unslash( $_POST['excluded_files'] );
+			$sanitised              = array_map( 'sanitize_text_field', (array) $raw );
+			$data['excluded_files'] = array_values( array_filter( $sanitised, static function ( $value ) {
+				return '' !== $value;
+			} ) );
+		}
+
+		// Per-schedule excluded DB tables.
+		if ( isset( $_POST['excluded_tables'] ) && is_array( $_POST['excluded_tables'] ) ) {
+			$raw                     = wp_unslash( $_POST['excluded_tables'] );
+			$sanitised               = array_map( 'sanitize_text_field', (array) $raw );
+			$data['excluded_tables'] = array_values( array_filter( $sanitised, static function ( $value ) {
+				return '' !== $value;
+			} ) );
+		}
+
+		// phpcs:enable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		return $data;
+	}
+
+	/**
+	 * Build the JSON-friendly view of a schedule for client-side rendering.
+	 *
+	 * @param array<string,mixed> $schedule Schedule entry.
+	 *
+	 * @return array<string,mixed>
+	 */
+	private function format_schedule_for_response( array $schedule ): array {
+		$scheduler = self::$features->get_scheduler();
+		$id        = isset( $schedule['id'] ) ? (string) $schedule['id'] : '';
+		$next_run  = '' !== $id ? $scheduler->get_next_run( $id ) : false;
+
+		$excluded_files  = isset( $schedule['excluded_files'] ) ? array_values( (array) $schedule['excluded_files'] ) : [];
+		$excluded_tables = isset( $schedule['excluded_tables'] ) ? array_values( (array) $schedule['excluded_tables'] ) : [];
+
+		return [
+			'id'                    => $id,
+			'name'                  => isset( $schedule['name'] ) ? (string) $schedule['name'] : '',
+			'frequency'             => isset( $schedule['frequency'] ) ? (string) $schedule['frequency'] : 'daily',
+			'time'                  => isset( $schedule['time'] ) ? (string) $schedule['time'] : '02:00',
+			'day_of_week'           => isset( $schedule['day_of_week'] ) ? (int) $schedule['day_of_week'] : 1,
+			'include_db'            => ! empty( $schedule['include_db'] ),
+			'include_files'         => ! empty( $schedule['include_files'] ),
+			'storage_destinations'  => isset( $schedule['storage_destinations'] ) ? array_values( (array) $schedule['storage_destinations'] ) : [ 'local' ],
+			'retention_count'       => isset( $schedule['retention_count'] ) ? (int) $schedule['retention_count'] : 0,
+			'enabled'               => ! empty( $schedule['enabled'] ),
+			'excluded_files'        => $excluded_files,
+			'excluded_tables'       => $excluded_tables,
+			'excluded_files_count'  => count( $excluded_files ),
+			'excluded_tables_count' => count( $excluded_tables ),
+			'next_run_ts'           => $next_run ? (int) $next_run : 0,
+			'next_run_display'      => $next_run ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $next_run ) : '',
+		];
+	}
+
+	/**
+	 * AJAX handler: Create a new schedule.
 	 *
 	 * @return void
 	 */
-	public function ajax_schedule_backup(): void {
-		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'schedule_backup' ) ) {
+	public function ajax_create_schedule(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'create_schedule' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
-		
+
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
 		}
-		
-		$frequency = isset( $_POST['frequency'] ) ? sanitize_text_field( wp_unslash( $_POST['frequency'] ) ) : 'daily';
-		$time      = isset( $_POST['time'] ) ? sanitize_text_field( wp_unslash( $_POST['time'] ) ) : '02:00';
-		$day       = isset( $_POST['day'] ) ? (int) sanitize_text_field( wp_unslash( $_POST['day'] ) ) : null;
-		
-		$include_db    = ! isset( $_POST['include_db'] ) || filter_var( wp_unslash( $_POST['include_db'] ), FILTER_VALIDATE_BOOLEAN );
-		$include_files = ! isset( $_POST['include_files'] ) || filter_var( wp_unslash( $_POST['include_files'] ), FILTER_VALIDATE_BOOLEAN );
-		$storage_local = ! isset( $_POST['schedule_storage_local'] ) || filter_var( wp_unslash( $_POST['schedule_storage_local'] ), FILTER_VALIDATE_BOOLEAN );
-		$storage_gd    = isset( $_POST['schedule_storage_googledrive'] ) && filter_var( wp_unslash( $_POST['schedule_storage_googledrive'] ), FILTER_VALIDATE_BOOLEAN );
-		
-		// Save to settings
-		$settings                                 = self::get_settings();
-		$settings['schedule_enabled']             = true;
-		$settings['schedule_frequency']           = $frequency;
-		$settings['schedule_time']                = $time;
-		$settings['schedule_include_db']          = $include_db;
-		$settings['schedule_include_files']       = $include_files;
-		$settings['schedule_storage_local']       = $storage_local;
-		$settings['schedule_storage_googledrive'] = $storage_gd;
-		$settings['schedule_day_of_week'] = in_array( $frequency, [ 'weekly', 'monthly' ], true ) ? $day : ( $settings['schedule_day_of_week'] ?? 1 );
-		self::save_settings( $settings );
 
-		// Schedule the backup
 		$scheduler = self::$features->get_scheduler();
-		$result    = $scheduler->schedule_backup( $frequency, $time, $day );
-		
-		if ( ! $result ) {
-			wp_send_json_error( new WP_Error( 'schedule_failed', esc_html__( 'Failed to schedule backup', 'backupease' ) ) );
+		$data      = $this->read_schedule_input_from_post();
+		$result    = $scheduler->create_schedule( $data );
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( $result );
 		}
-		
-		$next_scheduled = $scheduler->get_next_scheduled();
-		
-		Logger::info( sprintf( 'Backup scheduled: %s at %s', $frequency, $time ) );
-		
+
+		$entry = $scheduler->get_schedule( $result );
+
 		wp_send_json_success( [
-			'message'        => esc_html__( 'Backup scheduled successfully', 'backupease' ),
-			'next_scheduled' => $next_scheduled ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $next_scheduled ) : '',
+			'message'  => esc_html__( 'Schedule created successfully', 'backupease' ),
+			'schedule' => null === $entry ? null : $this->format_schedule_for_response( $entry ),
 		] );
 	}
-	
+
 	/**
-	 * AJAX handler: Unschedule backup
+	 * AJAX handler: Update an existing schedule.
 	 *
 	 * @return void
 	 */
-	public function ajax_unschedule_backup(): void {
-		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'unschedule_backup' ) ) {
+	public function ajax_update_schedule(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'update_schedule' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
-		
+
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
 		}
-		
-		// Update settings
-		$settings                     = self::get_settings();
-		$settings['schedule_enabled'] = false;
-		self::save_settings( $settings );
-		
-		// Unschedule the backup
+
+		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( '' === $id ) {
+			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+		}
+
 		$scheduler = self::$features->get_scheduler();
-		$scheduler->unschedule_backup();
-		
-		Logger::info( 'Backup schedule disabled' );
-		
-		wp_send_json_success( [ 'message' => esc_html__( 'Schedule disabled successfully', 'backupease' ) ] );
+		$data      = $this->read_schedule_input_from_post();
+		$result    = $scheduler->update_schedule( $id, $data );
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( $result );
+		}
+
+		$entry = $scheduler->get_schedule( $id );
+
+		wp_send_json_success( [
+			'message'  => esc_html__( 'Schedule updated successfully', 'backupease' ),
+			'schedule' => null === $entry ? null : $this->format_schedule_for_response( $entry ),
+		] );
+	}
+
+	/**
+	 * AJAX handler: Delete a schedule.
+	 *
+	 * @return void
+	 */
+	public function ajax_delete_schedule(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'delete_schedule' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+		}
+
+		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( '' === $id ) {
+			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+		}
+
+		self::$features->get_scheduler()->delete_schedule( $id );
+
+		wp_send_json_success( [
+			'message' => esc_html__( 'Schedule deleted successfully', 'backupease' ),
+			'id'      => $id,
+		] );
+	}
+
+	/**
+	 * AJAX handler: Toggle a schedule enabled/disabled.
+	 *
+	 * @return void
+	 */
+	public function ajax_toggle_schedule(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'toggle_schedule' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+		}
+
+		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( '' === $id ) {
+			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+		}
+
+		$enabled   = isset( $_POST['enabled'] ) && filter_var( wp_unslash( $_POST['enabled'] ), FILTER_VALIDATE_BOOLEAN );
+		$scheduler = self::$features->get_scheduler();
+		$result    = $scheduler->toggle_schedule( $id, $enabled );
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( $result );
+		}
+
+		$entry = $scheduler->get_schedule( $id );
+
+		wp_send_json_success( [
+			'message'  => esc_html__( 'Schedule updated', 'backupease' ),
+			'schedule' => null === $entry ? null : $this->format_schedule_for_response( $entry ),
+		] );
+	}
+
+	/**
+	 * AJAX handler: Get a single schedule (for the edit form).
+	 *
+	 * @return void
+	 */
+	public function ajax_get_schedule(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'get_schedule' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+		}
+
+		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( '' === $id ) {
+			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+		}
+
+		$entry = self::$features->get_scheduler()->get_schedule( $id );
+		if ( null === $entry ) {
+			wp_send_json_error( new WP_Error( 'schedule_not_found', esc_html__( 'Schedule not found.', 'backupease' ) ) );
+		}
+
+		wp_send_json_success( [
+			'schedule' => $this->format_schedule_for_response( $entry ),
+		] );
+	}
+
+	/**
+	 * One-shot migration: convert the legacy single-schedule settings keys
+	 * into a `backupease_schedules` entry, then unschedule the legacy cron.
+	 *
+	 * Idempotent: gated by `backupease_schedules_migrated`.
+	 *
+	 * @return void
+	 */
+	public function maybe_migrate_schedules(): void {
+		if ( true === (bool) get_option( 'backupease_schedules_migrated', false ) ) {
+			return;
+		}
+
+		$settings = self::get_settings();
+
+		$has_legacy_schedule = ! empty( $settings['schedule_enabled'] );
+		$scheduler           = self::$features->get_scheduler();
+		$existing            = $scheduler->get_all_schedules();
+
+		if ( $has_legacy_schedule && empty( $existing ) ) {
+			$frequency = isset( $settings['schedule_frequency'] ) ? (string) $settings['schedule_frequency'] : 'daily';
+
+			$data = [
+				'name'                 => esc_html__( 'Default Schedule', 'backupease' ),
+				'frequency'            => $frequency,
+				'time'                 => isset( $settings['schedule_time'] ) ? (string) $settings['schedule_time'] : '02:00',
+				'day_of_week'          => isset( $settings['schedule_day_of_week'] ) ? (int) $settings['schedule_day_of_week'] : 1,
+				'include_db'           => ! isset( $settings['schedule_include_db'] ) || (bool) $settings['schedule_include_db'],
+				'include_files'        => ! isset( $settings['schedule_include_files'] ) || (bool) $settings['schedule_include_files'],
+				'storage_destinations' => [],
+				'enabled'              => true,
+			];
+
+			if ( ! isset( $settings['schedule_storage_local'] ) || (bool) $settings['schedule_storage_local'] ) {
+				$data['storage_destinations'][] = 'local';
+			}
+			if ( ! empty( $settings['schedule_storage_googledrive'] ) ) {
+				$data['storage_destinations'][] = 'googledrive';
+			}
+			if ( empty( $data['storage_destinations'] ) ) {
+				$data['storage_destinations'] = [ 'local' ];
+			}
+
+			$result = $scheduler->create_schedule( $data );
+			if ( is_wp_error( $result ) ) {
+				Logger::error( 'Schedule migration failed: ' . $result->get_error_message() );
+			} else {
+				Logger::info( sprintf( 'Migrated legacy schedule into id %s', (string) $result ) );
+			}
+		}
+
+		// Always clear the legacy global cron event regardless of migration outcome.
+		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
+
+		update_option( 'backupease_schedules_migrated', true );
 	}
 	
 	/**
@@ -1448,6 +2037,43 @@ final class Plugin {
 	}
 	
 	/**
+	 * AJAX handler: Run a schedule immediately.
+	 *
+	 * @return void
+	 */
+	public function ajax_run_schedule_now(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'run_schedule_now' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ) );
+		}
+
+		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+
+		if ( '' === $id ) {
+			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+		}
+
+		self::$features->get_scheduler()->run_schedule( $id );
+
+		$engine = BackupEngine::get_instance();
+		$state  = $engine->get_state();
+
+		// run_schedule() exits early (disabled/missing schedule) without writing state.
+		if ( null === $state ) {
+			wp_send_json_error( new WP_Error( 'not_started', esc_html__( 'Backup did not start. The schedule may be disabled or misconfigured.', 'backupease' ) ) );
+		}
+
+		wp_send_json_success( [
+			'message' => esc_html__( 'Schedule is running.', 'backupease' ),
+			'method'  => ! empty( $state['use_wpcli'] ) ? 'wpcli' : 'php',
+			'state'   => $state,
+		] );
+	}
+
+	/**
 	 * AJAX handler: Recalculate sizes
 	 *
 	 * @return void
@@ -1476,7 +2102,7 @@ final class Plugin {
 		
 		// Get files size (force recalculation)
 		$exclusions = self::$features->get_exclusions()->get_exclusions();
-		$files_size = $file_handler->get_directory_size( Paths::get_site_root(), $exclusions, true );
+		$files_size = $file_handler->get_directory_size( ABSPATH, $exclusions, true );
 		
 		if ( is_wp_error( $files_size ) ) {
 			$files_size_formatted = __( 'Unable to calculate', 'backupease' );
@@ -1670,7 +2296,7 @@ final class Plugin {
 		}
 
 		// Security: ensure the file is within the staging directory to prevent arbitrary file reads
-		$staging_dir      = FileHandler::get_instance()->get_staging_dir();
+		$staging_dir      = Paths::get_staging_dir();
 		$real_file_path   = realpath( $file_path );
 		$real_staging_dir = realpath( $staging_dir );
 		if ( false === $real_file_path || false === $real_staging_dir || 0 !== strpos( $real_file_path, trailingslashit( $real_staging_dir ) ) ) {
@@ -1828,16 +2454,16 @@ final class Plugin {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $handle );
 
-		// Finish the request immediately. We deliberately do NOT call error_reporting()
-		// here — modifying error_reporting at runtime can interfere with site debugging
-		// (per WordPress.org plugin guidelines), and fastcgi_finish_request() / exit
-		// already ends the request before any shutdown-time notices could leak into
-		// the binary stream.
+		// The exact byte count was sent via Content-Length above, so browsers stop
+		// reading the response at the file boundary. Any output emitted by WordPress
+		// or third-party shutdown hooks after this point is dropped by the client.
+		// We therefore do NOT open an output buffer here (which previously had no
+		// matching ob_end_*); we simply close the connection and exit.
 		if ( function_exists( 'fastcgi_finish_request' ) ) {
 			fastcgi_finish_request();
-		} else {
-			exit;
 		}
+
+		exit;
 	}
 
 	/**
@@ -1918,13 +2544,15 @@ final class Plugin {
 			$end   = (int) $end_str;
 		}
 
-		// Validate: start must be within file, end must not precede start
-		if ( $start >= $file_size || $start > $end ) {
+		// Reject non-negative bounds and inverted ranges. Start must lie inside
+		// the file; end must be >= start. Clamp only end values that overshoot.
+		if ( $start < 0 || $end < 0 || $start >= $file_size || $end < $start ) {
 			return null;
 		}
 
-		// Clamp end to last byte
-		$end = min( $end, $file_size - 1 );
+		if ( $end >= $file_size ) {
+			$end = $file_size - 1;
+		}
 
 		return [
 			'start'  => $start,
@@ -2033,10 +2661,10 @@ final class Plugin {
 		$is_first = ( 1 === $current_page );
 		$is_last = ( $total_pages === $current_page );
 
-		$html = '<nav class="backupease-pagination" aria-label="' . esc_attr__( 'Backup history pages', 'backupease' ) . '">';
+		$html = '<nav class="backupease-pagination pagination" aria-label="' . esc_attr__( 'Backup history pages', 'backupease' ) . '">';
 
 		// First button
-		$html .= '<button type="button" class="button backupease-page-btn backupease-page-nav" data-page="1"';
+		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="1"';
 		if ( $is_first ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -2044,7 +2672,7 @@ final class Plugin {
 
 		// Previous button
 		$prev_page = max( 1, $current_page - 1 );
-		$html .= '<button type="button" class="button backupease-page-btn backupease-page-nav" data-page="' . esc_attr( $prev_page ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $prev_page ) . '"';
 		if ( $is_first ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -2056,7 +2684,8 @@ final class Plugin {
 				$html .= '<span class="backupease-page-ellipsis" aria-hidden="true">&hellip;</span>';
 			} else {
 				$is_current = ( $page === $current_page );
-				$html .= '<button type="button" class="button backupease-page-btn" data-page="' . esc_attr( $page ) . '"';
+				$page_classes = 'button backupease-page-btn page-btn' . ( $is_current ? ' active' : '' );
+				$html .= '<button type="button" class="' . esc_attr( $page_classes ) . '" data-page="' . esc_attr( $page ) . '"';
 				if ( $is_current ) {
 					$html .= ' aria-current="page" disabled';
 				}
@@ -2067,14 +2696,14 @@ final class Plugin {
 
 		// Next button
 		$next_page = min( $total_pages, $current_page + 1 );
-		$html .= '<button type="button" class="button backupease-page-btn backupease-page-nav" data-page="' . esc_attr( $next_page ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $next_page ) . '"';
 		if ( $is_last ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
 		$html .= ' aria-label="' . esc_attr__( 'Next page', 'backupease' ) . '">&rsaquo;</button>';
 
 		// Last button
-		$html .= '<button type="button" class="button backupease-page-btn backupease-page-nav" data-page="' . esc_attr( $total_pages ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $total_pages ) . '"';
 		if ( $is_last ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -2122,7 +2751,14 @@ final class Plugin {
 			'googledrive' => __( 'Google Drive', 'backupease' ),
 		];
 		$storage_labels = apply_filters( 'backupease_storage_labels', $storage_labels );
-		
+
+		$settings                   = self::get_settings();
+		$available_remote_providers = [];
+		if ( ! empty( $settings['google_drive_token'] ) && ! empty( $settings['google_drive_refresh'] ) ) {
+			$available_remote_providers[] = 'googledrive';
+		}
+		$available_remote_providers = apply_filters( 'backupease_available_remote_providers', $available_remote_providers );
+
 		if ( empty( $backups ) ) {
 			wp_send_json_success( [
 				'has_backups' => false,
@@ -2670,5 +3306,201 @@ final class Plugin {
 		Logger::info( 'Backup retry upload to Google Drive completed successfully' );
 
 		return true;
+	}
+
+	/**
+	 * Return paginated backup history with stats and filter support for the Backup Log tab.
+	 *
+	 * Accepted POST params:
+	 *   filter_type    (string) 'all' | 'full' | 'database' | 'files'
+	 *   filter_status  (string) 'all' | 'success' | 'warning' | 'failed'
+	 *   filter_storage (string) 'all' | <provider-slug>
+	 *   page           (int)
+	 *   per_page       (int)   10 | 20 | 50
+	 */
+	public function ajax_get_backup_log_history(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'get_backup_log_history' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Security check failed.', 'backupease' ) ] );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Insufficient permissions.', 'backupease' ) ] );
+		}
+
+		$filter_type    = isset( $_POST['filter_type'] ) ? sanitize_key( wp_unslash( $_POST['filter_type'] ) ) : 'all';
+		$filter_status  = isset( $_POST['filter_status'] ) ? sanitize_key( wp_unslash( $_POST['filter_status'] ) ) : 'all';
+		$filter_storage = isset( $_POST['filter_storage'] ) ? sanitize_key( wp_unslash( $_POST['filter_storage'] ) ) : 'all';
+		$per_page       = isset( $_POST['per_page'] ) ? absint( $_POST['per_page'] ) : 20;
+		if ( ! in_array( $per_page, [ 10, 20, 50 ], true ) ) {
+			$per_page = 20;
+		}
+		$page = max( 1, isset( $_POST['page'] ) ? absint( $_POST['page'] ) : 1 );
+
+		// Fetch all backup posts in one query (primes meta cache).
+		$all_posts = get_posts(
+			[
+				'post_type'              => BackupHistory::POST_TYPE,
+				'posts_per_page'         => -1,
+				'orderby'                => 'date',
+				'order'                  => 'DESC',
+				'post_status'            => 'publish',
+				'update_post_meta_cache' => true,
+				'update_post_term_cache' => false,
+			]
+		);
+
+		$storage_labels = [
+			'local'       => __( 'Local Server', 'backupease' ),
+			'googledrive' => __( 'Google Drive', 'backupease' ),
+		];
+		$storage_labels = apply_filters( 'backupease_storage_labels', $storage_labels );
+
+		// Process every record.
+		$all_backups   = [];
+		$storage_slugs = [];
+
+		foreach ( $all_posts as $post ) {
+			$meta     = get_post_meta( $post->ID );
+			$db_file  = $meta['_backupease_db_file'][0] ?? '';
+			$zip_file = $meta['_backupease_zip_file'][0] ?? '';
+			$db_size  = (int) ( $meta['_backupease_db_size'][0] ?? 0 );
+			$zip_size = (int) ( $meta['_backupease_zip_size'][0] ?? 0 );
+			$status   = $meta['_backupease_status'][0] ?? '';
+			$error    = $meta['_backupease_error'][0] ?? '';
+			$method   = $meta['_backupease_method'][0] ?? 'php';
+
+			$storage_locations_raw = isset( $meta['_backupease_storage_locations'][0] )
+				? maybe_unserialize( $meta['_backupease_storage_locations'][0] )
+				: [ 'local' ];
+			$storage_locations = is_array( $storage_locations_raw ) ? $storage_locations_raw : [ 'local' ];
+
+			$failed_destinations_raw = isset( $meta['_backupease_failed_destinations'][0] )
+				? maybe_unserialize( $meta['_backupease_failed_destinations'][0] )
+				: [];
+			$failed_destinations = is_array( $failed_destinations_raw ) ? $failed_destinations_raw : [];
+
+			// Backup type.
+			$has_db  = ! empty( $db_file );
+			$has_zip = ! empty( $zip_file );
+			if ( $has_db && $has_zip ) {
+				$type = 'full';
+			} elseif ( $has_db ) {
+				$type = 'database';
+			} else {
+				$type = 'files';
+			}
+
+			// Resolved status key.
+			if ( 'complete' === $status && empty( $failed_destinations ) ) {
+				$status_key = 'success';
+			} elseif ( 'complete' === $status ) {
+				$status_key = 'warning';
+			} else {
+				$status_key = 'failed';
+			}
+
+			// Duration.
+			$started_at   = $meta['_backupease_started_at'][0] ?? '';
+			$completed_at = $meta['_backupease_completed_at'][0] ?? '';
+
+			$duration_formatted = '—';
+			if ( $started_at && $completed_at ) {
+				$secs = max( 0, (int) strtotime( $completed_at ) - (int) strtotime( $started_at ) );
+				if ( $secs > 0 ) {
+					$mins = (int) floor( $secs / 60 );
+					$rem  = $secs % 60;
+					$duration_formatted = $mins > 0 ? $mins . 'm ' . $rem . 's' : $rem . 's';
+				}
+			}
+
+			// Size.
+			$total_size     = $db_size + $zip_size;
+			$size_formatted = $total_size > 0 ? BackupHistory::format_size( $total_size ) : '—';
+
+			// Collect unique storage slugs for filter dropdown.
+			foreach ( $storage_locations as $slug ) {
+				$storage_slugs[ $slug ] = true;
+			}
+
+			$all_backups[] = [
+				'id'                 => $post->ID,
+				'started_at'         => $started_at,
+				'type'               => $type,
+				'size_formatted'     => $size_formatted,
+				'duration_formatted' => $duration_formatted,
+				'method'             => $method,
+				'storage_locations'  => $storage_locations,
+				'status_key'         => $status_key,
+				'error'              => $error,
+				'can_download_zip'   => $has_zip && file_exists( $zip_file ),
+				'can_download_db'    => $has_db && file_exists( $db_file ),
+			];
+		}
+
+		// Stats (always unfiltered).
+		$stats = [
+			'total'      => count( $all_backups ),
+			'successful' => 0,
+			'warnings'   => 0,
+			'failed'     => 0,
+		];
+		foreach ( $all_backups as $b ) {
+			if ( 'success' === $b['status_key'] ) {
+				$stats['successful']++;
+			} elseif ( 'warning' === $b['status_key'] ) {
+				$stats['warnings']++;
+			} else {
+				$stats['failed']++;
+			}
+		}
+
+		// Storage options for dropdown (derived from actual data).
+		$storage_options = [];
+		foreach ( array_keys( $storage_slugs ) as $slug ) {
+			$storage_options[] = [
+				'slug'  => $slug,
+				'label' => $storage_labels[ $slug ] ?? ucfirst( $slug ),
+			];
+		}
+
+		// Apply filters.
+		$filtered = [];
+		foreach ( $all_backups as $b ) {
+			if ( 'all' !== $filter_type && $b['type'] !== $filter_type ) {
+				continue;
+			}
+			if ( 'all' !== $filter_status && $b['status_key'] !== $filter_status ) {
+				continue;
+			}
+			if ( 'all' !== $filter_storage && ! in_array( $filter_storage, $b['storage_locations'], true ) ) {
+				continue;
+			}
+			$filtered[] = $b;
+		}
+
+		// Paginate.
+		$total_filtered = count( $filtered );
+		$total_pages    = max( 1, (int) ceil( $total_filtered / $per_page ) );
+		$page           = min( $page, $total_pages );
+		$backups        = array_slice( $filtered, ( $page - 1 ) * $per_page, $per_page );
+
+		// Render partial.
+		ob_start();
+		// Variables used by the partial.
+		$current_page = $page; // phpcs:ignore VariableAnalysis.CodeAnalysis.VariableAnalysis.UnusedVariable
+		include BACKUPEASE_DIR . 'partials/backup-log-table.php';
+		$html = ob_get_clean();
+
+		wp_send_json_success(
+			[
+				'stats'           => $stats,
+				'html'            => $html,
+				'current_page'    => $page,
+				'total_pages'     => $total_pages,
+				'per_page'        => $per_page,
+				'total_filtered'  => $total_filtered,
+				'storage_options' => $storage_options,
+			]
+		);
 	}
 }

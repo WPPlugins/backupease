@@ -1,6 +1,7 @@
 <?php
 namespace BackupEase\Features;
 
+use BackupEase\Paths;
 use BackupEase\Plugin;
 use WP_Error;
 
@@ -14,14 +15,25 @@ final class Exclusions {
 	private static ?Exclusions $instance = null;
 
 	/**
-	 * Default exclusions that should always be excluded
+	 * Default exclusions that should always be excluded.
 	 *
-	 * @var array
+	 * Computed at runtime because the staging directory location is
+	 * derived from the uploads directory via Paths and cannot be a
+	 * class constant.
+	 *
+	 * Exposed as `public static` so it can be called both internally
+	 * via `self::get_default_exclusions()` and externally via
+	 * `Exclusions::get_instance()->get_default_exclusions()`.
+	 *
+	 * @return array
 	 */
-	private const DEFAULT_EXCLUSIONS = [
-		'wp-content/cache',
-		'wp-content/backupease-staging',
-	];
+	public static function get_default_exclusions(): array {
+		return [
+			'wp-content/cache',
+			Paths::relative_to_site_root( Paths::get_staging_dir() ),
+			Paths::relative_to_site_root( Paths::get_base_dir()['basedir'] ),
+		];
+	}
 
 	/**
 	 * Option key for tracking auto-added backup directory exclusions.
@@ -84,25 +96,16 @@ final class Exclusions {
 
 		// Add defaults if requested
 		if ( $include_defaults ) {
-			$exclusions = array_unique( array_merge( self::DEFAULT_EXCLUSIONS, $exclusions ) );
+			$exclusions = array_unique( array_merge( self::get_default_exclusions(), $exclusions ) );
 		}
 
 		return array_values( $exclusions );
 	}
 
 	/**
-	 * Get default exclusions
-	 *
-	 * @return array
-	 */
-	public function get_default_exclusions(): array {
-		return self::DEFAULT_EXCLUSIONS;
-	}
-
-	/**
 	 * Add path to exclusions
 	 *
-	 * @param string $path Path to exclude (relative to the WordPress site root)
+	 * @param string $path Path to exclude (relative to ABSPATH)
 	 *
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
@@ -154,13 +157,13 @@ final class Exclusions {
 	/**
 	 * Check if a path is excluded
 	 *
-	 * @param string $path Path to check (relative to the site root or absolute)
+	 * @param string $path Path to check (relative to ABSPATH or absolute)
 	 *
 	 * @return bool True if excluded, false otherwise
 	 */
 	public function is_excluded( string $path ): bool {
-		// Normalize path to relative (relative to the WordPress site root)
-		$relative_path = \BackupEase\Paths::relative_to_site_root( $path );
+		// Normalize path to relative
+		$relative_path = Paths::relative_to_site_root( $path );
 
 		// Get exclusions
 		$exclusions = $this->get_exclusions();
@@ -251,12 +254,12 @@ final class Exclusions {
 		return [
 			'minimal' => [
 				'label' => esc_html__( 'Minimal (Cache & Staging Only)', 'backupease' ),
-				'paths' => self::DEFAULT_EXCLUSIONS,
+				'paths' => self::get_default_exclusions(),
 			],
 			'standard' => [
 				'label' => esc_html__( 'Standard (Cache, Logs, Staging)', 'backupease' ),
 				'paths' => array_merge(
-					self::DEFAULT_EXCLUSIONS,
+					self::get_default_exclusions(),
 					[
 						'wp-content/debug.log',
 						'wp-content/uploads/wc-logs',
@@ -268,7 +271,7 @@ final class Exclusions {
 			'aggressive' => [
 				'label' => esc_html__( 'Aggressive (Exclude Common Plugin Caches)', 'backupease' ),
 				'paths' => array_merge(
-					self::DEFAULT_EXCLUSIONS,
+					self::get_default_exclusions(),
 					[
 						'wp-content/debug.log',
 						'wp-content/uploads/wc-logs',
@@ -318,11 +321,9 @@ final class Exclusions {
 		}
 
 		// Scan wp-content for top-level directories whose name contains "backup".
-		// Path is derived from wp_upload_dir() via Paths::get_content_dir() so that
-		// non-standard wp-content locations are handled correctly.
-		$detected    = [];
-		$content_dir = \BackupEase\Paths::get_content_dir();
+		$detected = [];
 
+		$content_dir = Paths::get_content_dir();
 		if ( is_dir( $content_dir ) && is_readable( $content_dir ) ) {
 			$items = scandir( $content_dir );
 			if ( is_array( $items ) ) {
@@ -334,7 +335,7 @@ final class Exclusions {
 					if (
 						is_dir( $content_dir . DIRECTORY_SEPARATOR . $item )
 						&& false !== stripos( $item, 'backup' )
-						&& ! in_array( $rel_path, self::DEFAULT_EXCLUSIONS, true )
+						&& ! in_array( $rel_path, self::get_default_exclusions(), true )
 					) {
 						$detected[] = $rel_path;
 					}
