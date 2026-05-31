@@ -71,11 +71,6 @@
 			// Start backup button
 			$( '#start-backup-btn' ).on( 'click', this.handleStartBackup.bind( this ) );
 			
-			// Toggle WP-CLI instructions
-			$( '#toggle-wpcli-instructions' ).on( 'click', function() {
-				$( '#wpcli-instructions' ).slideToggle();
-			} );
-			
 			// Toggle exclusions panel
 			$( '#toggle-exclusions' ).on( 'click', function() {
 				$( '#exclusions-panel' ).slideToggle( function() {
@@ -170,6 +165,9 @@
 			
 			// Copy file path for FTP/File Manager download
 			$( document ).on( 'click', '.backupease-copy-path', this.copyPath.bind( this ) );
+
+			// Copy per-schedule crontab snippet
+			$( document ).on( 'click', '.backupease-copy-cron', this.copyCronSnippet.bind( this ) );
 			
 			// Backup Log tab — activity log buttons (textarea section)
 			$( '#refresh-log-btn' ).on( 'click', this.loadActivityLog.bind( this ) );
@@ -3442,7 +3440,39 @@
 				BackupEase.copyLogFallback( pathText, done );
 			}
 		},
-		
+
+		/**
+		 * Copy a per-schedule crontab line to the clipboard.
+		 *
+		 * @param {Event} e Click event
+		 */
+		copyCronSnippet: function( e ) {
+			e.preventDefault();
+			const $btn = $( e.currentTarget );
+			const cronLine = $btn.data( 'cron-line' ) || '';
+
+			if( ! cronLine ) {
+				return;
+			}
+
+			const labelHtml = $btn.html();
+			const done = function() {
+				$btn.html( '<span class="dashicons dashicons-yes"></span> Copied!' );
+				setTimeout( function() {
+					$btn.html( labelHtml );
+				}, 3000 );
+			};
+
+			if( navigator.clipboard && navigator.clipboard.writeText ) {
+				navigator.clipboard.writeText( cronLine ).then( done ).catch( function() {
+					BackupEase.copyLogFallback( cronLine, done );
+				} );
+			}
+			else {
+				BackupEase.copyLogFallback( cronLine, done );
+			}
+		},
+
 		/**
 		 * Download the log file
 		 */

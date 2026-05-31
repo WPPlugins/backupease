@@ -328,7 +328,7 @@ final class BackupEngine {
 		}
 		
 		return [
-			'message' => __( 'Backup started using WP-CLI (background mode)', 'backupease' ),
+			'message' => __( 'Backup started', 'backupease' ),
 			'method'  => 'wpcli',
 			'state'   => $state,
 		];
@@ -379,7 +379,7 @@ final class BackupEngine {
 		Logger::info( 'Using PHP chunked fallback mode' );
 		
 		return [
-			'message' => __( 'Backup started using PHP fallback (chunked mode)', 'backupease' ),
+			'message' => __( 'Backup started', 'backupease' ),
 			'method'  => 'php',
 			'state'   => $state,
 		];

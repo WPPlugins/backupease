@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: backup, restore, database, migration, scheduled backups
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 2.0.0
+Stable tag: 2.1.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -18,7 +18,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 
 = Key Benefits =
 
-✓ **Intelligent Backup System** - Automatically detects WP-CLI for optimal performance with PHP fallback
+✓ **Intelligent Backup System** - Uses WP-CLI when available for the fastest backups, otherwise runs in pure PHP on any host
 ✓ **Flexible Scheduling** - Daily, weekly, or monthly automated backups at your preferred time
 ✓ **Multiple Storage Options** - Local storage and Google Drive; extensible for additional providers
 ✓ **Smart Exclusions** - Exclude unnecessary files and folders to save time and space
@@ -35,7 +35,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 - **Manual Backup**: Create on-demand backups anytime with a single click.
 - **Scheduled Backup**: Automate backups with daily, weekly, or monthly schedules.
 - **WP-CLI Support**: Leverage WP-CLI for efficient background processing on supported servers.
-- **PHP Fallback Mode**: Automatic chunked processing for servers without WP-CLI.
+- **PHP Backup Runner**: Pure-PHP chunked processing for servers without WP-CLI — no shell access required.
 - **Database Backup**: Complete MySQL database dumps with table-by-table processing.
 - **File Backup**: Comprehensive file archiving with ZIP compression.
 
@@ -106,7 +106,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 4. Set up scheduled backups if desired
 5. Configure email notifications for scheduled backups
 
-**Important:** The plugin will automatically detect if WP-CLI is available on your server. If WP-CLI is not available, BackupEase will use PHP fallback mode with chunked processing.
+**Important:** The plugin will automatically detect if WP-CLI is available on your server. If WP-CLI is not available, BackupEase runs backups in pure PHP using chunked processing — no shell access required.
 
 == Important Disclaimer ==
 
@@ -122,8 +122,8 @@ This plugin creates backups of your WordPress installation. While we strive to m
 
 Different server configurations may affect the plugin's functionality:
 
-* **WP-CLI**: Best performance requires WP-CLI and shell_exec function enabled
-* **PHP Fallback**: Works on all servers but may take longer for large sites
+* **WP-CLI (optional)**: Faster backups for HTTP-initiated runs require WP-CLI plus the shell_exec function. Driving WP-CLI from system cron requires only SSH access.
+* **PHP Backup Runner**: Works on every server, no shell access required. May take longer for very large sites.
 * **Shared Hosting**: May have restrictions on execution time and memory
 * **Storage Space**: Ensure adequate disk space for backup files
 * **.htaccess**: Some features may require Apache or compatible web servers
@@ -160,7 +160,7 @@ This plugin connects to Google Drive (an external service) only when you explici
 == Frequently Asked Questions ==
 
 = Do I need WP-CLI to use BackupEase? =
-No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available and uses it for optimal performance. If WP-CLI is not available, the plugin uses PHP fallback mode with chunked processing.
+No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available and uses it for optimal performance when backups are triggered from the admin UI. If WP-CLI is not available, the plugin runs backups in pure PHP using chunked processing — no shell access required. SSH-equipped users can also paste the per-schedule crontab line shown in the Scheduled Backups tab to drive `wp backupease run` directly from system cron, bypassing PHP request timeouts entirely.
 
 = How long does a backup take? =
 Backup time depends on your site size and server resources. Small sites (< 1GB) typically complete in minutes. Large sites may take longer. The aggressiveness setting controls how intensive the backup process is.
@@ -219,6 +219,14 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 6. Settings
 
 == Changelog ==
+
+= 2.1.0 =
+- Added: Every scheduled backup now shows a ready-to-paste cron line. If you have SSH access to your server, you can run any backup schedule straight from your server's crontab — no PHP timeouts to worry about.
+- Added: A new WP-CLI flag, `wp backupease run --schedule=<id>`, runs any saved schedule from the command line.
+- Improved: Smarter auto-detection of leftover folders from other backup and migration plugins (UpdraftPlus, Duplicator, BlogVault, WP Time Capsule, WPvivid, All-in-One WP Migration). They show up pre-excluded in your exclusions list so they don't bloat your backups — un-check any of them if you want a fully comprehensive backup.
+- Improved: Friendlier wording when WP-CLI isn't installed. Backups still run reliably in pure PHP — that's a normal, supported setup, not a fallback.
+- Improved: The "How to enable WP-CLI" guide is tucked into an "Advanced" section so it stays out of the way until you need it.
+- Updated: Translations template.
 
 = 2.0.0 =
 - Redesign release: Brand-new dark-theme admin UI with the "moss" accent palette across the Dashboard, Manual Backup, Scheduled Backups, Backup Log, License, and Settings tabs.

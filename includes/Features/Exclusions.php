@@ -305,13 +305,17 @@ final class Exclusions {
 
 		return $this->set_exclusions( $presets[ $preset_key ]['paths'] );
 	}
-
+	
 	/**
-	 * Auto-detect and add wp-content subdirectories containing "backup" to exclusions.
+	 * Auto-detect and add wp-content subdirectories that look like leftover
+	 * backup / migration plugin folders to the user's exclusions list.
 	 *
-	 * Scans wp-content for top-level directories whose name contains "backup" and
-	 * adds any newly discovered ones to the user's exclusions list. Directories the
-	 * user has since removed from the list are not re-added.
+	 * Scans wp-content for top-level directories whose name matches any of a
+	 * known set of backup-tool slug substrings (case-insensitive) and adds any
+	 * newly discovered ones to the user's exclusions. Detected entries are
+	 * surfaced in the exclusions UI so the admin can un-exclude them if they
+	 * want a full backup. Directories the user has since removed from the
+	 * list are not re-added.
 	 *
 	 * @return void
 	 */
@@ -319,50 +323,87 @@ final class Exclusions {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-
-		// Scan wp-content for top-level directories whose name contains "backup".
-		$detected = [];
-
-		$content_dir = Paths::get_content_dir();
-		if ( is_dir( $content_dir ) && is_readable( $content_dir ) ) {
-			$items = scandir( $content_dir );
-			if ( is_array( $items ) ) {
-				foreach ( $items as $item ) {
-					if ( '.' === $item || '..' === $item ) {
-						continue;
-					}
-					$rel_path = 'wp-content/' . $item;
-					if (
-						is_dir( $content_dir . DIRECTORY_SEPARATOR . $item )
-						&& false !== stripos( $item, 'backup' )
-						&& ! in_array( $rel_path, self::get_default_exclusions(), true )
-					) {
-						$detected[] = $rel_path;
-					}
+		
+		/**
+		 * Case-insensitive substrings matched against top-level wp-content
+		 * directory names. Each entry targets a known backup, migration, or
+		 * staging plugin that leaves heavyweight folders behind:
+		 *
+		 *  - backup           BackupEase, BackupBuddy / Solid Backups,
+		 *                     ai1wm-backups, wpvividbackups, generic "backups"
+		 *  - updraft          UpdraftPlus -> wp-content/updraft
+		 *  - dup-installer    Duplicator installer leftovers
+		 *  - bv-tmp           BlogVault temp / staging
+		 *  - wp-time-capsule  WP Time Capsule snapshots
+		 *  - wpvivid          WPvivid bare folders not caught by "backup"
+		 *  - migrate          All-in-One WP Migration / generic migration dirs
+		 */
+		$known_patterns = [
+			'backup',
+			'updraft',
+			'dup-installer',
+			'bv-tmp',
+			'wp-time-capsule',
+			'wpvivid',
+			'migrate',
+		];
+		
+		$detected           = [];
+		$default_exclusions = self::get_default_exclusions();
+		$content_dir        = Paths::get_content_dir();
+		
+		if ( ! is_dir( $content_dir ) || ! is_readable( $content_dir ) ) {
+			return;
+		}
+		
+		$items = scandir( $content_dir );
+		if ( ! is_array( $items ) ) {
+			return;
+		}
+		
+		foreach ( $items as $item ) {
+			if ( '.' === $item || '..' === $item ) {
+				continue;
+			}
+			
+			if ( ! is_dir( $content_dir . DIRECTORY_SEPARATOR . $item ) ) {
+				continue;
+			}
+			
+			$rel_path = 'wp-content/' . $item;
+			
+			if ( in_array( $rel_path, $default_exclusions, true ) ) {
+				continue;
+			}
+			
+			foreach ( $known_patterns as $pattern ) {
+				if ( false !== stripos( $item, $pattern ) ) {
+					$detected[] = $rel_path;
+					break;
 				}
 			}
 		}
-
+		
 		if ( empty( $detected ) ) {
 			return;
 		}
-
+		
 		// Dirs previously auto-detected (used to respect user removals).
 		$tracked = get_option( self::AUTO_EXCLUDED_DIRS_OPTION, [] );
 		if ( ! is_array( $tracked ) ) {
 			$tracked = [];
 		}
-
+		
 		// Current user-saved exclusions (not merged with hard-coded defaults).
 		$settings   = Plugin::get_settings();
 		$exclusions = $settings['exclusions'] ?? [];
 		if ( ! is_array( $exclusions ) ) {
 			$exclusions = [];
 		}
-
+		
 		$exclusions_changed = false;
 		$tracking_changed   = false;
-
+		
 		foreach ( $detected as $dir ) {
 			if ( in_array( $dir, $exclusions, true ) ) {
 				// Already excluded — ensure it is recorded in the tracking list.
@@ -372,24 +413,24 @@ final class Exclusions {
 				}
 				continue;
 			}
-
+			
 			// Previously tracked but no longer in exclusions: user removed it — respect that.
 			if ( in_array( $dir, $tracked, true ) ) {
 				continue;
 			}
-
+			
 			// First time seeing this dir: add it to exclusions and tracking.
 			$exclusions[]       = $dir;
 			$tracked[]          = $dir;
 			$exclusions_changed = true;
 			$tracking_changed   = true;
 		}
-
+		
 		if ( $exclusions_changed ) {
 			$settings['exclusions'] = array_values( array_unique( $exclusions ) );
 			update_option( 'backupease_settings', $settings );
 		}
-
+		
 		if ( $tracking_changed ) {
 			update_option( self::AUTO_EXCLUDED_DIRS_OPTION, array_values( array_unique( $tracked ) ) );
 		}

@@ -917,13 +917,19 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     color: var(--be-danger-2);
 }
 
-.backupease-admin-page  #move-files-right-btn-schedule,
-.backupease-admin-page  #move-files-left-btn-schedule,
-.backupease-admin-page  #move-files-right-btn,
-.backupease-admin-page  #move-files-left-btn {
+.backupease-admin-page #move-files-right-btn-schedule,
+.backupease-admin-page #move-files-left-btn-schedule,
+.backupease-admin-page #move-files-right-btn,
+.backupease-admin-page #move-files-left-btn {
     border-radius: 9px;
 }
 
+.backupease-admin-page #move-files-right-btn-schedule > span.dashicons,
+.backupease-admin-page #move-files-left-btn-schedule > span.dashicons,
+.backupease-admin-page #move-files-right-btn > span.dashicons,
+.backupease-admin-page #move-files-left-btn > span.dashicons {
+    color: var(--be-ink);
+}
 
 /* ─────────────────────────────────────────────────────
    Form components
@@ -1989,7 +1995,7 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     border-radius: 11px;
     padding: 12px 16px;
     box-shadow: none;
-    margin: 16px;
+    margin: 16px 0;
 }
 
 .backupease-admin-page .notice-success {
@@ -2631,6 +2637,87 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
 .backupease-admin-page .act-btn.danger:hover {
     background: rgba(248, 113, 113, 0.1);
     border-color: var(--be-rust, #f87171);
+}
+
+.backupease-admin-page .schedule-cron-snippet {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--be-line);
+}
+
+.backupease-admin-page .schedule-cron-snippet > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    color: var(--be-muted);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+}
+
+.backupease-admin-page .schedule-cron-snippet > summary::-webkit-details-marker {
+    display: none;
+}
+
+.backupease-admin-page .schedule-cron-snippet > summary svg {
+    width: 12px;
+    height: 12px;
+}
+
+.backupease-admin-page .schedule-cron-snippet[open] > summary {
+    color: var(--be-ink-2);
+}
+
+.backupease-admin-page .schedule-cron-help {
+    margin: 8px 0 6px 0;
+    font-size: 12px;
+    color: var(--be-muted);
+}
+
+.backupease-admin-page .schedule-cron-snippet-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.backupease-admin-page .schedule-cron-code {
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--be-surface-2);
+    border: 1px solid var(--be-line);
+    border-radius: 6px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    color: var(--be-ink-2);
+    overflow-x: auto;
+    white-space: pre;
+}
+
+.backupease-admin-page .schedule-cron-code code {
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+}
+
+.backupease-admin-page .schedule-cron-caveat {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--be-muted-2);
+}
+
+.backupease-admin-page details.backupease-wpcli-advanced {
+    margin-top: 8px;
+}
+
+.backupease-admin-page details.backupease-wpcli-advanced > summary {
+    cursor: pointer;
+    color: var(--be-ink-2);
+    font-weight: 600;
 }
 
 @media (max-width: 640px) {

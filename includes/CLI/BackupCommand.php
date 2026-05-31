@@ -6,6 +6,7 @@ use BackupEase\BackupEngine;
 use BackupEase\Paths;
 use BackupEase\Backup\DatabaseDumper;
 use BackupEase\Backup\ArchiveBuilder;
+use BackupEase\Features\Scheduler;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -35,41 +36,76 @@ class BackupCommand {
 	 * default: local
 	 * ---
 	 *
+	 * [--schedule=<id>]
+	 * : Run a saved schedule by id (sched_xxxxxxxx). When set, the schedule's
+	 * stored content type, storage destinations, and per-schedule exclusions
+	 * override --database-only / --files-only / --storage.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp backupease run
 	 *     wp backupease run --database-only
 	 *     wp backupease run --storage=googledrive
+	 *     wp backupease run --schedule=sched_abc12345
 	 *
 	 * @when after_wp_load
 	 */
 	public function run( $args, $assoc_args ) {
-		$database_only = isset( $assoc_args['database-only'] );
-		$files_only    = isset( $assoc_args['files-only'] );
-		$storage       = $assoc_args['storage'] ?? 'local';
-
-		WP_CLI::log( 'BackupEase: Starting backup process...' );
+		$schedule_id = isset( $assoc_args['schedule'] ) ? (string) $assoc_args['schedule'] : '';
+		$trigger     = 'manual';
+		$options     = [];
 
 		$engine = BackupEngine::get_instance();
 		$config = $engine->get_aggressiveness_config();
 
-		// Derive start_backup() parameters from CLI flags
-		$include_db    = ! $files_only;
-		$include_files = ! $database_only;
+		if ( '' !== $schedule_id ) {
+			// Schedule-driven run: hydrate every backup parameter from the saved entry.
+			$schedule = Scheduler::get_instance()->get_schedule( $schedule_id );
 
-		$storage_destinations = [];
-		foreach ( explode( ',', $storage ) as $s ) {
-			$s = trim( $s );
-			if ( ! empty( $s ) ) {
-				$storage_destinations[] = $s;
+			if ( null === $schedule ) {
+				WP_CLI::error( sprintf( 'Schedule "%s" not found in backupease_schedules.', $schedule_id ) );
 			}
-		}
-		if ( empty( $storage_destinations ) ) {
-			$storage_destinations = [ 'local' ];
+
+			$include_db           = ! empty( $schedule['include_db'] );
+			$include_files        = ! empty( $schedule['include_files'] );
+			$storage_destinations = ! empty( $schedule['storage_destinations'] ) ? (array) $schedule['storage_destinations'] : [ 'local' ];
+
+			if ( ! $include_db && ! $include_files ) {
+				WP_CLI::error( sprintf( 'Schedule "%s" has neither database nor files selected — nothing to back up.', $schedule['name'] ?? $schedule_id ) );
+			}
+
+			$trigger = 'scheduled';
+			$options = [
+				'exclusions'      => isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [],
+				'excluded_tables' => isset( $schedule['excluded_tables'] ) ? (array) $schedule['excluded_tables'] : [],
+				'schedule_id'     => $schedule_id,
+			];
+
+			WP_CLI::log( sprintf( 'BackupEase: Starting scheduled backup "%s" (id %s)...', $schedule['name'] ?? $schedule_id, $schedule_id ) );
+		} else {
+			$database_only = isset( $assoc_args['database-only'] );
+			$files_only    = isset( $assoc_args['files-only'] );
+			$storage       = $assoc_args['storage'] ?? 'local';
+
+			WP_CLI::log( 'BackupEase: Starting backup process...' );
+
+			$include_db    = ! $files_only;
+			$include_files = ! $database_only;
+
+			$storage_destinations = [];
+			foreach ( explode( ',', $storage ) as $s ) {
+				$s = trim( $s );
+				if ( ! empty( $s ) ) {
+					$storage_destinations[] = $s;
+				}
+			}
+			if ( empty( $storage_destinations ) ) {
+				$storage_destinations = [ 'local' ];
+			}
 		}
 
 		// Start backup
-		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files );
+		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, $trigger, '', $options );
 
 		if ( is_wp_error( $result ) ) {
 			WP_CLI::error( $result->get_error_message() );
