@@ -355,7 +355,7 @@ final class Scheduler {
 		}
 
 		if ( empty( $schedule['enabled'] ) ) {
-			\BackupEase\Logger::info( sprintf( 'Schedule "%s" cron fired while disabled — skipping', $schedule['name'] ?? $id ) );
+			\BackupEase\Logger::info( sprintf( 'Schedule "%s" cron fired while disabled - skipping', $schedule['name'] ?? $id ) );
 
 			return;
 		}
@@ -368,7 +368,7 @@ final class Scheduler {
 
 		// Safety: never run a backup that excludes both content types.
 		if ( ! $include_db && ! $include_files ) {
-			\BackupEase\Logger::warning( sprintf( 'Schedule "%s" has no content selected — skipping run', $schedule['name'] ?? $id ) );
+			\BackupEase\Logger::warning( sprintf( 'Schedule "%s" has no content selected - skipping run', $schedule['name'] ?? $id ) );
 
 			return;
 		}
@@ -400,7 +400,7 @@ final class Scheduler {
 	// ─────────────────────────────────────────────────────
 
 	/**
-	 * Legacy hook handler — only fires if a stale event survived migration.
+	 * Legacy hook handler - only fires if a stale event survived migration.
 	 *
 	 * @return void
 	 */
@@ -509,7 +509,7 @@ final class Scheduler {
 			if ( false !== strpos( $path, '..' ) ) {
 				continue;
 			}
-			// Reject absolute paths — exclusions are relative to ABSPATH.
+			// Reject absolute paths - exclusions are relative to ABSPATH.
 			if ( '/' === substr( $path, 0, 1 ) || preg_match( '#^[A-Za-z]:[\\\\/]#', $path ) ) {
 				continue;
 			}
@@ -517,7 +517,7 @@ final class Scheduler {
 		}
 		$excluded_files = array_values( array_unique( $excluded_files ) );
 
-		// Per-schedule excluded DB tables. Don't intersect against `SHOW TABLES` here —
+		// Per-schedule excluded DB tables. Don't intersect against `SHOW TABLES` here -
 		// table list might be momentarily stale; the dump phase will silently ignore unknown names.
 		$raw_excluded_tables = isset( $data['excluded_tables'] ) ? (array) $data['excluded_tables'] : [];
 		$excluded_tables     = [];

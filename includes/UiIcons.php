@@ -12,7 +12,7 @@
  *
  * Each method returns a complete <svg> string with a fixed stroke style
  * (width 1.8, round caps + joins) and `viewBox="0 0 24 24"`. Output is
- * already safe to print — no untrusted data is interpolated.
+ * already safe to print - no untrusted data is interpolated.
  *
  * To add a new icon, add an entry to the {@see self::map()} array.
  *
@@ -40,7 +40,7 @@ class UiIcons {
 	/**
 	 * Return the icon name => inner-SVG markup map.
 	 *
-	 * Inner markup only — the wrapping <svg> is added in {@see self::get()}
+	 * Inner markup only - the wrapping <svg> is added in {@see self::get()}
 	 * so every icon shares the same stroke style and viewBox.
 	 *
 	 * @return array<string, string>
@@ -105,7 +105,7 @@ class UiIcons {
 	 * Render the named icon's <svg> markup.
 	 *
 	 * Returns an empty string when the name is unknown so callers never
-	 * print a stray opening tag. Output is safe to echo — the inner markup
+	 * print a stray opening tag. Output is safe to echo - the inner markup
 	 * is a static literal and the optional class is escaped.
 	 *
 	 * @param string $name Icon name (see {@see self::map()} keys).

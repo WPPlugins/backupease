@@ -63,8 +63,8 @@ class GoogleDriveAPI {
 
 		if ( isset( $data['error'] ) ) {
 			return new WP_Error(
-				'token_exchange_failed',
-				$data['error_description'] ?? $data['error']
+				$data['error'],
+				$this->translate_google_error( $data['error'], $data['error_description'] ?? '' )
 			);
 		}
 
@@ -103,8 +103,8 @@ class GoogleDriveAPI {
 
 		if ( isset( $data['error'] ) ) {
 			return new WP_Error(
-				'token_refresh_failed',
-				$data['error_description'] ?? $data['error']
+				$data['error'],
+				$this->translate_google_error( $data['error'], $data['error_description'] ?? '' )
 			);
 		}
 
@@ -112,6 +112,41 @@ class GoogleDriveAPI {
 		$this->access_token = $data['access_token'];
 
 		return $data;
+	}
+
+	/**
+	 * Translate a raw Google OAuth error code into a human-readable message.
+	 *
+	 * Google returns terse machine-readable codes (invalid_client,
+	 * redirect_uri_mismatch, access_denied, invalid_grant, etc.) which end up
+	 * surfaced to site admins during setup. This map converts them into
+	 * actionable guidance that tells the admin exactly what to check.
+	 *
+	 * The original code is preserved as the {@see WP_Error} code so logs and
+	 * telemetry can still correlate on it.
+	 *
+	 * @param string $error_code        Machine-readable code from Google's response body.
+	 * @param string $error_description Optional human description from Google (used as fallback).
+	 *
+	 * @return string Translated, escaped message safe to display in admin UI.
+	 */
+	private function translate_google_error( string $error_code, string $error_description = '' ): string {
+		$map = [
+			'invalid_client'        => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
+			'redirect_uri_mismatch' => esc_html__( 'The redirect URI in Google Cloud does not match this site. Copy the URI shown in Step 4 and paste it into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
+			'access_denied'         => esc_html__( 'You cancelled the Google consent screen. Click Connect again and choose Allow.', 'backupease' ),
+			'admin_policy_enforced' => esc_html__( 'Your Google Workspace administrator has restricted Drive API access. Contact your admin to grant permission.', 'backupease' ),
+			'invalid_grant'         => esc_html__( 'The authorization code has expired or has already been used. Click Connect again to start over.', 'backupease' ),
+			'unauthorized_client'   => esc_html__( 'Your OAuth Client is not authorized to use this grant type. Recreate the OAuth Client in Google Cloud as type "Web application".', 'backupease' ),
+			'invalid_scope'         => esc_html__( 'The requested Drive scope is not enabled. Enable the Drive API in your Google Cloud project.', 'backupease' ),
+			'invalid_request'       => esc_html__( 'The request to Google was malformed. This usually means the redirect URI in Google Cloud has a typo. Re-copy it from Step 4.', 'backupease' ),
+		];
+
+		if ( isset( $map[ $error_code ] ) ) {
+			return $map[ $error_code ];
+		}
+
+		return '' !== $error_description ? $error_description : $error_code;
 	}
 
 	/**
@@ -272,19 +307,21 @@ class GoogleDriveAPI {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $handle );
 
-		$chunk_end = min( $offset + $chunk_size - 1, $file_size - 1 );
+		// Capture the length before freeing $chunk; it is needed again in the 308 fallback below.
+		$chunk_length = strlen( $chunk );
+		$chunk_end    = min( $offset + $chunk_size - 1, $file_size - 1 );
 
 		$response = wp_remote_request( $upload_url, [
 			'method'  => 'PUT',
 			'headers' => [
-				'Content-Length' => strlen( $chunk ),
+				'Content-Length' => $chunk_length,
 				'Content-Range'  => "bytes {$offset}-{$chunk_end}/{$file_size}",
 			],
 			'body'    => $chunk,
 			'timeout' => 300,
 		] );
 
-		// Free the chunk buffer immediately — wp_remote_request already has its own copy.
+		// Free the chunk buffer immediately - wp_remote_request already has its own copy.
 		unset( $chunk );
 
 		if ( is_wp_error( $response ) ) {
@@ -297,7 +334,7 @@ class GoogleDriveAPI {
 		if ( 308 === $status_code ) {
 			$range = wp_remote_retrieve_header( $response, 'range' );
 			preg_match( '/bytes=0-(\d+)/', $range, $matches );
-			$uploaded_bytes = isset( $matches[1] ) ? (int) $matches[1] + 1 : $offset + strlen( $chunk );
+			$uploaded_bytes = isset( $matches[1] ) ? (int) $matches[1] + 1 : $offset + $chunk_length;
 
 			return [
 				'complete' => false,
@@ -392,7 +429,7 @@ class GoogleDriveAPI {
 			$data    = json_decode( $body, true );
 			$message = $data['error']['message'] ?? __( 'Delete failed', 'backupease' );
 
-			// 404 Not Found / 410 Gone — file is already absent from Google Drive,
+			// 404 Not Found / 410 Gone - file is already absent from Google Drive,
 			// callers can treat this as a successful deletion.
 			if ( 404 === $status_code || 410 === $status_code ) {
 				return new WP_Error( 'not_found', $message, [ 'status' => $status_code ] );

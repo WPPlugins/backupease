@@ -2,12 +2,12 @@
  * BackupEase Global Styles
  *
  * Loaded on every WP-admin page (not only the plugin's own page).
- * Keep this stylesheet small — it touches global WP chrome.
+ * Keep this stylesheet small - it touches global WP chrome.
  */
 
 
-/* Sidebar menu icon — keep it crisp on the moss-tinted hover state. */
-.toplevel_page_backupease .wp-menu-image img {
+/* Sidebar menu icon - keep it crisp on the moss-tinted hover state. */
+#adminmenu .toplevel_page_backupease .wp-menu-image img {
 	max-width: 22px;
 	max-height: 22px;
 	padding: 6px 0 0 0 !important;

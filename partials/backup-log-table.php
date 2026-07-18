@@ -44,7 +44,7 @@ if ( empty( $backups ) ) {
 } else {
 	foreach ( $backups as $backupease_backup ) {
 		$backupease_ts       = ! empty( $backupease_backup['started_at'] ) ? strtotime( $backupease_backup['started_at'] ) : 0;
-		$backupease_date_str = $backupease_ts ? date_i18n( 'M j, Y', $backupease_ts ) : '—';
+		$backupease_date_str = $backupease_ts ? date_i18n( 'M j, Y', $backupease_ts ) : '-';
 		$backupease_time_str = $backupease_ts ? date_i18n( 'g:i a', $backupease_ts ) : '';
 
 		$backupease_type_label   = $backupease_type_labels[ $backupease_backup['type'] ] ?? esc_html__( 'Full', 'backupease' );
@@ -52,7 +52,7 @@ if ( empty( $backups ) ) {
 
 		// Status pill class + label.
 		$backupease_status_class = 'pill-muted';
-		$backupease_status_label = '—';
+		$backupease_status_label = '-';
 		if ( 'success' === $backupease_backup['status_key'] ) {
 			$backupease_status_class = 'pill-success';
 			$backupease_status_label = '&#10003; ' . __( 'Success', 'backupease' );
@@ -64,7 +64,7 @@ if ( empty( $backups ) ) {
 			$backupease_status_label = '&#10007; ' . __( 'Failed', 'backupease' );
 		}
 
-		// Build download URL — prefer ZIP, fall back to DB.
+		// Build download URL - prefer ZIP, fall back to DB.
 		$backupease_download_url = '';
 		if ( $backupease_backup['can_download_zip'] ) {
 			$backupease_download_url = add_query_arg(

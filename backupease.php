@@ -3,21 +3,21 @@
  * Plugin Name: BackupEase
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.
- * Version: 2.1.0
+ * Version: 2.2.0
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: backupease
  * Domain Path: /languages
- * Requires at least: 5.0
+ * Requires at least: 5.3
  * Requires PHP: 7.4
  */
 
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.1.0' );
+define( 'BACKUPEASE_VERSION', '2.2.0' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );

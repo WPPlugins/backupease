@@ -155,7 +155,7 @@ class ServerCapabilities {
 
 		return [
 			'functions'               => $functions,
-			// WP-CLI's `wp db export` uses exec() — it fails if exec() is disabled.
+			// WP-CLI's `wp db export` uses exec() - it fails if exec() is disabled.
 			'wpcli_db_dump_supported' => $functions['exec'],
 			'detected_at'             => time(),
 		];

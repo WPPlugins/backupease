@@ -106,13 +106,15 @@ final class BackupEngine {
 
 		// Resolve effective exclusions for this run.
 		// If $options['exclusions'] is provided (even as an empty array), it REPLACES the global list.
-		// DEFAULT_EXCLUSIONS (cache, staging dir) are always merged in for safety.
+		// DEFAULT_EXCLUSIONS (cache, staging dir, base upload dir) are always merged in for safety,
+		// on both the per-schedule and the manual/global path.
+		$default_exclusions = Features\Exclusions::get_instance()->get_default_exclusions();
 		if ( array_key_exists( 'exclusions', $options ) ) {
-			$default_exclusions = Features\Exclusions::get_instance()->get_default_exclusions();
-			$exclusions         = array_values( array_unique( array_merge( $default_exclusions, (array) $options['exclusions'] ) ) );
+			$exclusions = array_merge( $default_exclusions, (array) $options['exclusions'] );
 		} else {
-			$exclusions = $settings['exclusions'] ?? [];
+			$exclusions = array_merge( $default_exclusions, (array) ( $settings['exclusions'] ?? [] ) );
 		}
+		$exclusions = array_values( array_unique( $exclusions ) );
 
 		// Resolve effective excluded tables similarly.
 		if ( array_key_exists( 'excluded_tables', $options ) ) {
@@ -190,7 +192,7 @@ final class BackupEngine {
 		$state['progress'] = 5;
 		$this->save_state( $state );
 		
-		// Get WP-CLI path — resolve bare 'wp' to an absolute path so the webserver's
+		// Get WP-CLI path - resolve bare 'wp' to an absolute path so the webserver's
 		// shell (which has a stripped PATH) can actually find the binary.
 		$wpcli_path = Plugin::get_settings( 'wpcli_path' ) ? : 'wp';
 
@@ -291,7 +293,7 @@ final class BackupEngine {
 		
 		// On Windows, `start /B` launches the process in the background and produces no output,
 		// so shell_exec correctly returns NULL even on success. Do NOT use proc_open as a
-		// fallback on Windows — it would launch a second concurrent run_background process,
+		// fallback on Windows - it would launch a second concurrent run_background process,
 		// causing duplicate backup history entries.
 		if ( null === $exec_result && ! $is_windows && function_exists( 'proc_open' ) ) {
 			$descriptorspec = [
@@ -318,7 +320,7 @@ final class BackupEngine {
 		
 		// On Windows, treat null from shell_exec as a successful background launch
 		// (start /B never writes to stdout). On other platforms, null means both
-		// launch methods failed — fall back to PHP chunked mode.
+		// launch methods failed - fall back to PHP chunked mode.
 		if ( null === $exec_result && ! $is_windows ) {
 			Logger::warning( 'WP-CLI launch failed (shell_exec and proc_open both unavailable). Falling back to PHP mode.' );
 			$state['use_wpcli'] = false;
@@ -418,7 +420,7 @@ final class BackupEngine {
 				$this->save_state( $state );
 
 				$dumper  = new Backup\DatabaseDumper();
-				$db_file = $this->staging_dir . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+				$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 				$result  = $dumper->start_dump( $db_file, true ); // Force PHP fallback for process_all()
 
 				if ( is_wp_error( $result ) ) {
@@ -433,8 +435,13 @@ final class BackupEngine {
 				}
 
 				Logger::info( 'Database dump complete' );
-				$state['db_file']  = $db_file;
-				$state['progress'] = 35;
+				$state['db_file']        = $db_file;
+				// Persist the dump size so the frontend can emit a reliable
+				// "Database exported (N tables, size)" line. process_all() already set
+				// db_tables_total/db_tables_excluded on $state (by reference).
+				$state['db_bytes']       = file_exists( $db_file ) ? (int) @filesize( $db_file ) : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$state['db_tables_done'] = (int) ( $state['db_tables_total'] ?? 0 );
+				$state['progress']       = 35;
 				$this->save_state( $state );
 			}
 
@@ -457,7 +464,7 @@ final class BackupEngine {
 
 				/** @var Backup\CompressionInterface $builder */
 				$builder  = apply_filters( 'backupease_make_archive_builder', new Backup\ArchiveBuilder(), $settings );
-				$zip_file = $this->staging_dir . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
+				$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
 
 				$state['zip_file'] = $zip_file;
 				$this->save_state( $state );
@@ -599,7 +606,7 @@ final class BackupEngine {
 				$result = $state;
 		}
 		
-		// Fire action when a backup step results in an error — allow Pro/extensions to react
+		// Fire action when a backup step results in an error - allow Pro/extensions to react
 		if ( is_array( $result ) && self::STATE_ERROR === ( $result['status'] ?? '' ) ) {
 			do_action( 'backupease_backup_failed', $result['error'] ?? '', $result );
 		}
@@ -622,7 +629,7 @@ final class BackupEngine {
 			$dumper->restore_state( $state['dumper_state'] );
 		} else {
 			// Start new dump
-			$db_file = $this->staging_dir . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+			$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 			$result  = $dumper->start_dump( $db_file );
 			
 			if ( is_wp_error( $result ) ) {
@@ -635,7 +642,12 @@ final class BackupEngine {
 			}
 			
 			Logger::info( 'Database dump started: ' . basename( $db_file ) );
-			$state['db_file'] = $db_file;
+			$state['db_file']            = $db_file;
+			// Persist the table manifest so the live log can show the table list and
+			// counts, and name the excluded tables for verification.
+			$state['db_tables_total']    = $dumper->get_table_count();
+			$state['db_tables_excluded'] = $dumper->get_excluded_applied();
+			$state['db_tables_done']     = 0;
 		}
 		
 		// Process chunk
@@ -647,12 +659,20 @@ final class BackupEngine {
 			$state['error']  = $result->get_error_message();
 		} elseif ( ! empty( $result['complete'] ) ) {
 			Logger::info( 'Database dump complete' );
-			// Database dump complete — move to zipping or directly to uploading
+			// Record the dump size persistently so the frontend can emit a reliable
+			// "Database exported (N tables, size)" line even on a fast DB (the old
+			// transient phase milestone was overwritten before the SSE poll sampled it).
 			unset( $state['dumper_state'] );
+			$state['db_bytes']       = ! empty( $state['db_file'] ) && file_exists( $state['db_file'] )
+				? (int) @filesize( $state['db_file'] ) // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				: 0;
+			$state['db_tables_done'] = (int) ( $state['db_tables_total'] ?? 0 );
+			$state['progress']       = $this->smooth_progress( 35, $state['progress'] ?? 0 );
+			$this->save_state( $state );
+
 			if ( $state['include_files'] ?? true ) {
-				$state['status']   = self::STATE_ZIPPING;
-				$state['phase']    = __( 'Starting file archive...', 'backupease' );
-				$state['progress'] = $this->smooth_progress( 35, $state['progress'] ?? 0 );
+				$state['status'] = self::STATE_ZIPPING;
+				$state['phase']  = __( 'Starting file archive...', 'backupease' );
 			} else {
 				$state['status']   = self::STATE_UPLOADING;
 				$state['phase']    = __( 'Starting upload...', 'backupease' );
@@ -660,9 +680,12 @@ final class BackupEngine {
 			}
 		} else {
 			// Continue dumping
-			$state['phase']        = $result['message'] ?? __( 'Dumping database...', 'backupease' );
-			$state['progress']     = $this->smooth_progress( 5 + ( $result['progress'] * 0.3 ), $state['progress'] ?? 0 ); // 5-35% range
-			$state['dumper_state'] = $dumper->get_state();
+			$state['phase']          = $result['message'] ?? __( 'Exporting database…', 'backupease' );
+			$state['progress']       = $this->smooth_progress( 5 + ( $result['progress'] * 0.3 ), $state['progress'] ?? 0 ); // 5-35% range
+			if ( isset( $result['tables_done'] ) ) {
+				$state['db_tables_done'] = (int) $result['tables_done'] + 1;
+			}
+			$state['dumper_state']   = $dumper->get_state();
 		}
 		
 		$this->save_state( $state );
@@ -687,7 +710,7 @@ final class BackupEngine {
 			$builder->restore_state( $state['builder_state'] );
 		} else {
 			// Start new archive
-			$zip_file = $this->staging_dir . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
+			$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
 			// Prefer per-run exclusions persisted to state (set by start_backup);
 			// fall back to global settings for legacy state files without the key.
 			$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
@@ -769,7 +792,7 @@ final class BackupEngine {
 			$state['uploads_complete'] = [];
 		}
 
-		// Build upload slot map once — divides the 75-100% band evenly across all remote file uploads.
+		// Build upload slot map once - divides the 75-100% band evenly across all remote file uploads.
 		if ( ! isset( $state['upload_slot_map'] ) ) {
 			$state['upload_slot_map'] = $this->build_upload_slot_map( $state );
 			$this->save_state( $state );
@@ -783,7 +806,7 @@ final class BackupEngine {
 			}
 			
 			if ( 'local' === $destination ) {
-				// Local storage — files already exist locally, no upload needed.
+				// Local storage - files already exist locally, no upload needed.
 				$state['uploads_complete'][] = 'local';
 				$state['phase']              = __( 'Uploaded to local storage', 'backupease' );
 				// Only advance to 100% when local is the only destination (no remote slots).
@@ -883,16 +906,43 @@ final class BackupEngine {
 			// Determine if this is a partial success (has both successful and failed)
 			$has_failures = ! empty( $state['failed_destinations'] );
 
+			// Total failure: at least one destination was requested but NONE succeeded.
+			// Reporting this as "complete" would tell the user the backup was stored when
+			// nothing was. Mark it as an error so the failure path / notifications fire.
+			if ( $total_destinations > 0 && 0 === $uploads_count ) {
+				$failed_list = implode( ', ', $state['failed_destinations'] ?? [] );
+				Logger::error( 'Backup failed: all upload destinations failed (' . $failed_list . ')' );
+
+				$state['status'] = self::STATE_ERROR;
+				$state['error']  = sprintf(
+					/* translators: %s: comma-separated list of failed storage destinations */
+					__( 'All upload destinations failed: %s. The backup was not stored.', 'backupease' ),
+					$failed_list
+				);
+				$state['phase']        = __( 'Backup failed', 'backupease' );
+				$state['completed_at'] = wp_date( 'Y-m-d H:i:s' );
+				$this->save_state( $state );
+
+				// Do not clean up local temp files - they may be needed for a retry.
+				return $state;
+			}
+
 			if ( $has_failures ) {
 				Logger::warning( 'Backup completed with some upload failures: ' . implode( ', ', $state['failed_destinations'] ) );
 			} else {
 				Logger::info( 'Backup complete' );
 			}
 
-			$state['status']       = self::STATE_COMPLETE;
-			$state['phase']        = __( 'Backup complete', 'backupease' );
-			$state['progress']     = 100;
-			$state['files_done']   = $state['files_total'] ?? 0;
+			$state['status']     = self::STATE_COMPLETE;
+			$state['phase']      = __( 'Backup complete', 'backupease' );
+			$state['progress']   = 100;
+			$state['files_done'] = $state['files_total'] ?? 0;
+			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$zip_bytes           = ! empty( $state['zip_file'] ) && file_exists( $state['zip_file'] ) ? (int) @filesize( $state['zip_file'] ) : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( $db_bytes > 0 || $zip_bytes > 0 ) {
+				$state['bytes_total']     = $db_bytes + $zip_bytes;
+				$state['bytes_processed'] = $db_bytes + $zip_bytes;
+			}
 			$state['completed_at'] = wp_date( 'Y-m-d H:i:s' );
 			$this->save_state( $state );
 
@@ -1101,7 +1151,7 @@ final class BackupEngine {
 	 * Build the upload slot map for the current backup.
 	 *
 	 * Each "slot" represents one file (db or zip) being sent to one remote destination.
-	 * Local storage is excluded — files already exist there with no upload needed.
+	 * Local storage is excluded - files already exist there with no upload needed.
 	 * Slots are ordered by destination (in the order listed in storage_destinations),
 	 * and within each destination db comes before zip.
 	 *
@@ -1354,42 +1404,62 @@ final class BackupEngine {
 	 * @return array|null State array or null if not found
 	 */
 	public function get_state(): ?array {
-		clearstatcache( true, $this->state_file );
-		if ( ! file_exists( $this->state_file ) ) {
-			return null;
+		// Try up to twice: a torn read concurrent with save_state() yields invalid JSON,
+		// so on a decode failure we re-read once (the writer will have finished by then).
+		for ( $attempt = 0; $attempt < 2; $attempt++ ) {
+			clearstatcache( true, $this->state_file );
+			if ( ! file_exists( $this->state_file ) ) {
+				return null;
+			}
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+			$handle = fopen( $this->state_file, 'rb' );
+			if ( false === $handle ) {
+				return null;
+			}
+
+			// Acquire a *blocking* shared lock so we wait for an in-progress LOCK_EX write
+			// to finish instead of reading a half-written file. flock() is unavailable on
+			// some NFS/shared-hosting stacks - it returns false there and we degrade to an
+			// un-locked read (covered by the decode-retry below).
+			$locked = flock( $handle, LOCK_SH );
+
+			$json = '';
+			while ( ! feof( $handle ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+				$json .= fread( $handle, 8192 );
+			}
+
+			if ( $locked ) {
+				flock( $handle, LOCK_UN );
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $handle );
+
+			if ( '' === $json ) {
+				return null;
+			}
+
+			$state = json_decode( $json, true );
+			if ( is_array( $state ) ) {
+				return $state;
+			}
 		}
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$handle = fopen( $this->state_file, 'rb' );
-		if ( false === $handle ) {
-			return null;
-		}
-
-		// Acquire a shared lock (non-blocking; fall back to un-locked read on failure).
-		// flock() is unavailable on some NFS/shared-hosting stacks — degrade gracefully.
-		$locked = flock( $handle, LOCK_SH | LOCK_NB );
-
-		$json = '';
-		while ( ! feof( $handle ) ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-			$json .= fread( $handle, 8192 );
-		}
-
-		if ( $locked ) {
-			flock( $handle, LOCK_UN );
-		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		fclose( $handle );
-
-		if ( '' === $json ) {
-			return null;
-		}
-
-		$state = json_decode( $json, true );
-
-		return is_array( $state ) ? $state : null;
+		return null;
 	}
 	
+	/**
+	 * Whether the current backup has been flagged for cancellation.
+	 *
+	 * @return bool True if a cancel request has been recorded on disk.
+	 */
+	public function is_cancelled(): bool {
+		$state = $this->get_state();
+
+		return is_array( $state ) && ! empty( $state['cancelled'] );
+	}
+
 	/**
 	 * Get staging directory path
 	 *
@@ -1410,6 +1480,40 @@ final class BackupEngine {
 		// Ensure staging directory exists with .htaccess / index.php protection files
 		if ( ! file_exists( $this->staging_dir ) ) {
 			FileHandler::get_instance()->create_staging_dir();
+		}
+
+		// Read the current on-disk state once, shared by the sticky-cancellation guard
+		// and the monotonic files_done clamp below.
+		clearstatcache( true, $this->state_file );
+		$existing = file_exists( $this->state_file ) ? $this->get_state() : null;
+
+		// Sticky-cancellation guard.
+		//
+		// The WP-CLI background worker keeps an in-memory copy of the state and
+		// writes it back every few seconds to report progress. If a cancel request
+		// lands (cancel_backup() sets cancelled=true on disk) between the worker's
+		// read and its next progress write, that stale write would erase the flag
+		// and the backup would keep running. If the on-disk state is already
+		// cancelled and the incoming write is not, carry the terminal fields
+		// forward so the flag can never be clobbered by a progress update.
+		//
+		// Starting a new backup deletes the state file first (cleanup_state_files()),
+		// so a fresh run is never blocked by a previous cancellation.
+		if ( empty( $state['cancelled'] ) && is_array( $existing ) && ! empty( $existing['cancelled'] ) ) {
+			$state['cancelled'] = true;
+			$state['status']    = self::STATE_ERROR;
+			$state['error']     = $existing['error'] ?? __( 'Backup cancelled by user', 'backupease' );
+			$state['phase']     = $existing['phase'] ?? __( 'Backup cancelled', 'backupease' );
+		}
+
+		// Monotonic archived-file counter: within a run it may only climb, and it never
+		// exceeds files_total. Guards against a divergent estimator or a frozen upload
+		// phase ever moving the "X / Y files" counter backwards.
+		if ( isset( $state['files_done'] ) && is_array( $existing ) && isset( $existing['files_done'] ) ) {
+			$state['files_done'] = max( (int) $state['files_done'], (int) $existing['files_done'] );
+		}
+		if ( isset( $state['files_done'], $state['files_total'] ) && (int) $state['files_total'] > 0 ) {
+			$state['files_done'] = min( (int) $state['files_done'], (int) $state['files_total'] );
 		}
 
 		// Record the write timestamp so get_backup_status() can detect a stale WP-CLI process

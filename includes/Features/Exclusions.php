@@ -116,6 +116,10 @@ final class Exclusions {
 			return $validated;
 		}
 
+		// Normalize to the same slash-trimmed form validation checks, so stored
+		// values match the relative-path comparisons used at backup time.
+		$path = trim( $path, '/\\' );
+
 		// Get current exclusions
 		$exclusions = $this->get_exclusions( false );
 
@@ -220,15 +224,17 @@ final class Exclusions {
 	 * @return bool True on success, false on failure
 	 */
 	public function set_exclusions( array $exclusions ): bool {
-		// Validate all paths
+		// Validate all paths and normalize to the slash-trimmed storage form.
+		$normalized = [];
 		foreach ( $exclusions as $path ) {
 			$validated = $this->validate_exclusion( $path );
 			if ( is_wp_error( $validated ) ) {
 				return false;
 			}
+			$normalized[] = trim( $path, '/\\' );
 		}
 
-		return $this->save_exclusions( $exclusions );
+		return $this->save_exclusions( $normalized );
 	}
 
 	/**
@@ -323,7 +329,16 @@ final class Exclusions {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		
+
+		// Throttle the wp-content scan to once per hour. This hook fires on every
+		// admin_init; without the guard it would scandir() wp-content on every
+		// admin page load. Set before scanning so an early return (no dirs found)
+		// still suppresses re-scanning for the hour.
+		if ( false !== get_transient( 'backupease_auto_exclusions_checked' ) ) {
+			return;
+		}
+		set_transient( 'backupease_auto_exclusions_checked', 1, HOUR_IN_SECONDS );
+
 		/**
 		 * Case-insensitive substrings matched against top-level wp-content
 		 * directory names. Each entry targets a known backup, migration, or
@@ -406,7 +421,7 @@ final class Exclusions {
 		
 		foreach ( $detected as $dir ) {
 			if ( in_array( $dir, $exclusions, true ) ) {
-				// Already excluded — ensure it is recorded in the tracking list.
+				// Already excluded - ensure it is recorded in the tracking list.
 				if ( ! in_array( $dir, $tracked, true ) ) {
 					$tracked[]        = $dir;
 					$tracking_changed = true;
@@ -414,7 +429,7 @@ final class Exclusions {
 				continue;
 			}
 			
-			// Previously tracked but no longer in exclusions: user removed it — respect that.
+			// Previously tracked but no longer in exclusions: user removed it - respect that.
 			if ( in_array( $dir, $tracked, true ) ) {
 				continue;
 			}

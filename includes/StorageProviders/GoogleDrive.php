@@ -647,8 +647,8 @@ class GoogleDrive implements StorageInterface {
 				'phase'    => sprintf(
 					/* translators: 1: uploaded bytes, 2: total bytes */
 					__( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
-					size_format( $uploaded_bytes ),
-					size_format( $total_size )
+					size_format( $uploaded_bytes, 2 ),
+					size_format( $total_size, 2 )
 				),
 				'uploaded' => $uploaded_bytes,
 				'total'    => $total_size,
@@ -673,8 +673,8 @@ class GoogleDrive implements StorageInterface {
 		$state['phase']    = sprintf(
 			/* translators: 1: uploaded bytes, 2: total bytes */
 			__( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
-			size_format( $uploaded_bytes ),
-			size_format( $total_size )
+			size_format( $uploaded_bytes, 2 ),
+			size_format( $total_size, 2 )
 		);
 
 		$engine->save_state( $state );

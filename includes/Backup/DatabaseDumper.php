@@ -30,6 +30,22 @@ class DatabaseDumper {
 	private bool $used_php_fallback = false;
 
 	/**
+	 * Included tables (post-exclusion) for the current run, sorted alphabetically
+	 * to match mysqldump's output order for accurate per-table progress mapping.
+	 *
+	 * @var array
+	 */
+	private array $included_tables = [];
+
+	/**
+	 * Tables actually excluded this run (configured exclusions ∩ existing tables).
+	 * Surfaced in the live log so users can verify their exclusions took effect.
+	 *
+	 * @var array
+	 */
+	private array $excluded_applied = [];
+
+	/**
 	 * Constructor
 	 */
 	public function __construct() {
@@ -75,7 +91,7 @@ class DatabaseDumper {
 				return $result;
 			}
 
-			// WP-CLI dump failed — log the reason and fall back to PHP.
+			// WP-CLI dump failed - log the reason and fall back to PHP.
 			\BackupEase\Logger::warning(
 				'WP-CLI database dump failed, switching to PHP fallback: ' . $result->get_error_message()
 			);
@@ -136,15 +152,20 @@ class DatabaseDumper {
 		$settings   = \BackupEase\Plugin::get_settings();
 		$wpcli_path = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : 'wp';
 
-		// Prefer per-run excluded tables persisted to state by BackupEngine::start_backup().
-		// Fall back to global settings for manual backups (legacy behaviour).
-		$run_state = \BackupEase\BackupEngine::get_instance()->get_state();
-		if ( is_array( $run_state ) && array_key_exists( 'excluded_tables', $run_state ) ) {
-			$excluded_tables = is_array( $run_state['excluded_tables'] ) ? $run_state['excluded_tables'] : [];
-		} elseif ( ! empty( $settings['excluded_tables'] ) && is_array( $settings['excluded_tables'] ) ) {
-			$excluded_tables = $settings['excluded_tables'];
-		} else {
-			$excluded_tables = [];
+		// Build the included/excluded table lists in-process (one SHOW TABLES, no extra
+		// WP-CLI bootstrap) and persist a manifest to state so the live log can show
+		// "Exporting database: N tables" up front and name the excluded tables. The
+		// $excluded_tables list (configured exclusions) drives the --exclude_tables flag.
+		$this->compute_table_lists();
+		$excluded_tables = $this->get_excluded_tables();
+
+		$manifest_engine = BackupEngine::get_instance();
+		$manifest_state  = $manifest_engine->get_state();
+		if ( is_array( $manifest_state ) ) {
+			$manifest_state['db_tables_total']    = count( $this->included_tables );
+			$manifest_state['db_tables_excluded'] = $this->excluded_applied;
+			$manifest_state['db_tables_done']     = 0;
+			$manifest_engine->save_state( $manifest_state );
 		}
 
 		// Resolve the PHP CLI binary. On CGI/FastCGI servers the default PHP binary
@@ -155,7 +176,7 @@ class DatabaseDumper {
 			$php_cli = \BackupEase\Plugin::resolve_php_cli_binary();
 		}
 		if ( empty( $php_cli ) ) {
-			\BackupEase\Logger::warning( '[WP-CLI] No PHP CLI binary found — cannot run wp db export' );
+			\BackupEase\Logger::warning( '[WP-CLI] No PHP CLI binary found - cannot run wp db export' );
 			return new WP_Error(
 				'no_php_cli',
 				__( 'No PHP CLI binary found. WP-CLI requires the CLI SAPI.', 'backupease' )
@@ -181,7 +202,7 @@ class DatabaseDumper {
 		$dump_binary  = self::resolve_dump_binary();
 		$temp_bin_dir = '';
 
-		// Build WP-CLI command — prefix with PHP CLI binary to avoid CGI/FastCGI SAPI rejection
+		// Build WP-CLI command - prefix with PHP CLI binary to avoid CGI/FastCGI SAPI rejection
 		$command = sprintf(
 			'%s %s db export %s --allow-root --path=%s',
 			escapeshellarg( $php_cli ),
@@ -401,26 +422,20 @@ class DatabaseDumper {
 
 			$status = proc_get_status( $proc );
 
-			// Monitor file size for progress
-			if ( file_exists( $this->output_file ) && $estimated_size > 0 ) {
-				clearstatcache( true, $this->output_file );
-				$current_size = filesize( $this->output_file );
-				$current_time = time();
-
-				// Update progress every 3 seconds (to avoid excessive I/O)
-				if ( $current_time - $last_update >= 3 ) {
-					$progress = min( 100, ( $current_size / $estimated_size ) * 100 );
-					$this->update_wpcli_progress( $progress, $current_size, $estimated_size );
-					\BackupEase\Logger::info(
-						sprintf(
-							'[WP-CLI] Progress: %.2f%% (%s / %s)',
-							$progress,
-							size_format( $current_size ),
-							size_format( $estimated_size )
-						)
-					);
-					$last_update = $current_time;
+			// Update progress roughly once per second. Prefer per-table progress parsed
+			// from the dump file's own mysqldump markers; fall back to an honest
+			// indeterminate label (with a byte-based estimate when available) otherwise.
+			$current_time = time();
+			if ( $current_time - $last_update >= 1 ) {
+				$current_table = $this->detect_current_table();
+				if ( '' !== $current_table ) {
+					$this->update_wpcli_table_progress( $current_table );
+				} else {
+					clearstatcache( true, $this->output_file );
+					$current_size = file_exists( $this->output_file ) ? (int) filesize( $this->output_file ) : 0;
+					$this->update_wpcli_progress( $current_size, $estimated_size );
 				}
+				$last_update = $current_time;
 			}
 
 			// Read output
@@ -625,35 +640,183 @@ class DatabaseDumper {
 	}
 
 	/**
-	 * Update WP-CLI dump progress in backup state
+	 * Update WP-CLI dump progress with an honest, indeterminate label.
 	 *
-	 * @param float $progress      Progress percentage (0-100)
-	 * @param int   $current_size  Current dump file size in bytes
-	 * @param int   $estimated_size Estimated final size in bytes
+	 * Used early in the dump (before any table marker is written) or as a fallback on
+	 * hosts where the output file is buffered. The granular "Exporting table: X (i/N)"
+	 * updates are handled by update_wpcli_table_progress() once markers are available.
+	 *
+	 * @param int $current_size   Current dump file size in bytes (0 if unknown).
+	 * @param int $estimated_size Estimated final size in bytes (0 if unknown).
 	 *
 	 * @return void
 	 */
-	private function update_wpcli_progress( float $progress, int $current_size, int $estimated_size ): void {
+	private function update_wpcli_progress( int $current_size, int $estimated_size ): void {
 		$engine = BackupEngine::get_instance();
 		$state  = $engine->get_state();
-
-		// Calculate actual progress within the database dump range (5-35%)
-		$db_progress = 5 + ( $progress * 0.30 ); // Map 0-100% to 5-35% range
-
-		// Don't let progress jump more than 20% at once
-		if ( ! empty( $state['progress'] ) && $db_progress > $state['progress'] + 20 ) {
-			$db_progress = $state['progress'] + 20;
+		if ( ! is_array( $state ) ) {
+			return;
 		}
 
-		$state['progress'] = round( $db_progress, 2 );
-		$state['phase']    = sprintf(
-			/* translators: 1: current size, 2: estimated size */
-			__( 'Exporting database: %1$s / %2$s', 'backupease' ),
-			size_format( $current_size ),
-			size_format( $estimated_size )
+		// Estimate progress within the database range (5-35%) when a size is known,
+		// without letting it jump more than 20% at once.
+		if ( $estimated_size > 0 && $current_size > 0 ) {
+			$db_progress = 5 + ( min( 100, ( $current_size / $estimated_size ) * 100 ) * 0.30 );
+			if ( ! empty( $state['progress'] ) && $db_progress > (float) $state['progress'] + 20 ) {
+				$db_progress = (float) $state['progress'] + 20;
+			}
+			$state['progress'] = round( $db_progress, 2 );
+		}
+
+		// Honest indeterminate label - no fake byte counter.
+		$state['phase'] = __( 'Exporting database…', 'backupease' );
+
+		$engine->save_state( $state );
+	}
+
+	/**
+	 * Update backup state with the table currently being exported (WP-CLI path).
+	 *
+	 * Maps the detected table name to its position in the precomputed, alphabetically
+	 * sorted included list to derive an accurate "i/N" count and a 5-35% progress value.
+	 *
+	 * @param string $table Table currently being exported.
+	 *
+	 * @return void
+	 */
+	private function update_wpcli_table_progress( string $table ): void {
+		$engine = BackupEngine::get_instance();
+		$state  = $engine->get_state();
+		if ( ! is_array( $state ) ) {
+			return;
+		}
+
+		$total = count( $this->included_tables );
+		if ( $total < 1 ) {
+			$total = max( 1, (int) ( $state['db_tables_total'] ?? 1 ) );
+		}
+
+		$index = array_search( $table, $this->included_tables, true );
+		$done  = ( false !== $index ) ? ( (int) $index + 1 ) : (int) ( $state['db_tables_done'] ?? 0 );
+
+		// Never let the counter regress (the dump footer has no table marker).
+		$done = max( $done, (int) ( $state['db_tables_done'] ?? 0 ) );
+
+		$state['db_tables_done'] = $done;
+		$state['progress']       = round( min( 35, 5 + ( ( $done / $total ) * 30 ) ), 2 );
+		$state['phase']          = sprintf(
+			/* translators: 1: table name, 2: current table number, 3: total tables */
+			__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
+			$table,
+			$done,
+			$total
 		);
 
 		$engine->save_state( $state );
+	}
+
+	/**
+	 * Detect the table currently being written by tail-parsing the dump file's
+	 * mysqldump comment markers (e.g. "-- Table structure for table `wp_posts`").
+	 *
+	 * @return string The most recent table name, or '' if none found yet.
+	 */
+	private function detect_current_table(): string {
+		if ( ! file_exists( $this->output_file ) ) {
+			return '';
+		}
+
+		clearstatcache( true, $this->output_file );
+		$size = (int) filesize( $this->output_file );
+		if ( $size <= 0 ) {
+			return '';
+		}
+
+		$read   = 32768; // Last 32 KB is plenty to contain the latest table marker.
+		$offset = max( 0, $size - $read );
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$handle = fopen( $this->output_file, 'rb' );
+		if ( false === $handle ) {
+			return '';
+		}
+		if ( $offset > 0 ) {
+			fseek( $handle, $offset );
+		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		$tail = (string) fread( $handle, $read );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $handle );
+
+		if ( preg_match_all( '/-- (?:Table structure for table|Dumping data for table) `([^`]+)`/', $tail, $matches ) ) {
+			return (string) end( $matches[1] );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Resolve the user's configured table exclusions for this run.
+	 *
+	 * Prefers per-run exclusions persisted to state by BackupEngine::start_backup();
+	 * falls back to the global Manual-Backup setting for legacy code paths.
+	 *
+	 * @return array List of excluded table names (may include non-existent tables).
+	 */
+	private function get_excluded_tables(): array {
+		$run_state = BackupEngine::get_instance()->get_state();
+		if ( is_array( $run_state ) && array_key_exists( 'excluded_tables', $run_state ) ) {
+			return is_array( $run_state['excluded_tables'] ) ? $run_state['excluded_tables'] : [];
+		}
+
+		$settings = \BackupEase\Plugin::get_settings();
+		if ( ! empty( $settings['excluded_tables'] ) && is_array( $settings['excluded_tables'] ) ) {
+			return $settings['excluded_tables'];
+		}
+
+		return [];
+	}
+
+	/**
+	 * Build the included/excluded table lists for this run from a single SHOW TABLES
+	 * query (in-process - no extra WP-CLI bootstrap). The included list is sorted
+	 * alphabetically to match mysqldump's output order for accurate i/N mapping.
+	 *
+	 * @return void
+	 */
+	private function compute_table_lists(): void {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$all = $wpdb->get_col( 'SHOW TABLES' );
+		sort( $all );
+
+		$excluded = $this->get_excluded_tables();
+		if ( ! empty( $excluded ) ) {
+			$this->excluded_applied = array_values( array_intersect( $all, $excluded ) );
+			$this->included_tables  = array_values( array_diff( $all, $excluded ) );
+		} else {
+			$this->excluded_applied = [];
+			$this->included_tables  = $all;
+		}
+	}
+
+	/**
+	 * Number of tables that will be exported this run (post-exclusion).
+	 *
+	 * @return int
+	 */
+	public function get_table_count(): int {
+		return count( $this->included_tables );
+	}
+
+	/**
+	 * Tables actually excluded this run (configured exclusions ∩ existing tables).
+	 *
+	 * @return array
+	 */
+	public function get_excluded_applied(): array {
+		return $this->excluded_applied;
 	}
 
 	/**
@@ -662,24 +825,10 @@ class DatabaseDumper {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	private function initialize_php_dump() {
-		global $wpdb;
-
-		// Get all tables
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$this->tables = $wpdb->get_col( 'SHOW TABLES' );
-
-		// Filter out any tables the user has chosen to exclude.
-		// Prefer per-run excluded tables persisted to state by BackupEngine::start_backup();
-		// fall back to the global Manual-Backup setting for legacy code paths.
-		$run_state = \BackupEase\BackupEngine::get_instance()->get_state();
-		if ( is_array( $run_state ) && array_key_exists( 'excluded_tables', $run_state ) ) {
-			$excluded_tables = is_array( $run_state['excluded_tables'] ) ? $run_state['excluded_tables'] : [];
-		} else {
-			$excluded_tables = \BackupEase\Plugin::get_settings( 'excluded_tables' );
-		}
-		if ( ! empty( $excluded_tables ) && is_array( $excluded_tables ) ) {
-			$this->tables = array_values( array_diff( $this->tables, $excluded_tables ) );
-		}
+		// Build the included/excluded table lists (single SHOW TABLES, shared with the
+		// WP-CLI path). $this->tables drives the chunked dump below.
+		$this->compute_table_lists();
+		$this->tables = $this->included_tables;
 
 		if ( empty( $this->tables ) ) {
 			return new WP_Error(
@@ -734,6 +883,12 @@ class DatabaseDumper {
 		$total_tables      = count( $this->tables );
 		$large_batch_size  = 5000; // Bigger batches since we have no time limit
 
+		// Persist the table manifest so the live log can show the table list and counts.
+		$state['db_tables_total']    = $total_tables;
+		$state['db_tables_excluded'] = $this->excluded_applied;
+		$state['db_tables_done']     = 0;
+		$engine->save_state( $state );
+
 		while ( true ) {
 			// Check cancellation between tables
 			$fresh_state = $engine->get_state();
@@ -772,14 +927,16 @@ class DatabaseDumper {
 			// Update state every 3 seconds for progress polling
 			$now = microtime( true );
 			if ( $now - $last_state_update >= 3 ) {
-				$current_index     = array_search( $this->current_table, $this->tables, true );
-				$progress          = false !== $current_index ? ( $current_index / $total_tables ) * 100 : 0;
-				$state['progress'] = 5 + (int) ( $progress * 0.3 ); // 5-35% range
-				$state['phase']    = sprintf(
+				$current_index           = array_search( $this->current_table, $this->tables, true );
+				$progress                = false !== $current_index ? ( $current_index / $total_tables ) * 100 : 0;
+				$done                    = ( false !== $current_index ? (int) $current_index : 0 ) + 1;
+				$state['progress']       = 5 + (int) ( $progress * 0.3 ); // 5-35% range
+				$state['db_tables_done'] = $done;
+				$state['phase']          = sprintf(
 					/* translators: 1: table name, 2: current table number, 3: total tables */
-					__( 'Dumping table: %1$s (%2$d/%3$d)', 'backupease' ),
+					__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
 					$this->current_table,
-					( false !== $current_index ? $current_index : 0 ) + 1,
+					$done,
 					$total_tables
 				);
 				$engine->save_state( $state );
@@ -911,7 +1068,7 @@ class DatabaseDumper {
 			'tables_done'   => $table_index,
 			'message'       => sprintf(
 				/* translators: 1: table name, 2: current table number, 3: total tables */
-				__( 'Dumping table: %1$s (%2$d/%3$d)', 'backupease' ),
+				__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
 				$this->current_table,
 				$table_index + 1,
 				count( $this->tables )

@@ -1,6 +1,6 @@
 <?php
 /**
- * License tab — upsell view (shown when BackupEase Pro is not active).
+ * License tab - upsell view (shown when BackupEase Pro is not active).
  *
  * @package BackupEase
  */
@@ -58,7 +58,7 @@ $backupease_purchase_url = apply_filters( 'backupease_pro_upsell_url', 'https://
 						<strong style="font-size: 13px; color: var(--be-ink); font-weight: 600;"><?php esc_html_e( 'Site Migration', 'backupease' ); ?></strong>
 					</div>
 					<p style="margin: 0; font-size: 12px; color: var(--be-muted); line-height: 1.5;">
-						<?php esc_html_e( 'Pull an entire live site — files and database — directly into this install with a guided migration wizard.', 'backupease' ); ?>
+						<?php esc_html_e( 'Pull an entire live site - files and database - directly into this install with a guided migration wizard.', 'backupease' ); ?>
 					</p>
 				</div>
 

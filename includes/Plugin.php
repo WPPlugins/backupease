@@ -93,7 +93,7 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function activate(): void {
-		// Detect and store server capabilities first — detect_wpcli() reads
+		// Detect and store server capabilities first - detect_wpcli() reads
 		// these results to decide whether exec() is available for WP-CLI mode.
 		ServerCapabilities::detect_and_store();
 
@@ -120,7 +120,7 @@ final class Plugin {
 		// exclusions, retention) survive a re-activation, but ALWAYS overwrite the
 		// detection-derived keys with the freshly-detected values. add_option() is a
 		// no-op when the option already exists, which previously left stale
-		// wpcli_enabled = false values around after upgrades — that was the root
+		// wpcli_enabled = false values around after upgrades - that was the root
 		// cause of the "WP-CLI shows disabled until I click Re-detect" bug.
 		$existing_settings              = get_option( 'backupease_settings', [] );
 		$merged_settings                = is_array( $existing_settings ) ? array_merge( $default_settings, $existing_settings ) : $default_settings;
@@ -243,7 +243,7 @@ final class Plugin {
 			return '';
 		}
 
-		// Try common WP-CLI paths — absolute paths first so the stored value is always usable
+		// Try common WP-CLI paths - absolute paths first so the stored value is always usable
 		// by the webserver's shell (which may have a stripped PATH)
 		$paths = [
 			'/usr/local/bin/wp',     // Common install location
@@ -254,7 +254,7 @@ final class Plugin {
 		foreach ( $paths as $path ) {
 			// Invoke WP-CLI via the CLI PHP binary to avoid CGI/FastCGI SAPI rejection.
 			$output = @shell_exec( escapeshellarg( $php_cli ) . ' ' . escapeshellcmd( $path ) . ' --info --allow-root 2>&1' );
-			// Check for 'WP-CLI version' specifically — the SAPI error message also
+			// Check for 'WP-CLI version' specifically - the SAPI error message also
 			// contains 'WP-CLI' which caused false-positive detection on CGI servers.
 			if ( ! empty( $output ) && false !== strpos( $output, 'WP-CLI version' ) ) {
 				// If we matched via bare 'wp', resolve to the absolute path so the
@@ -334,6 +334,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_check_progress', [ $this, 'ajax_check_progress' ] );
 		add_action( 'wp_ajax_backupease_stream_progress', [ $this, 'ajax_stream_progress' ] );
 		add_action( 'wp_ajax_backupease_test_storage', [ $this, 'ajax_test_storage' ] );
+		add_action( 'wp_ajax_backupease_test_google_credentials', [ $this, 'ajax_test_google_credentials' ] );
 		add_action( 'wp_ajax_backupease_get_sizes', [ $this, 'ajax_get_sizes' ] );
 		add_action( 'wp_ajax_backupease_get_file_tree', [ $this, 'ajax_get_file_tree' ] );
 		add_action( 'wp_ajax_backupease_create_schedule', [ $this, 'ajax_create_schedule' ] );
@@ -365,6 +366,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_get_upload_progress', [ $this, 'ajax_get_upload_progress' ] );
 		add_action( 'wp_ajax_backupease_do_retry_upload', [ $this, 'ajax_do_retry_upload' ] );
 		add_action( 'wp_ajax_backupease_get_backup_log_history', [ $this, 'ajax_get_backup_log_history' ] );
+		add_action( 'wp_ajax_backupease_save_theme', [ $this, 'ajax_save_theme' ] );
 	}
 	
 	/**
@@ -388,12 +390,31 @@ final class Plugin {
 	 */
 	public function admin_body_class( string $classes ): string {
 		$screen = get_current_screen();
-		
+
 		if ( $screen && 'toplevel_page_backupease' === $screen->id ) {
 			$classes .= ' backupease-admin-page';
+
+			// Mirror an explicit theme preference onto <body> so the wp-admin content
+			// chrome behind the app (which sits above the data-theme'd wrapper in the
+			// DOM) flips too. 'auto' adds no class - the JS resolves it client-side.
+			$theme = self::get_admin_theme();
+			if ( 'light' === $theme || 'dark' === $theme ) {
+				$classes .= ' backupease-theme-' . $theme;
+			}
 		}
-		
+
 		return $classes;
+	}
+
+	/**
+	 * Get the current user's saved admin theme preference.
+	 *
+	 * @return string One of 'light', 'dark', or 'auto' (resolved client-side).
+	 */
+	public static function get_admin_theme(): string {
+		$theme = get_user_meta( get_current_user_id(), 'backupease_admin_theme', true );
+
+		return in_array( $theme, [ 'light', 'dark' ], true ) ? $theme : 'auto';
 	}
 	
 	/**
@@ -574,12 +595,8 @@ final class Plugin {
 			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
 			self::save_settings( $settings );
 
-			wp_safe_redirect(
-				add_query_arg(
-					[ 'google_oauth_success' => '1' ],
-					$redirect_base
-				) . '#settings'
-			);
+			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
+			wp_safe_redirect( $redirect_base . '#settings' );
 			exit;
 
 		} catch ( \Exception $e ) {
@@ -692,14 +709,9 @@ final class Plugin {
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
 			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
 			self::save_settings( $settings );
-			
-			// Redirect to settings with success message
-			wp_safe_redirect(
-				add_query_arg( [
-					'page'                 => 'backupease',
-					'google_oauth_success' => '1',
-				], admin_url( 'admin.php' ) ) . '#settings'
-			);
+
+			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
+			wp_safe_redirect( admin_url( 'admin.php?page=backupease' ) . '#settings' );
 			exit;
 			
 		} catch( \Exception $e ) {
@@ -778,6 +790,7 @@ final class Plugin {
 						'startBackup'          => wp_create_nonce( 'start_backup' ),
 						'checkProgress'        => wp_create_nonce( 'check_progress' ),
 						'testStorage'          => wp_create_nonce( 'test_storage' ),
+						'testGoogleCredentials' => wp_create_nonce( 'test_google_credentials' ),
 						'getSizes'             => wp_create_nonce( 'get_sizes' ),
 						'getFileTree'          => wp_create_nonce( 'get_file_tree' ),
 						'createSchedule'       => wp_create_nonce( 'create_schedule' ),
@@ -804,9 +817,17 @@ final class Plugin {
 						'browseLocalPath'       => wp_create_nonce( 'browse_local_path' ),
 						'retryUpload'           => wp_create_nonce( 'backupease_security' ),
 						'getUploadProgress'     => wp_create_nonce( 'backupease_security' ),
+						'saveTheme'             => wp_create_nonce( 'save_theme' ),
 					],
+					'theme'             => self::get_admin_theme(),
 					'initialSizes'      => $this->get_cached_dashboard_sizes(),
 					'defaultExclusions' => \BackupEase\Features\Exclusions::get_default_exclusions(),
+					// Site-root prefix the JS strips to display file-tree paths as
+					// relative. realpath() matches how ajax_get_file_tree() builds
+					// node paths; forward slashes + trailing slash for clean prefix
+					// matching. The JS also falls back to wp-content/ if this prefix
+					// does not match (symlinked docroots).
+					'abspath'           => trailingslashit( str_replace( '\\', '/', realpath( ABSPATH ) ?: ABSPATH ) ),
 					'schedules'    => [
 						'isPro'      => self::is_pro_active(),
 						'maxAllowed' => self::$features->get_scheduler()->get_max_schedules(),
@@ -826,6 +847,21 @@ final class Plugin {
 						'uploadFailed'      => esc_html__( 'Upload failed', 'backupease' ),
 						'scheduleActive'    => esc_html__( 'Active', 'backupease' ),
 						'schedulePaused'    => esc_html__( 'Paused', 'backupease' ),
+						'exportingDatabase' => esc_html__( 'Exporting database', 'backupease' ),
+						'databaseExported'  => esc_html__( 'Database exported', 'backupease' ),
+						'excluding'         => esc_html__( 'Excluding', 'backupease' ),
+						'tables'            => esc_html__( 'tables', 'backupease' ),
+						/* translators: 1: current wizard step number, 2: total step count */
+						'gdWizardRail'      => esc_html__( 'Step %1$d of %2$d', 'backupease' ),
+						'gdCopied'          => esc_html__( 'Copied!', 'backupease' ),
+						'gdCopy'            => esc_html__( 'Copy', 'backupease' ),
+						'gdTesting'         => esc_html__( 'Testing…', 'backupease' ),
+						'gdTestOk'          => esc_html__( 'Credentials valid. Continue to the next step to authorize.', 'backupease' ),
+						'gdTestInvalidClient' => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
+						'gdTestRedirect'    => esc_html__( 'Your credentials work, but Google Cloud does not have this redirect URI registered. Go back to Step 4 and copy the URI into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
+						'gdTestUnknown'     => esc_html__( 'Google returned an unexpected response. Please try again in a moment.', 'backupease' ),
+						'gdTestNetworkError' => esc_html__( 'Could not reach Google. Check the site\'s outbound network access and try again.', 'backupease' ),
+						'gdTestMissingCreds' => esc_html__( 'Enter both a Client ID and a Client Secret before testing.', 'backupease' ),
 					],
 				]
 			);
@@ -834,7 +870,7 @@ final class Plugin {
 	
 	/**
 	 * Return cached dashboard sizes for initial page load, or null if no cache exists.
-	 * Never triggers a size scan — only reads existing transients.
+	 * Never triggers a size scan - only reads existing transients.
 	 *
 	 * @return array{database_size: string, files_size: string}|null
 	 */
@@ -904,6 +940,35 @@ final class Plugin {
 		Logger::info( 'Settings saved by user' );
 		
 		wp_send_json_success( [ 'message' => esc_html__( 'Settings saved successfully', 'backupease' ) ] );
+	}
+
+	/**
+	 * AJAX handler: Persist the admin colour-theme preference to user meta.
+	 *
+	 * Stored per user so the choice survives reloads and follows the user across
+	 * devices. The browser also mirrors the value to localStorage for an instant,
+	 * flash-free first paint.
+	 *
+	 * @return void
+	 */
+	public function ajax_save_theme(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'save_theme' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+		}
+
+		$theme = isset( $_POST['theme'] ) ? sanitize_key( wp_unslash( $_POST['theme'] ) ) : '';
+
+		if ( ! in_array( $theme, [ 'light', 'dark', 'auto' ], true ) ) {
+			wp_send_json_error( new WP_Error( 'theme', esc_html__( 'Invalid theme value', 'backupease' ) ) );
+		}
+
+		update_user_meta( get_current_user_id(), 'backupease_admin_theme', $theme );
+
+		wp_send_json_success( [ 'theme' => $theme ] );
 	}
 
 	/**
@@ -987,8 +1052,31 @@ final class Plugin {
 			? sanitize_text_field( wp_unslash( $_POST['label'] ) )
 			: '';
 
+		// Per-run file exclusions chosen in the Manual Backup UI. These are NOT
+		// persisted to global settings - they apply to this backup only. The list
+		// the browser sends starts from the default safety paths (re-rendered on
+		// every page load) plus anything the user added for this run. Passing an
+		// explicit 'exclusions' key makes BackupEngine use this list instead of the
+		// saved settings; the engine still re-merges the default safety paths, so
+		// the plugin's own working directories are always excluded.
+		$run_exclusions = [];
+		if ( isset( $_POST['exclusions'] ) && is_array( $_POST['exclusions'] ) ) {
+			$exclusions_feature = self::$features->get_exclusions();
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at the top of this handler.
+			$raw_exclusions = map_deep( wp_unslash( $_POST['exclusions'] ), 'sanitize_text_field' );
+			foreach ( $raw_exclusions as $raw_path ) {
+				// Drop empty, absolute, or traversal paths; keep valid relatives only.
+				if ( true === $exclusions_feature->validate_exclusion( $raw_path ) ) {
+					$run_exclusions[] = trim( $raw_path, '/\\' );
+				}
+			}
+			$run_exclusions = array_values( array_unique( $run_exclusions ) );
+		}
+
+		$options = [ 'exclusions' => $run_exclusions ];
+
 		$engine = BackupEngine::get_instance();
-		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'manual', $label );
+		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'manual', $label, $options );
 		
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( $result );
@@ -1054,7 +1142,7 @@ final class Plugin {
 			session_write_close();
 		}
 
-		// Prevent gzip buffering from swallowing the stream — must be before headers.
+		// Prevent gzip buffering from swallowing the stream - must be before headers.
 		// phpcs:ignore WordPress.PHP.IniSet.Risky, Squiz.PHP.DiscouragedFunctions.Discouraged -- required to flush SSE stream; no buffering allowed.
 		@ini_set( 'zlib.output_compression', 'Off' );
 
@@ -1068,7 +1156,7 @@ final class Plugin {
 		header( 'Cache-Control: no-cache' );
 		header( 'X-Accel-Buffering: no' ); // Nginx: disable proxy buffering.
 
-		// Best-effort time limit — some hosts cap this lower.
+		// Best-effort time limit - some hosts cap this lower.
 		// Browser auto-reconnect handles the case where the host kills the process.
 		// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 		@set_time_limit( 1200 );
@@ -1095,7 +1183,7 @@ final class Plugin {
 			$status = $engine->get_backup_status();
 
 			// Checksum over full JSON so any field change triggers a real data send.
-			// wp_json_encode(null) = "null" — consistent, so null state is safe.
+			// wp_json_encode(null) = "null" - consistent, so null state is safe.
 			$current_checksum = md5( wp_json_encode( $status ) );
 
 			if ( $current_checksum !== $last_checksum ) {
@@ -1209,7 +1297,112 @@ final class Plugin {
 			}
 		}
 	}
-	
+
+	/**
+	 * AJAX handler: pre-flight Google Drive OAuth credentials.
+	 *
+	 * Verifies a pasted Client ID + Client Secret pair by posting a deliberately
+	 * invalid authorization code to Google's token endpoint and interpreting
+	 * the returned error. Google always fails the exchange (the code is fake)
+	 * but the *shape* of the failure tells us exactly which piece is wrong:
+	 *
+	 * - `invalid_grant`         → credentials + redirect URI are valid; only
+	 *                             the (fake) code is bad - this is a PASS.
+	 * - `invalid_client`        → Client ID or Client Secret is wrong.
+	 * - `redirect_uri_mismatch` → credentials are right but Google Cloud has
+	 *                             not registered this site's redirect URI.
+	 * - anything else           → unknown; surface the raw message.
+	 *
+	 * @return void
+	 */
+	public function ajax_test_google_credentials(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'test_google_credentials' ) ) {
+			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+		}
+
+		$client_id     = isset( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( $_POST['client_id'] ) ) : '';
+		$client_secret = isset( $_POST['client_secret'] ) ? sanitize_text_field( wp_unslash( $_POST['client_secret'] ) ) : '';
+
+		if ( '' === $client_id || '' === $client_secret ) {
+			wp_send_json_error(
+				new WP_Error(
+					'missing_credentials',
+					esc_html__( 'Enter both a Client ID and a Client Secret before testing.', 'backupease' )
+				)
+			);
+		}
+
+		$redirect_uri = rest_url( 'backupease/v1/google/callback' );
+
+		$response = wp_remote_post(
+			'https://oauth2.googleapis.com/token',
+			[
+				'timeout' => 15,
+				'body'    => [
+					'code'          => 'backupease_probe_invalid_code',
+					'client_id'     => $client_id,
+					'client_secret' => $client_secret,
+					'redirect_uri'  => $redirect_uri,
+					'grant_type'    => 'authorization_code',
+				],
+			]
+		);
+
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error(
+				new WP_Error(
+					'network_error',
+					esc_html__( 'Could not reach Google. Check the site\'s outbound network access and try again.', 'backupease' )
+				)
+			);
+		}
+
+		$data  = json_decode( wp_remote_retrieve_body( $response ), true );
+		$error = is_array( $data ) && isset( $data['error'] ) ? (string) $data['error'] : '';
+
+		// `invalid_grant` is the expected happy-path failure: creds + redirect valid,
+		// only the (fake) code was rejected.
+		if ( 'invalid_grant' === $error ) {
+			wp_send_json_success(
+				[
+					'verdict' => 'ok',
+					'message' => esc_html__( 'Credentials valid. Continue to the next step to authorize.', 'backupease' ),
+				]
+			);
+		}
+
+		if ( 'invalid_client' === $error ) {
+			wp_send_json_success(
+				[
+					'verdict' => 'error',
+					'message' => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
+				]
+			);
+		}
+
+		if ( 'redirect_uri_mismatch' === $error ) {
+			wp_send_json_success(
+				[
+					'verdict' => 'warn',
+					'message' => esc_html__( 'Your credentials work, but Google Cloud does not have this redirect URI registered. Go back to Step 4 and copy the URI into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
+				]
+			);
+		}
+
+		$description = is_array( $data ) && isset( $data['error_description'] ) ? (string) $data['error_description'] : '';
+
+		wp_send_json_success(
+			[
+				'verdict' => 'unknown',
+				'message' => '' !== $description ? sanitize_text_field( $description ) : esc_html__( 'Google returned an unexpected response. Please try again in a moment.', 'backupease' ),
+			]
+		);
+	}
+
 	/**
 	 * AJAX handler: Get database and files sizes
 	 *
@@ -1366,7 +1559,7 @@ final class Plugin {
 		
 		$raw_path = isset( $_POST['path'] ) ? sanitize_text_field( wp_unslash( $_POST['path'] ) ) : '/';
 		
-		// Normalise to an absolute Unix path without relying on realpath() — realpath() can
+		// Normalise to an absolute Unix path without relying on realpath() - realpath() can
 		// return false for perfectly valid directories on some hosting stacks (chroots, bind
 		// mounts, restricted open_basedir, etc.).  We do simple segment-level resolution
 		// instead: collapse `.` and `..`, ensure leading slash, no trailing slash.
@@ -1543,7 +1736,7 @@ final class Plugin {
 	}
 	
 	// -------------------------------------------------------------------------
-	// Settings persistence — encryption helpers
+	// Settings persistence - encryption helpers
 	// -------------------------------------------------------------------------
 	
 	/**
@@ -1580,7 +1773,7 @@ final class Plugin {
 		if ( empty( $value ) || !function_exists( 'openssl_encrypt' ) ) {
 			return $value;
 		}
-		// Already encrypted — do not double-encrypt
+		// Already encrypted - do not double-encrypt
 		if ( 0 === strpos( $value, 'backupease_enc:' ) ) {
 			return $value;
 		}
@@ -1589,7 +1782,7 @@ final class Plugin {
 		$iv     = random_bytes( $iv_len );
 		$cipher = openssl_encrypt( $value, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
 		if ( false === $cipher ) {
-			return $value; // Encryption failed — store as plaintext (best effort)
+			return $value; // Encryption failed - store as plaintext (best effort)
 		}
 		
 		return 'backupease_enc:' . base64_encode( $iv . $cipher );
@@ -1608,7 +1801,7 @@ final class Plugin {
 			return $value;
 		}
 		if ( 0 !== strpos( $value, 'backupease_enc:' ) ) {
-			return $value; // Not encrypted — legacy / plaintext migration path
+			return $value; // Not encrypted - legacy / plaintext migration path
 		}
 		$decoded = base64_decode( substr( $value, strlen( 'backupease_enc:' ) ) );
 		if ( false === $decoded ) {
@@ -2158,17 +2351,21 @@ final class Plugin {
 				'path'      => $wpcli_path,
 			] );
 		} else {
-			// Provide diagnostic info
-			$reason = '';
+			// Provide diagnostic info. The checks below mirror detect_wpcli()'s gate
+			// order so the reported reason names the actual blocker - otherwise a host
+			// where `wp` exists but exec() is disabled would misleadingly report
+			// "executable not found", contradicting the admin's own `which wp`.
+			$disabled_functions = ini_get( 'disable_functions' );
 			if ( !function_exists( 'shell_exec' ) ) {
-				$reason = esc_html__( 'shell_exec() function does not exist', 'backupease' );
+				$reason = esc_html__( 'shell_exec() is disabled on this server (required to detect and run WP-CLI).', 'backupease' );
+			} elseif ( $disabled_functions && false !== stripos( $disabled_functions, 'shell_exec' ) ) {
+				$reason = esc_html__( 'shell_exec() is disabled in php.ini (required to detect and run WP-CLI).', 'backupease' );
+			} elseif ( ! ServerCapabilities::wpcli_db_dump_supported() ) {
+				$reason = esc_html__( "PHP exec() is disabled on this server (required by WP-CLI's `wp db export`). WP-CLI mode is unavailable; backups will use PHP mode instead.", 'backupease' );
+			} elseif ( empty( self::resolve_php_cli_binary() ) ) {
+				$reason = esc_html__( 'No CLI-SAPI PHP binary found on this server (CGI/FastCGI PHP cannot run WP-CLI).', 'backupease' );
 			} else {
-				$disabled_functions = ini_get( 'disable_functions' );
-				if ( $disabled_functions && false !== stripos( $disabled_functions, 'shell_exec' ) ) {
-					$reason = esc_html__( 'shell_exec() is disabled in php.ini', 'backupease' );
-				} else {
-					$reason = esc_html__( 'WP-CLI executable not found in /usr/local/bin/wp, /usr/bin/wp, or system PATH', 'backupease' );
-				}
+				$reason = esc_html__( 'WP-CLI executable not found in /usr/local/bin/wp, /usr/bin/wp, or system PATH', 'backupease' );
 			}
 			
 			wp_send_json_success( [
@@ -2439,7 +2636,7 @@ final class Plugin {
 				$bytes_remaining -= strlen( $data );
 			}
 		} else {
-			// Full file: stream until EOF (no byte counter — safe for files > 2 GB on 32-bit PHP)
+			// Full file: stream until EOF (no byte counter - safe for files > 2 GB on 32-bit PHP)
 			while ( ! feof( $handle ) ) {
 				if ( connection_aborted() ) {
 					break;
@@ -2470,7 +2667,7 @@ final class Plugin {
 	 * Generate an ETag for a file based on its size and modification time.
 	 *
 	 * Used for cache validation and If-Range header matching during
-	 * resumable downloads. No content hashing — would be too slow for
+	 * resumable downloads. No content hashing - would be too slow for
 	 * multi-GB backup files.
 	 *
 	 * @param string $file_path Absolute path to the file.
@@ -2963,7 +3160,7 @@ final class Plugin {
 	 *
 	 * Returns immediately after firing a non-blocking loopback request so that
 	 * reverse-proxy gateway timeouts (Cloudflare 504 etc.) never affect the upload.
-	 * The loopback runs `ajax_do_retry_upload()` server-to-server — no browser
+	 * The loopback runs `ajax_do_retry_upload()` server-to-server - no browser
 	 * connection is held open. Progress is delivered to the client via the existing
 	 * SSE stream (`ajax_stream_upload_progress`).
 	 *
@@ -3050,7 +3247,7 @@ final class Plugin {
 	 * AJAX: Return the current upload progress for a specific on-demand / retry upload.
 	 *
 	 * Reads the `backupease_upload_progress_{backup_id}` transient and returns it
-	 * as JSON. Each call completes in <50ms — no long-lived connection, no proxy timeout.
+	 * as JSON. Each call completes in <50ms - no long-lived connection, no proxy timeout.
 	 *
 	 * @return void
 	 */
@@ -3074,7 +3271,7 @@ final class Plugin {
 	}
 
 	/**
-	 * AJAX: Background worker — performs the actual retry upload without a browser connection.
+	 * AJAX: Background worker - performs the actual retry upload without a browser connection.
 	 *
 	 * Called via a non-blocking loopback from ajax_retry_upload(). Because there is no
 	 * browser-facing HTTP connection, reverse-proxy gateway timeouts (Cloudflare 504, nginx)
@@ -3175,7 +3372,7 @@ final class Plugin {
 		}
 
 		// Build actions HTML and embed it in the completion transient so the SSE stream
-		// delivers it to the browser in a single event — no extra AJAX round-trip needed.
+		// delivers it to the browser in a single event - no extra AJAX round-trip needed.
 		$storage_labels = apply_filters( 'backupease_storage_labels', [
 			'local'       => __( 'Local Server', 'backupease' ),
 			'googledrive' => __( 'Google Drive', 'backupease' ),
@@ -3403,7 +3600,7 @@ final class Plugin {
 			$started_at   = $meta['_backupease_started_at'][0] ?? '';
 			$completed_at = $meta['_backupease_completed_at'][0] ?? '';
 
-			$duration_formatted = '—';
+			$duration_formatted = '-';
 			if ( $started_at && $completed_at ) {
 				$secs = max( 0, (int) strtotime( $completed_at ) - (int) strtotime( $started_at ) );
 				if ( $secs > 0 ) {
@@ -3415,7 +3612,7 @@ final class Plugin {
 
 			// Size.
 			$total_size     = $db_size + $zip_size;
-			$size_formatted = $total_size > 0 ? BackupHistory::format_size( $total_size ) : '—';
+			$size_formatted = $total_size > 0 ? BackupHistory::format_size( $total_size ) : '-';
 
 			// Collect unique storage slugs for filter dropdown.
 			foreach ( $storage_locations as $slug ) {

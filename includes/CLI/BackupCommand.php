@@ -71,7 +71,7 @@ class BackupCommand {
 			$storage_destinations = ! empty( $schedule['storage_destinations'] ) ? (array) $schedule['storage_destinations'] : [ 'local' ];
 
 			if ( ! $include_db && ! $include_files ) {
-				WP_CLI::error( sprintf( 'Schedule "%s" has neither database nor files selected — nothing to back up.', $schedule['name'] ?? $schedule_id ) );
+				WP_CLI::error( sprintf( 'Schedule "%s" has neither database nor files selected - nothing to back up.', $schedule['name'] ?? $schedule_id ) );
 			}
 
 			$trigger = 'scheduled';
@@ -205,7 +205,7 @@ class BackupCommand {
 				// Attempt WP-CLI db dump. If exec() is disabled on the server,
 				// start_dump() automatically falls back to the PHP chunked dump.
 				$dumper  = new DatabaseDumper();
-				$db_file = Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+				$db_file = Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 				
 				// Store the database dumper in state so we can interrupt if needed
 				$state['dumping'] = true;
@@ -220,11 +220,15 @@ class BackupCommand {
 					throw new \Exception( $result->get_error_message() );
 				}
 
-				// PHP fallback is chunked — process all chunks synchronously here
+				// PHP fallback is chunked - process all chunks synchronously here
 				// since we are already in a long-running background process with no
 				// AJAX timeout to worry about.
 				if ( $dumper->used_php_fallback() ) {
-					$state['phase'] = 'Dumping database (PHP fallback)...';
+					$state['phase']              = 'Dumping database (PHP fallback)...';
+					// Persist the table manifest so the live log shows the table list and counts.
+					$state['db_tables_total']    = $dumper->get_table_count();
+					$state['db_tables_excluded'] = $dumper->get_excluded_applied();
+					$state['db_tables_done']     = 0;
 					$engine->save_state( $state );
 
 					while ( true ) {
@@ -237,10 +241,13 @@ class BackupCommand {
 							throw new \Exception( $chunk_result->get_error_message() );
 						}
 
-						// Update progress (5% → 35%) while chunking - byte-based
+						// Update progress (5% → 35%) while chunking - per-table.
 						if ( isset( $chunk_result['progress'] ) ) {
 							$state['progress']        = 5 + (int) ( $chunk_result['progress'] * 0.3 );
-							$state['phase']           = $chunk_result['message'] ?? 'Dumping database...';
+							$state['phase']           = $chunk_result['message'] ?? 'Exporting database…';
+							if ( isset( $chunk_result['tables_done'] ) ) {
+								$state['db_tables_done'] = (int) $chunk_result['tables_done'] + 1;
+							}
 							$state['last_updated_at'] = time();
 							$engine->save_state( $state );
 						}
@@ -251,8 +258,19 @@ class BackupCommand {
 					}
 				}
 
-				$state['db_file']  = $db_file;
-				$state['progress'] = 35;
+				// Re-read fresh state so the per-table progress written during the dump
+				// (the WP-CLI monitor loop or the PHP chunk loop above) is preserved, then
+				// record the dump size. The frontend emits "Database exported (N tables,
+				// size)" from db_bytes - no transient phase milestone, which the 2s SSE
+				// poll would miss on a fast database.
+				$fresh = $engine->get_state();
+				if ( is_array( $fresh ) ) {
+					$state = $fresh;
+				}
+				$state['db_file']        = $db_file;
+				$state['db_bytes']       = file_exists( $db_file ) ? (int) @filesize( $db_file ) : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$state['db_tables_done'] = (int) ( $state['db_tables_total'] ?? 0 );
+				$state['progress']       = 35;
 				$engine->save_state( $state );
 			}
 
@@ -275,7 +293,7 @@ class BackupCommand {
 				$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
 
 				$builder  = new ArchiveBuilder();
-				$zip_file = Paths::get_staging_dir() . '/backup-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
+				$zip_file = Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
 				
 				// Persist zip_file BEFORE starting the archive so state is correct even if
 				// the process is interrupted, and so update_zip_progress() (called internally
@@ -315,6 +333,8 @@ class BackupCommand {
 						// Update progress (35% to 75%)
 						$state['progress']        = 35 + ( $chunk_result['progress'] * 0.4 );
 						$state['phase']           = $chunk_result['message'] ?? 'Creating archive...';
+						$state['files_total']     = (int) ( $chunk_result['files_total'] ?? ( $state['files_total'] ?? 0 ) );
+						$state['files_done']      = min( (int) ( $chunk_result['files_processed'] ?? 0 ), (int) ( $chunk_result['files_total'] ?? 0 ) );
 						$state['last_updated_at'] = time();
 						$engine->save_state( $state );
 
@@ -328,6 +348,9 @@ class BackupCommand {
 				\BackupEase\Logger::info( '[WP-CLI] File archive completed: ' . basename( $zip_file ) );
 				$state             = $engine->get_state();
 				$state['progress'] = 75;
+				if ( ! empty( $state['files_total'] ) ) {
+					$state['files_done'] = (int) $state['files_total'];
+				}
 				$engine->save_state( $state );
 			}
 
@@ -477,7 +500,7 @@ class BackupCommand {
 					$state['progress'] = 90 + ( count( $uploads_complete ) * 10 / count( $storage_destinations ) );
 					$engine->save_state( $state );
 				} else {
-					// Pro destinations: ftp, sftp, onedrive, dropbox — delegate to the Pro plugin filter.
+					// Pro destinations: ftp, sftp, onedrive, dropbox - delegate to the Pro plugin filter.
 					if ( ! empty( $state['db_file'] ) ) {
 						\BackupEase\Logger::info( 'Uploading database file to ' . ucfirst( $destination ) . ': ' . basename( $state['db_file'] ) );
 					}
@@ -527,9 +550,16 @@ class BackupCommand {
 			}
 
 			// Phase 4: Complete
-			$state['status']       = 'complete';
-			$state['phase']        = 'Backup completed successfully';
-			$state['progress']     = 100;
+			$state['status']     = 'complete';
+			$state['phase']      = 'Backup completed successfully';
+			$state['progress']   = 100;
+			$state['files_done'] = $state['files_total'] ?? 0;
+			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$zip_bytes           = ! empty( $state['zip_file'] ) && file_exists( $state['zip_file'] ) ? (int) @filesize( $state['zip_file'] ) : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( $db_bytes > 0 || $zip_bytes > 0 ) {
+				$state['bytes_total']     = $db_bytes + $zip_bytes;
+				$state['bytes_processed'] = $db_bytes + $zip_bytes;
+			}
 			$state['completed_at'] = wp_date( 'Y-m-d H:i:s' );
 
 			// Log partial-failure warning before saving history
@@ -554,7 +584,7 @@ class BackupCommand {
 			$lock_fp   = @fopen( $lock_file, 'x' ); // Atomic: O_CREAT | O_EXCL
 
 			if ( false !== $lock_fp ) {
-				// This process holds the lock — re-check disk state to cover any edge cases.
+				// This process holds the lock - re-check disk state to cover any edge cases.
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 				fclose( $lock_fp );
 				$disk_state = $engine->get_state();
@@ -584,7 +614,7 @@ class BackupCommand {
 				}
 				wp_delete_file( $lock_file );
 			} else {
-				// Another process holds the lock — wait for it to write backup_history_id.
+				// Another process holds the lock - wait for it to write backup_history_id.
 				$attempts = 0;
 				do {
 					usleep( 200000 ); // 200 ms
@@ -662,7 +692,7 @@ class BackupCommand {
 	 * @when after_wp_load
 	 */
 	public function dump_database( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/database-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
 
 		WP_CLI::log( 'Starting database dump...' );
 
@@ -713,7 +743,7 @@ class BackupCommand {
 	 * @when after_wp_load
 	 */
 	public function create_archive( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/files-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
+		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
 		$source_dir  = $assoc_args['source'] ?? Paths::get_site_root();
 
 		WP_CLI::log( 'Starting archive creation...' );

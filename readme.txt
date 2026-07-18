@@ -1,9 +1,9 @@
 === BackupEase ===
 Contributors: precisionwp
 Tags: backup, restore, database, migration, scheduled backups
-Requires at least: 5.0
+Requires at least: 5.3
 Tested up to: 7.0
-Stable tag: 2.1.0
+Stable tag: 2.2.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -35,7 +35,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 - **Manual Backup**: Create on-demand backups anytime with a single click.
 - **Scheduled Backup**: Automate backups with daily, weekly, or monthly schedules.
 - **WP-CLI Support**: Leverage WP-CLI for efficient background processing on supported servers.
-- **PHP Backup Runner**: Pure-PHP chunked processing for servers without WP-CLI — no shell access required.
+- **PHP Backup Runner**: Pure-PHP chunked processing for servers without WP-CLI - no shell access required.
 - **Database Backup**: Complete MySQL database dumps with table-by-table processing.
 - **File Backup**: Comprehensive file archiving with ZIP compression.
 
@@ -106,7 +106,7 @@ Comprehensive WordPress backup solution with automated scheduling, multiple stor
 4. Set up scheduled backups if desired
 5. Configure email notifications for scheduled backups
 
-**Important:** The plugin will automatically detect if WP-CLI is available on your server. If WP-CLI is not available, BackupEase runs backups in pure PHP using chunked processing — no shell access required.
+**Important:** The plugin will automatically detect if WP-CLI is available on your server. If WP-CLI is not available, BackupEase runs backups in pure PHP using chunked processing - no shell access required.
 
 == Important Disclaimer ==
 
@@ -160,7 +160,7 @@ This plugin connects to Google Drive (an external service) only when you explici
 == Frequently Asked Questions ==
 
 = Do I need WP-CLI to use BackupEase? =
-No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available and uses it for optimal performance when backups are triggered from the admin UI. If WP-CLI is not available, the plugin runs backups in pure PHP using chunked processing — no shell access required. SSH-equipped users can also paste the per-schedule crontab line shown in the Scheduled Backups tab to drive `wp backupease run` directly from system cron, bypassing PHP request timeouts entirely.
+No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available and uses it for optimal performance when backups are triggered from the admin UI. If WP-CLI is not available, the plugin runs backups in pure PHP using chunked processing - no shell access required. SSH-equipped users can also paste the per-schedule crontab line shown in the Scheduled Backups tab to drive `wp backupease run` directly from system cron, bypassing PHP request timeouts entirely.
 
 = How long does a backup take? =
 Backup time depends on your site size and server resources. Small sites (< 1GB) typically complete in minutes. Large sites may take longer. The aggressiveness setting controls how intensive the backup process is.
@@ -220,16 +220,35 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 
 == Changelog ==
 
+= 2.2.0 =
+- Fixed: Issue with download ZIP file in some cases.
+- Fixed: Backup Summary destinations text.
+- Fixed: UI fixes.
+- Fixed: A folder could be left out of a backup by mistake when its name simply started with the name of an excluded folder (for example "cacheplus" being treated like the excluded "cache"). Exclusions now match the intended folder only.
+- Fixed: Manual backups now always skip the cache, staging, and backup-storage folders automatically - just like scheduled backups do - so an in-progress backup can never accidentally be packed into itself.
+- Fixed: Exclusion paths typed with a leading or trailing slash (e.g. "/wp-content/cache/") are now saved in a consistent form so they reliably exclude the right folder.
+- Fixed: Live backup log shows more accurate information.
+- Added: Google Drive connection wizard.
+- Improved: Added domain name to the backup files.
+- Improved: Faster admin pages. The automatic check for leftover folders from other backup/migration plugins now runs at most once per hour instead of on every admin page load.
+- Improved: Faster backups on sites with large excluded folders. Excluded folders are now skipped entirely instead of being scanned file by file.
+- Updated: Translations template.
+
 = 2.1.0 =
-- Added: Every scheduled backup now shows a ready-to-paste cron line. If you have SSH access to your server, you can run any backup schedule straight from your server's crontab — no PHP timeouts to worry about.
+- Added: Every scheduled backup now shows a ready-to-paste cron line. If you have SSH access to your server, you can run any backup schedule straight from your server's crontab - no PHP timeouts to worry about.
 - Added: A new WP-CLI flag, `wp backupease run --schedule=<id>`, runs any saved schedule from the command line.
-- Improved: Smarter auto-detection of leftover folders from other backup and migration plugins (UpdraftPlus, Duplicator, BlogVault, WP Time Capsule, WPvivid, All-in-One WP Migration). They show up pre-excluded in your exclusions list so they don't bloat your backups — un-check any of them if you want a fully comprehensive backup.
-- Improved: Friendlier wording when WP-CLI isn't installed. Backups still run reliably in pure PHP — that's a normal, supported setup, not a fallback.
+- Improved: Smarter auto-detection of leftover folders from other backup and migration plugins (UpdraftPlus, Duplicator, BlogVault, WP Time Capsule, WPvivid, All-in-One WP Migration). They show up pre-excluded in your exclusions list so they don't bloat your backups - un-check any of them if you want a fully comprehensive backup.
+- Improved: Friendlier wording when WP-CLI isn't installed. Backups still run reliably in pure PHP - that's a normal, supported setup, not a fallback.
 - Improved: The "How to enable WP-CLI" guide is tucked into an "Advanced" section so it stays out of the way until you need it.
 - Updated: Translations template.
 
 = 2.0.0 =
 - Redesign release: Brand-new dark-theme admin UI with the "moss" accent palette across the Dashboard, Manual Backup, Scheduled Backups, Backup Log, License, and Settings tabs.
+- Fixed: A backup that failed to upload to every configured storage destination was incorrectly reported as "complete". Such a backup is now correctly marked as failed, so failure notifications fire and the local copy is kept for a retry.
+- Fixed: A corrupted or zero backup-retention value (by count or by age) could cause a cleanup to delete every backup for that storage provider. Retention now falls back to safe defaults instead of removing everything.
+- Fixed: Resuming an interrupted Google Drive upload could miscalculate the resume position when Google did not return a progress header, stalling the upload. The resume offset is now tracked reliably.
+- Fixed: Database dump chunks are now verified to be fully written to disk. A partial write (for example when the server runs out of disk space) is treated as an error instead of silently producing a truncated .sql file.
+- Improved: Backup progress is now read using a blocking lock and re-read once on a partial read, so the live progress display no longer briefly resets while a backup is updating its status.
 - Fixed: Exclusions not showing on Scheduled Backups.
 - Fixed: Google Drive integration using saved settings value instead of current input.
 - Added: Dedicated Backup Log screen separated from the dashboard, with its own paginated table view.

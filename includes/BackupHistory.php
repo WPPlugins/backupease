@@ -256,7 +256,7 @@ class BackupHistory {
 
 		// Delete WP posts for backups whose files are gone and have no successful storage location.
 		// This handles backups that only ever had a failed destination (e.g. a Dropbox upload that
-		// never succeeded) — they are never touched by provider-specific cleanup above.
+		// never succeeded) - they are never touched by provider-specific cleanup above.
 		$orphaned_posts_deleted = self::cleanup_orphaned_posts();
 
 		$total_deleted = $local_results['deleted'] + $googledrive_results['deleted'];
@@ -551,6 +551,12 @@ class BackupHistory {
 		if ( 'count' === $policy || 'both' === $policy ) {
 			$retention_count = intval( $settings[ $count_key ] ?? 5 );
 
+			// Guard against a corrupted/zero value wiping out every backup. We never
+			// delete everything via a "keep N" rule; fall back to the default of 5.
+			if ( $retention_count < 1 ) {
+				$retention_count = 5;
+			}
+
 			// Keep only N most recent, mark rest for deletion
 			if ( $total_backups > $retention_count ) {
 				$excess_backups = array_slice( $provider_backups, $retention_count );
@@ -562,7 +568,14 @@ class BackupHistory {
 
 		if ( 'days' === $policy || 'both' === $policy ) {
 			$retention_days = intval( $settings[ $days_key ] ?? 30 );
-			$cutoff_date    = current_time( 'timestamp' ) - ( $retention_days * DAY_IN_SECONDS );
+
+			// Guard against a corrupted/zero/negative value, which would push the cutoff
+			// to "now" (or the future) and mark every backup for deletion.
+			if ( $retention_days < 1 ) {
+				$retention_days = 30;
+			}
+
+			$cutoff_date = current_time( 'timestamp' ) - ( $retention_days * DAY_IN_SECONDS );
 
 			foreach ( $provider_backups as $backup ) {
 				$backup_date = strtotime( $backup->post_date );
@@ -619,7 +632,7 @@ class BackupHistory {
 		$storage_locations = array_diff( $storage_locations, [ $provider ] );
 
 		// Track failure state. If the remote delete fails, we still try to
-		// clean up the local record at the end — but only if no surviving
+		// clean up the local record at the end - but only if no surviving
 		// copies of this backup remain anywhere.
 		$delete_failed = false;
 		$failure_error = null; // WP_Error|null
@@ -668,7 +681,7 @@ class BackupHistory {
 							$result = $drive->delete_file( $db_file_id );
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
-									// File is already gone — desired end-state already holds.
+									// File is already gone - desired end-state already holds.
 									Logger::info( sprintf(
 										'Database file already absent from Google Drive (post #%d): %s',
 										$post_id,
@@ -687,7 +700,7 @@ class BackupHistory {
 							$result = $drive->delete_file( $zip_file_id );
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
-									// File is already gone — desired end-state already holds.
+									// File is already gone - desired end-state already holds.
 									Logger::info( sprintf(
 										'Zip file already absent from Google Drive (post #%d): %s',
 										$post_id,
@@ -714,7 +727,7 @@ class BackupHistory {
 			 * Return null to indicate the provider is not handled, true on success,
 			 * false to signal a deletion failure, or a WP_Error for a typed failure
 			 * (use code 'not_found' to signal "the file is already absent on the
-			 * provider" — that is treated as success).
+			 * provider" - that is treated as success).
 			 *
 			 * @param null|bool|\WP_Error $handled  null = not handled, true = success,
 			 *                                      false / WP_Error = failure.
@@ -752,7 +765,7 @@ class BackupHistory {
 			}
 
 			Logger::info( sprintf(
-				'Backup #%d has no surviving copies after failed deletion from %s — removing orphaned record.',
+				'Backup #%d has no surviving copies after failed deletion from %s - removing orphaned record.',
 				$post_id,
 				$provider
 			) );
