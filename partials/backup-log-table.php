@@ -51,38 +51,40 @@ if ( empty( $backups ) ) {
 		$backupease_method_label = ( 'wpcli' === $backupease_backup['method'] ) ? 'WP-CLI' : 'PHP';
 
 		// Status pill class + label.
-		$backupease_status_class = 'pill-muted';
+		$backupease_status_class = 'pwp-pill-muted';
 		$backupease_status_label = '-';
 		if ( 'success' === $backupease_backup['status_key'] ) {
-			$backupease_status_class = 'pill-success';
+			$backupease_status_class = 'pwp-pill-success';
 			$backupease_status_label = '&#10003; ' . __( 'Success', 'backupease' );
 		} elseif ( 'warning' === $backupease_backup['status_key'] ) {
-			$backupease_status_class = 'pill-warn';
+			$backupease_status_class = 'pwp-pill-warn';
 			$backupease_status_label = '&#9888; ' . __( 'Warning', 'backupease' );
 		} elseif ( 'failed' === $backupease_backup['status_key'] ) {
-			$backupease_status_class = 'pill-fail';
+			$backupease_status_class = 'pwp-pill-fail';
 			$backupease_status_label = '&#10007; ' . __( 'Failed', 'backupease' );
 		}
 
-		// Build download URL - prefer ZIP, fall back to DB.
-		$backupease_download_url = '';
-		if ( $backupease_backup['can_download_zip'] ) {
-			$backupease_download_url = add_query_arg(
-				[
-					'action'    => 'backupease_download_backup',
-					'security'  => wp_create_nonce( 'download_backup' ),
-					'backup_id' => $backupease_backup['id'],
-					'file_type' => 'zip',
-				],
-				admin_url( 'admin-ajax.php' )
-			);
-		} elseif ( $backupease_backup['can_download_db'] ) {
-			$backupease_download_url = add_query_arg(
+		// Build separate download URLs for DB and ZIP files.
+		$backupease_download_db_url  = '';
+		$backupease_download_zip_url = '';
+		if ( $backupease_backup['can_download_db'] ) {
+			$backupease_download_db_url = add_query_arg(
 				[
 					'action'    => 'backupease_download_backup',
 					'security'  => wp_create_nonce( 'download_backup' ),
 					'backup_id' => $backupease_backup['id'],
 					'file_type' => 'db',
+				],
+				admin_url( 'admin-ajax.php' )
+			);
+		}
+		if ( $backupease_backup['can_download_zip'] ) {
+			$backupease_download_zip_url = add_query_arg(
+				[
+					'action'    => 'backupease_download_backup',
+					'security'  => wp_create_nonce( 'download_backup' ),
+					'backup_id' => $backupease_backup['id'],
+					'file_type' => 'zip',
 				],
 				admin_url( 'admin-ajax.php' )
 			);
@@ -98,7 +100,7 @@ if ( empty( $backups ) ) {
 				</div>
 			</td>
 			<td>
-				<span class="pill pill-citron"><?php echo esc_html( $backupease_type_label ); ?></span>
+				<span class="pwp-pill pwp-pill-citron"><?php echo esc_html( $backupease_type_label ); ?></span>
 			</td>
 			<td>
 				<span class="be-log-duration"><?php echo esc_html( $backupease_backup['size_formatted'] ); ?></span>
@@ -107,33 +109,39 @@ if ( empty( $backups ) ) {
 				<span class="be-log-duration"><?php echo esc_html( $backupease_backup['duration_formatted'] ); ?></span>
 			</td>
 			<td>
-				<span class="pill pill-citron"><?php echo esc_html( $backupease_method_label ); ?></span>
+				<span class="pwp-pill pwp-pill-citron"><?php echo esc_html( $backupease_method_label ); ?></span>
 			</td>
 			<td>
 				<?php foreach ( $backupease_backup['storage_locations'] as $backupease_loc ) { ?>
-					<span class="pill pill-muted" style="margin: 1px 2px;">
+					<span class="pwp-pill pwp-pill-muted" style="margin: 1px 2px;">
 						<?php echo wp_kses( $backupease_storage_icons[ $backupease_loc ] ?? $backupease_svg_server, Icons::get_allowed_svg_tags() ); ?>
 						<?php echo esc_html( $storage_labels[ $backupease_loc ] ?? ucfirst( $backupease_loc ) ); ?>
 					</span>
 				<?php } ?>
 			</td>
 			<td>
-				<span class="pill <?php echo esc_attr( $backupease_status_class ); ?>"><?php echo esc_html( $backupease_status_label ); ?></span>
+				<span class="pwp-pill <?php echo esc_attr( $backupease_status_class ); ?>"><?php echo esc_html( $backupease_status_label ); ?></span>
 				<?php if ( ! empty( $backupease_backup['error'] ) ) { ?>
 					<div class="be-log-error-hint"><?php echo esc_html( $backupease_backup['error'] ); ?></div>
 				<?php } ?>
 			</td>
 			<td>
-				<div class="action-group">
-					<?php if ( $backupease_download_url ) { ?>
-						<a href="<?php echo esc_url( $backupease_download_url ); ?>" class="act-btn">
+				<div class="pwp-action-group">
+					<?php if ( $backupease_download_db_url ) { ?>
+						<a href="<?php echo esc_url( $backupease_download_db_url ); ?>" class="pwp-act-btn backupease-log-download-db" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
 							<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
-							<?php esc_html_e( 'Download', 'backupease' ); ?>
+							<?php esc_html_e( 'SQL', 'backupease' ); ?>
+						</a>
+					<?php } ?>
+					<?php if ( $backupease_download_zip_url ) { ?>
+						<a href="<?php echo esc_url( $backupease_download_zip_url ); ?>" class="pwp-act-btn backupease-log-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+							<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
+							<?php esc_html_e( 'ZIP', 'backupease' ); ?>
 						</a>
 					<?php } ?>
 					<button
 						type="button"
-						class="act-btn danger backupease-log-delete"
+						class="pwp-act-btn danger backupease-log-delete"
 						data-backup-id="<?php echo esc_attr( (string) $backupease_backup['id'] ); ?>"
 					><?php echo wp_kses( $backupease_svg_trash, Icons::get_allowed_svg_tags() ); ?></button>
 				</div>
@@ -168,10 +176,10 @@ $backupease_offset_end   = min( $current_page * $per_page, $total_filtered );
 				?>
 			</div>
 			<?php if ( $total_pages > 1 ) { ?>
-				<div class="pagination">
+				<div class="pwp-pagination">
 					<button
 						type="button"
-						class="page-btn backupease-log-page-btn"
+						class="pwp-page-btn backupease-log-page-btn"
 						data-page="<?php echo esc_attr( (string) max( 1, $current_page - 1 ) ); ?>"
 						<?php if ( 1 === $current_page ) { ?>
 							disabled
@@ -182,13 +190,13 @@ $backupease_offset_end   = min( $current_page * $per_page, $total_filtered );
 					<?php for ( $backupease_p = 1; $backupease_p <= $total_pages; $backupease_p++ ) { ?>
 						<button
 							type="button"
-							class="page-btn backupease-log-page-btn<?php echo ( $backupease_p === $current_page ) ? ' active' : ''; ?>"
+							class="pwp-page-btn backupease-log-page-btn<?php echo ( $backupease_p === $current_page ) ? ' active' : ''; ?>"
 							data-page="<?php echo esc_attr( (string) $backupease_p ); ?>"
 						><?php echo esc_html( (string) $backupease_p ); ?></button>
 					<?php } ?>
 					<button
 						type="button"
-						class="page-btn backupease-log-page-btn"
+						class="pwp-page-btn backupease-log-page-btn"
 						data-page="<?php echo esc_attr( (string) min( $total_pages, $current_page + 1 ) ); ?>"
 						<?php if ( $current_page === $total_pages ) { ?>
 							disabled

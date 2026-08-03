@@ -8,9 +8,9 @@
 
 /* Sidebar menu icon - keep it crisp on the moss-tinted hover state. */
 #adminmenu .toplevel_page_backupease .wp-menu-image img {
-	max-width: 22px;
-	max-height: 22px;
-	padding: 6px 0 0 0 !important;
+	max-width: 30px;
+	max-height: 30px;
+    padding: 4px 0 !important;
 	opacity: 1 !important;
 }
 
@@ -23,7 +23,8 @@ tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before
 	width: 20px;
 	height: 20px;
 	margin: -4px 5px 0 0;
-	background: url( ../img/backupease-logo.png ) no-repeat center center;
+	background-repeat: no-repeat;
+	background-position: center center;
 	background-size: contain;
 	vertical-align: middle;
 }

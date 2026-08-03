@@ -13,14 +13,14 @@ use BackupEase\UiIcons;
 $backupease_purchase_url = apply_filters( 'backupease_pro_upsell_url', 'https://precisionwp.net/product/backupease/' );
 ?>
 <div class="backupease-section">
-	<div class="form-card">
-		<div class="form-card-head">
+	<div class="pwp-form-card">
+		<div class="pwp-form-card-head">
 			<?php UiIcons::render( 'license' ); ?>
 			<h3><?php esc_html_e( 'BackupEase Pro', 'backupease' ); ?></h3>
-			<span class="pill pill-citron" style="margin-left: auto;"><?php esc_html_e( 'Upgrade Available', 'backupease' ); ?></span>
+			<span class="pwp-pill pwp-pill-citron" style="margin-left: auto;"><?php esc_html_e( 'Upgrade Available', 'backupease' ); ?></span>
 		</div>
 
-		<div class="form-card-body">
+		<div class="pwp-form-card-body">
 			<p style="margin: 0; font-size: 13px; color: var(--be-ink-2); line-height: 1.6;">
 				<?php esc_html_e( 'Unlock the full power of BackupEase with a Pro license. Get advanced scheduling, additional cloud storage providers, site migration, and priority support.', 'backupease' ); ?>
 			</p>
@@ -76,7 +76,7 @@ $backupease_purchase_url = apply_filters( 'backupease_pro_upsell_url', 'https://
 			</div>
 
 			<div>
-				<a href="<?php echo esc_url( $backupease_purchase_url ); ?>" class="btn-primary" target="_blank" rel="noopener noreferrer">
+				<a href="<?php echo esc_url( $backupease_purchase_url ); ?>" class="pwp-btn pwp-btn-primary" target="_blank" rel="noopener noreferrer">
 					<?php UiIcons::render( 'license' ); ?>
 					<span class="label"><?php esc_html_e( 'Upgrade to Pro', 'backupease' ); ?></span>
 				</a>

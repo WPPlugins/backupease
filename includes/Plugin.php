@@ -103,17 +103,18 @@ final class Plugin {
 
 		// Default settings used only for keys that are not already present.
 		$default_settings = [
-			'aggressiveness'     => 'medium',
-			'wpcli_enabled'      => ! empty( $wpcli_path ),
-			'wpcli_path'         => $wpcli_path,
-			'php_cli_path'       => $php_cli_path,
-			'storage_provider'   => 'local',
-			'google_drive_token' => '',
-			'exclusions'         => \BackupEase\Features\Exclusions::get_default_exclusions(),
-			'retention_enabled'  => true,
-			'retention_policy'   => 'count',
-			'retention_count'    => 5,
-			'retention_days'     => 30,
+			'aggressiveness'       => 'medium',
+			'wpcli_enabled'        => ! empty( $wpcli_path ),
+			'wpcli_path'           => $wpcli_path,
+			'php_cli_path'         => $php_cli_path,
+			'storage_provider'     => 'local',
+			'google_drive_token'   => '',
+			'exclusions'           => \BackupEase\Features\Exclusions::get_default_exclusions(),
+			'retention_enabled'    => true,
+			'retention_policy'     => 'count',
+			'retention_count'      => 5,
+			'retention_days'       => 30,
+			'schedule_email_theme' => 'auto',
 		];
 
 		// Merge defaults *into* any existing settings so user choices (aggressiveness,
@@ -243,34 +244,18 @@ final class Plugin {
 			return '';
 		}
 
-		// Try common WP-CLI paths - absolute paths first so the stored value is always usable
-		// by the webserver's shell (which may have a stripped PATH)
-		$paths = [
-			'/usr/local/bin/wp',     // Common install location
-			'/usr/bin/wp',           // Alternative location
-			'wp',                    // In PATH (last resort)
-		];
-
-		foreach ( $paths as $path ) {
+		// Locate the binary. ServerCapabilities runs the full cascade (`which wp` then
+		// common install paths) and returns only absolute paths that pass
+		// is_executable(), so the webserver's shell - which may have a stripped PATH -
+		// can always find whatever we return here.
+		foreach ( ServerCapabilities::get_wp_cli_candidates() as $path ) {
 			// Invoke WP-CLI via the CLI PHP binary to avoid CGI/FastCGI SAPI rejection.
-			$output = @shell_exec( escapeshellarg( $php_cli ) . ' ' . escapeshellcmd( $path ) . ' --info --allow-root 2>&1' );
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+			$output = @shell_exec( escapeshellarg( $php_cli ) . ' ' . escapeshellarg( $path ) . ' --info --allow-root 2>&1' );
+
 			// Check for 'WP-CLI version' specifically - the SAPI error message also
 			// contains 'WP-CLI' which caused false-positive detection on CGI servers.
 			if ( ! empty( $output ) && false !== strpos( $output, 'WP-CLI version' ) ) {
-				// If we matched via bare 'wp', resolve to the absolute path so the
-				// webserver's shell (which has a stripped PATH) can find the binary.
-				if ( 'wp' === $path ) {
-					$resolved = trim( (string) @shell_exec( 'which wp 2>/dev/null' ) );
-					if ( ! empty( $resolved ) && file_exists( $resolved ) ) {
-						$path = $resolved;
-					}
-				}
-
-				// Persist the PHP CLI path alongside the WP-CLI path
-				$existing                   = get_option( 'backupease_settings', [] );
-				$existing['php_cli_path']   = $php_cli;
-				update_option( 'backupease_settings', $existing );
-
 				return $path;
 			}
 		}
@@ -392,14 +377,16 @@ final class Plugin {
 		$screen = get_current_screen();
 
 		if ( $screen && 'toplevel_page_backupease' === $screen->id ) {
-			$classes .= ' backupease-admin-page';
+			// .pwp-app is the shared PrecisionWP framework scope; the legacy
+			// .backupease-admin-page class stays for JS hooks + bespoke CSS.
+			$classes .= ' backupease-admin-page pwp-app';
 
 			// Mirror an explicit theme preference onto <body> so the wp-admin content
 			// chrome behind the app (which sits above the data-theme'd wrapper in the
 			// DOM) flips too. 'auto' adds no class - the JS resolves it client-side.
 			$theme = self::get_admin_theme();
 			if ( 'light' === $theme || 'dark' === $theme ) {
-				$classes .= ' backupease-theme-' . $theme;
+				$classes .= ' backupease-theme-' . $theme . ' pwp-theme-' . $theme;
 			}
 		}
 
@@ -435,7 +422,7 @@ final class Plugin {
 				
 				include BACKUPEASE_DIR . 'partials/dashboard.php';
 			},
-			BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png',
+			BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png?ver=' . filemtime( BACKUPEASE_DIR . 'assets/img/backupease-logo.png' ),
 			100
 		);
 	}
@@ -757,16 +744,39 @@ final class Plugin {
 			[],
 			filemtime( BACKUPEASE_DIR . 'assets/css/BackupEaseGlobal.css' )
 		);
-		
+
+		// Cache-bust the plugins-list icon separately from the stylesheet itself,
+		// since the CSS file's own filemtime() doesn't change when only the logo does.
+		$logo_url = BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png?ver=' . filemtime( BACKUPEASE_DIR . 'assets/img/backupease-logo.png' );
+
+		wp_add_inline_style(
+			BACKUPEASE_NAME . 'Global',
+			'tr[data-plugin="backupease/backupease.php"] .plugin-title strong::before,
+			tr[data-plugin="backupease-pro/backupease-pro.php"] .plugin-title strong::before {
+				background-image: url(' . esc_url( $logo_url ) . ');
+			}'
+		);
+
 		// Plugin-specific page
 		if ( 'toplevel_page_backupease' === $hook ) {
+			$precisionwp_handle = BACKUPEASE_NAME . 'PrecisionWP';
+
+			// Shared PrecisionWP design-system framework (must load first).
+			wp_enqueue_style(
+				$precisionwp_handle,
+				BACKUPEASE_PLUGIN_URL . 'assets/css/PrecisionWP.css',
+				[],
+				filemtime( BACKUPEASE_DIR . 'assets/css/PrecisionWP.css' )
+			);
+
+			// Plugin-specific (bespoke) components, including --be-* token aliases (--be-* -> --pwp-*).
 			wp_enqueue_style(
 				BACKUPEASE_NAME,
 				BACKUPEASE_PLUGIN_URL . 'assets/css/BackupEase.css',
-				[],
+				[ $precisionwp_handle ],
 				filemtime( BACKUPEASE_DIR . 'assets/css/BackupEase.css' )
 			);
-			
+
 			wp_enqueue_script(
 				BACKUPEASE_NAME,
 				BACKUPEASE_PLUGIN_URL . 'assets/js/BackupEase.js',
@@ -847,6 +857,8 @@ final class Plugin {
 						'uploadFailed'      => esc_html__( 'Upload failed', 'backupease' ),
 						'scheduleActive'    => esc_html__( 'Active', 'backupease' ),
 						'schedulePaused'    => esc_html__( 'Paused', 'backupease' ),
+						'runningSchedule'   => esc_html__( 'Running:', 'backupease' ),
+						'runningBackup'     => esc_html__( 'Running backup...', 'backupease' ),
 						'exportingDatabase' => esc_html__( 'Exporting database', 'backupease' ),
 						'databaseExported'  => esc_html__( 'Database exported', 'backupease' ),
 						'excluding'         => esc_html__( 'Excluding', 'backupease' ),
@@ -1648,7 +1660,7 @@ final class Plugin {
 	 *
 	 * @return mixed The sanitized value
 	 */
-	public function wp_recursive_sanitize( mixed $value, array $context = [] ): mixed {
+	public function wp_recursive_sanitize( $value, array $context = [] ) {
 		if ( is_array( $value ) ) {
 			foreach ( $value as $key => $item ) {
 				$new_context   = array_merge( $context, [ $key ] );
@@ -1685,6 +1697,14 @@ final class Plugin {
 			}
 		}
 
+		// Validate the email notification theme
+		if ( ! empty( $sanitized_settings['schedule_email_theme'] ) ) {
+			$valid_themes = [ 'auto', 'light', 'dark' ];
+			if ( ! in_array( $sanitized_settings['schedule_email_theme'], $valid_themes, true ) ) {
+				return new WP_Error( 'schedule_email_theme', esc_html__( 'Invalid email notification theme', 'backupease' ) );
+			}
+		}
+
 		// Validate storage provider
 		if ( ! empty( $sanitized_settings['storage_provider'] ) ) {
 			$valid_providers = apply_filters( 'backupease_valid_storage_providers', [ 'local', 'googledrive' ] );
@@ -1717,6 +1737,18 @@ final class Plugin {
 			}
 		}
 
+		// Validate the WP-CLI path. This value is handed to the shell, so every
+		// execution site escapes it with escapeshellarg(); rejecting shell
+		// metacharacters here is defence in depth, keeping a hostile value out of the
+		// options table entirely. sanitize_text_field() leaves ; | && ` and $() intact.
+		if ( ! empty( $sanitized_settings['wpcli_path'] ) ) {
+			$wpcli_path = (string) $sanitized_settings['wpcli_path'];
+
+			if ( 1 !== preg_match( '#^[A-Za-z0-9 _./\\\\:-]+$#', $wpcli_path ) ) {
+				return new WP_Error( 'wpcli_path', esc_html__( 'The WP-CLI path may only contain letters, numbers, spaces, and the characters / \\ : . _ -', 'backupease' ) );
+			}
+		}
+
 		return $sanitized_settings;
 	}
 	
@@ -1727,7 +1759,7 @@ final class Plugin {
 	 *
 	 * @return mixed
 	 */
-	public static function get_settings( string $key = '' ): mixed {
+	public static function get_settings( string $key = '' ) {
 		if ( ! empty( $key ) ) {
 			return self::$settings[ $key ] ?? null;
 		}
@@ -2356,18 +2388,36 @@ final class Plugin {
 			// where `wp` exists but exec() is disabled would misleadingly report
 			// "executable not found", contradicting the admin's own `which wp`.
 			$disabled_functions = ini_get( 'disable_functions' );
+			$found_path         = ServerCapabilities::find_wp_cli();
+
 			if ( !function_exists( 'shell_exec' ) ) {
-				$reason = esc_html__( 'shell_exec() is disabled on this server (required to detect and run WP-CLI).', 'backupease' );
+				$blocker = esc_html__( 'shell_exec() is disabled on this server (required to detect and run WP-CLI).', 'backupease' );
 			} elseif ( $disabled_functions && false !== stripos( $disabled_functions, 'shell_exec' ) ) {
-				$reason = esc_html__( 'shell_exec() is disabled in php.ini (required to detect and run WP-CLI).', 'backupease' );
+				$blocker = esc_html__( 'shell_exec() is disabled in php.ini (required to detect and run WP-CLI).', 'backupease' );
 			} elseif ( ! ServerCapabilities::wpcli_db_dump_supported() ) {
-				$reason = esc_html__( "PHP exec() is disabled on this server (required by WP-CLI's `wp db export`). WP-CLI mode is unavailable; backups will use PHP mode instead.", 'backupease' );
+				$blocker = esc_html__( "PHP exec() is disabled on this server (required by WP-CLI's `wp db export`). WP-CLI mode is unavailable; backups will use PHP mode instead.", 'backupease' );
 			} elseif ( empty( self::resolve_php_cli_binary() ) ) {
-				$reason = esc_html__( 'No CLI-SAPI PHP binary found on this server (CGI/FastCGI PHP cannot run WP-CLI).', 'backupease' );
+				$blocker = esc_html__( 'No CLI-SAPI PHP binary found on this server (CGI/FastCGI PHP cannot run WP-CLI).', 'backupease' );
+			} elseif ( ! empty( $found_path ) ) {
+				$blocker = esc_html__( 'The file was found but did not report a WP-CLI version when run.', 'backupease' );
 			} else {
-				$reason = esc_html__( 'WP-CLI executable not found in /usr/local/bin/wp, /usr/bin/wp, or system PATH', 'backupease' );
+				$blocker = esc_html__( 'WP-CLI executable not found in any common install path or the system PATH.', 'backupease' );
 			}
-			
+
+			// Name the binary when it is demonstrably on disk. Reporting "not found" on
+			// a host where the admin's own `which wp` succeeds sends them down the wrong
+			// debugging path - the blocker is a disabled function, not a missing file.
+			if ( ! empty( $found_path ) ) {
+				$reason = sprintf(
+					/* translators: 1: WP-CLI absolute path, 2: reason WP-CLI cannot be used */
+					esc_html__( 'WP-CLI was found at %1$s but it cannot be used. %2$s', 'backupease' ),
+					esc_html( $found_path ),
+					$blocker
+				);
+			} else {
+				$reason = $blocker;
+			}
+
 			wp_send_json_success( [
 				'message'   => esc_html__( 'WP-CLI not detected.', 'backupease' ),
 				'available' => false,
@@ -2486,7 +2536,7 @@ final class Plugin {
 
 		// Get backup file path
 		$file_key  = 'db' === $file_type ? '_backupease_db_file' : '_backupease_zip_file';
-		$file_path = get_post_meta( $backup_id, $file_key, true );
+		$file_path = Paths::resolve_backup_file_path( get_post_meta( $backup_id, $file_key, true ) );
 
 		if ( !$file_path || ! file_exists( $file_path ) ) {
 			wp_die( esc_html__( 'Backup file not found', 'backupease' ), '', [ 'response' => 404 ] );
@@ -2858,10 +2908,10 @@ final class Plugin {
 		$is_first = ( 1 === $current_page );
 		$is_last = ( $total_pages === $current_page );
 
-		$html = '<nav class="backupease-pagination pagination" aria-label="' . esc_attr__( 'Backup history pages', 'backupease' ) . '">';
+		$html = '<nav class="backupease-pagination pwp-pagination" aria-label="' . esc_attr__( 'Backup history pages', 'backupease' ) . '">';
 
 		// First button
-		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="1"';
+		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="1"';
 		if ( $is_first ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -2869,7 +2919,7 @@ final class Plugin {
 
 		// Previous button
 		$prev_page = max( 1, $current_page - 1 );
-		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $prev_page ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $prev_page ) . '"';
 		if ( $is_first ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -2881,7 +2931,7 @@ final class Plugin {
 				$html .= '<span class="backupease-page-ellipsis" aria-hidden="true">&hellip;</span>';
 			} else {
 				$is_current = ( $page === $current_page );
-				$page_classes = 'button backupease-page-btn page-btn' . ( $is_current ? ' active' : '' );
+				$page_classes = 'button backupease-page-btn pwp-page-btn' . ( $is_current ? ' active' : '' );
 				$html .= '<button type="button" class="' . esc_attr( $page_classes ) . '" data-page="' . esc_attr( $page ) . '"';
 				if ( $is_current ) {
 					$html .= ' aria-current="page" disabled';
@@ -2893,14 +2943,14 @@ final class Plugin {
 
 		// Next button
 		$next_page = min( $total_pages, $current_page + 1 );
-		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $next_page ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $next_page ) . '"';
 		if ( $is_last ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
 		$html .= ' aria-label="' . esc_attr__( 'Next page', 'backupease' ) . '">&rsaquo;</button>';
 
 		// Last button
-		$html .= '<button type="button" class="button backupease-page-btn page-btn backupease-page-nav" data-page="' . esc_attr( $total_pages ) . '"';
+		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $total_pages ) . '"';
 		if ( $is_last ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
@@ -3184,8 +3234,8 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => __( 'Backup not found', 'backupease' ) ] );
 		}
 
-		$db_file  = (string) get_post_meta( $backup_id, '_backupease_db_file', true );
-		$zip_file = (string) get_post_meta( $backup_id, '_backupease_zip_file', true );
+		$db_file  = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_db_file', true ) );
+		$zip_file = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_zip_file', true ) );
 
 		if ( ( empty( $db_file ) || ! file_exists( $db_file ) ) && ( empty( $zip_file ) || ! file_exists( $zip_file ) ) ) {
 			wp_send_json_error( [ 'message' => __( 'Backup files not found', 'backupease' ) ] );
@@ -3309,8 +3359,8 @@ final class Plugin {
 			die();
 		}
 
-		$db_file  = (string) get_post_meta( $backup_id, '_backupease_db_file', true );
-		$zip_file = (string) get_post_meta( $backup_id, '_backupease_zip_file', true );
+		$db_file  = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_db_file', true ) );
+		$zip_file = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_zip_file', true ) );
 
 		if ( ( empty( $db_file ) || ! file_exists( $db_file ) ) && ( empty( $zip_file ) || ! file_exists( $zip_file ) ) ) {
 			set_transient( 'backupease_upload_progress_' . $backup_id, [
@@ -3384,7 +3434,7 @@ final class Plugin {
 			ob_start();
 			foreach ( $storage_locations as $p ) {
 				?>
-				<button type="button" class="button button-small button-link-delete backupease-delete-from-provider"
+				<button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
 						data-backup-id="<?php echo esc_attr( (string) $backup_id ); ?>"
 						data-provider="<?php echo esc_attr( $p ); ?>"
 						title="<?php /* translators: %s: storage provider name (e.g. Google Drive, Dropbox) */ echo esc_attr( sprintf( __( 'Delete %s', 'backupease' ), $storage_labels[ $p ] ?? ucfirst( $p ) ) ); ?>">
@@ -3558,8 +3608,8 @@ final class Plugin {
 
 		foreach ( $all_posts as $post ) {
 			$meta     = get_post_meta( $post->ID );
-			$db_file  = $meta['_backupease_db_file'][0] ?? '';
-			$zip_file = $meta['_backupease_zip_file'][0] ?? '';
+			$db_file  = Paths::resolve_backup_file_path( $meta['_backupease_db_file'][0] ?? '' );
+			$zip_file = Paths::resolve_backup_file_path( $meta['_backupease_zip_file'][0] ?? '' );
 			$db_size  = (int) ( $meta['_backupease_db_size'][0] ?? 0 );
 			$zip_size = (int) ( $meta['_backupease_zip_size'][0] ?? 0 );
 			$status   = $meta['_backupease_status'][0] ?? '';

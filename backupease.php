@@ -2,22 +2,22 @@
 /**
  * Plugin Name: BackupEase
  * Plugin URI: https://precisionwp.net/product/backupease/
- * Description: Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.
- * Version: 2.2.0
+ * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
+ * Version: 2.2.1
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: backupease
  * Domain Path: /languages
- * Requires at least: 5.3
  * Requires PHP: 7.4
+ * Requires at least: 5.3
  */
 
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.2.0' );
+define( 'BACKUPEASE_VERSION', '2.2.1' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -31,21 +31,21 @@ spl_autoload_register( function( $class ) {
 	$base_dir = BACKUPEASE_DIR . 'includes/';
 	
 	$len = strlen( $prefix );
-	if( 0 !== strncmp( $prefix, $class, $len ) ) {
+	if ( 0 !== strncmp( $prefix, $class, $len ) ) {
 		return;
 	}
 	
 	$relative_class = substr( $class, $len );
 	$file           = $base_dir . str_replace( '\\', '/', $relative_class ) . '.php';
 	
-	if( file_exists( $file ) ) {
+	if ( file_exists( $file ) ) {
 		require $file;
 	}
 } );
 
-if( !version_compare( PHP_VERSION, '7.4', '>=' ) ) {
+if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 	add_action( 'admin_notices', 'backupease_fail_php_version' );
-} elseif( !version_compare( get_bloginfo( 'version' ), '5.0', '>=' ) ) {
+} elseif ( ! version_compare( get_bloginfo( 'version' ), '5.0', '>=' ) ) {
 	add_action( 'admin_notices', 'backupease_fail_wp_version' );
 } else {
 	// Plugin activation
@@ -62,10 +62,16 @@ if( !version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 	add_action( 'plugins_loaded', function() {
 		BackupEase\Plugin::get_instance();
 		BackupEase\BackupHistory::init();
+		
+		// Not a settings-tab feature - a one-off marketing touchpoint, so it's
+		// bootstrapped directly instead of going through Features.php.
+		if ( is_admin() ) {
+			new BackupEase\Features\ReviewRequest();
+		}
 	} );
 	
 	// Load WP-CLI command
-	if( defined( 'WP_CLI' ) && WP_CLI ) {
+	if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		require_once BACKUPEASE_DIR . 'includes/CLI/BackupCommand.php';
 		WP_CLI::add_command( 'backupease', 'BackupEase\CLI\BackupCommand' );
 	}

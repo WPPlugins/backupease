@@ -20,6 +20,11 @@ class ServerCapabilities {
 	const OPTION_KEY = 'backupease_server_capabilities';
 
 	/**
+	 * In-request memo for find_wp_cli(). Null until first resolved.
+	 */
+	private static ?string $wp_cli_path = null;
+
+	/**
 	 * PHP functions that affect subprocess / WP-CLI execution capability.
 	 * exec() is specifically required by WP-CLI's wp db export command.
 	 */
@@ -82,6 +87,102 @@ class ServerCapabilities {
 	public static function wpcli_db_dump_supported(): bool {
 		$capabilities = self::get();
 		return ! empty( $capabilities['wpcli_db_dump_supported'] );
+	}
+
+	/**
+	 * Locate the WP-CLI executable on this server.
+	 *
+	 * Discovery only: this reports where the binary lives, NOT whether this server
+	 * is allowed to run it. Callers that need a usable WP-CLI must still pass the
+	 * exec-function gates - see Plugin::detect_wpcli().
+	 *
+	 * Memoised per request: the lookup can shell out, and it is consulted up to
+	 * three times during a single backup run.
+	 *
+	 * @return string Absolute path to the WP-CLI executable, or empty string if not found.
+	 */
+	public static function find_wp_cli(): string {
+		if ( null !== self::$wp_cli_path ) {
+			return self::$wp_cli_path;
+		}
+
+		$candidates        = self::get_wp_cli_candidates();
+		self::$wp_cli_path = isset( $candidates[0] ) ? $candidates[0] : '';
+
+		return self::$wp_cli_path;
+	}
+
+	/**
+	 * Build the list of WP-CLI paths that exist and are executable by the web-server
+	 * user, best match first.
+	 *
+	 * Cascade:
+	 * 1. `which wp` - only when shell_exec() is genuinely callable (function_available()
+	 *    covers both function_exists() and php.ini disable_functions).
+	 * 2. Common install locations - the fallback that matters on shared hosting, where
+	 *    shell_exec() is routinely disabled and step 1 can never run.
+	 * 3. is_executable() on every candidate, so a path that exists but that the
+	 *    web-server user cannot run is discarded rather than reported as "found".
+	 *
+	 * @return array List of absolute paths, best match first. Empty if none found.
+	 */
+	public static function get_wp_cli_candidates(): array {
+		$candidates = [];
+
+		// `which` is POSIX-only, and the redirect syntax would create a stray "nul"
+		// file under cmd.exe.
+		$is_windows = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
+
+		if ( ! $is_windows && self::function_available( 'shell_exec' ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+			$resolved = trim( (string) @shell_exec( 'which wp 2>/dev/null' ) );
+
+			if ( '' !== $resolved ) {
+				$candidates[] = $resolved;
+			}
+		}
+
+		$common_paths = [
+			'/usr/local/bin/wp',
+			'/usr/bin/wp',
+			'/opt/wp-cli/bin/wp',
+			'/usr/local/wp-cli/wp',
+		];
+
+		// getenv() returns false under some FPM pools; guard so we do not probe a
+		// bogus "/.local/bin/wp".
+		$home = untrailingslashit( (string) getenv( 'HOME' ) );
+		if ( '' !== $home ) {
+			$common_paths[] = $home . '/.local/bin/wp';
+			$common_paths[] = $home . '/bin/wp';
+		}
+
+		/**
+		 * Filter the fallback WP-CLI paths probed when `which wp` is unavailable.
+		 *
+		 * Lets host-specific add-ons register unusual layouts without a core change.
+		 *
+		 * @param array $common_paths Absolute candidate paths, best match first.
+		 */
+		$common_paths = (array) apply_filters( 'backupease_wpcli_candidate_paths', $common_paths );
+
+		$candidates = array_merge( $candidates, $common_paths );
+		$executable = [];
+
+		foreach ( array_unique( $candidates ) as $path ) {
+			$path = (string) $path;
+
+			if ( '' === $path ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( @is_executable( $path ) ) {
+				$executable[] = $path;
+			}
+		}
+
+		return $executable;
 	}
 
 	/**

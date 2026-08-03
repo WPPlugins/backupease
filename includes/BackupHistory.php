@@ -176,8 +176,8 @@ class BackupHistory {
 		foreach ( $posts as $post ) {
 			// Fetch all meta for this post at once (served from cache after priming above)
 			$meta     = get_post_meta( $post->ID );
-			$db_file  = isset( $meta['_backupease_db_file'][0] ) ? $meta['_backupease_db_file'][0] : '';
-			$zip_file = isset( $meta['_backupease_zip_file'][0] ) ? $meta['_backupease_zip_file'][0] : '';
+			$db_file  = isset( $meta['_backupease_db_file'][0] ) ? Paths::resolve_backup_file_path( $meta['_backupease_db_file'][0] ) : '';
+			$zip_file = isset( $meta['_backupease_zip_file'][0] ) ? Paths::resolve_backup_file_path( $meta['_backupease_zip_file'][0] ) : '';
 
 			$storage_locations_raw = isset( $meta['_backupease_storage_locations'][0] )
 				? maybe_unserialize( $meta['_backupease_storage_locations'][0] )
@@ -318,8 +318,8 @@ class BackupHistory {
 			// If 'local' is still listed as a location, verify the files actually exist.
 			// If they are gone, treat the local location as no longer present.
 			if ( in_array( 'local', $storage_locations, true ) ) {
-				$db_file  = get_post_meta( $backup->ID, '_backupease_db_file', true );
-				$zip_file = get_post_meta( $backup->ID, '_backupease_zip_file', true );
+				$db_file  = Paths::resolve_backup_file_path( get_post_meta( $backup->ID, '_backupease_db_file', true ) );
+				$zip_file = Paths::resolve_backup_file_path( get_post_meta( $backup->ID, '_backupease_zip_file', true ) );
 
 				$db_exists  = ! empty( $db_file ) && file_exists( $db_file );
 				$zip_exists = ! empty( $zip_file ) && file_exists( $zip_file );
@@ -640,8 +640,8 @@ class BackupHistory {
 		if ( 'local' === $provider ) {
 			// Delete local files
 			$file_handler = \BackupEase\FileHandler::get_instance();
-			$db_file      = get_post_meta( $post_id, '_backupease_db_file', true );
-			$zip_file     = get_post_meta( $post_id, '_backupease_zip_file', true );
+			$db_file      = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
+			$zip_file     = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
 
 			if ( $db_file && file_exists( $db_file ) ) {
 				$file_handler->delete_file( $db_file );
@@ -815,8 +815,8 @@ class BackupHistory {
 			return true;
 		}
 
-		$db_file  = get_post_meta( $post_id, '_backupease_db_file', true );
-		$zip_file = get_post_meta( $post_id, '_backupease_zip_file', true );
+		$db_file  = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
+		$zip_file = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
 
 		if ( $db_file && file_exists( $db_file ) ) {
 			return true;

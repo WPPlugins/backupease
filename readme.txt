@@ -3,16 +3,18 @@ Contributors: precisionwp
 Tags: backup, restore, database, migration, scheduled backups
 Requires at least: 5.3
 Tested up to: 7.0
-Stable tag: 2.2.0
+Stable tag: 2.2.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: backupease
 Domain Path: /languages
 
-Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.
+WordPress backups that finish on any host - WP-CLI or chunked PHP, scheduled runs, Google Drive sync, and one-click site migration.
 
 == Description ==
+
+Tired of WordPress backups that time out or fail on shared hosting? BackupEase automatically detects WP-CLI and falls back to reliable chunked PHP processing when it isn't available, so your backup finishes on any server. Schedule automatic backups to Google Drive, keep a rolling history with per-provider retention, and move an entire site to a new host in minutes with one-click migration (BackupEase Pro).
 
 **BackupEase** is a powerful yet user-friendly WordPress backup plugin that protects your website data with automated backups, flexible scheduling, and multiple storage options. BackupEase combines intelligent backup technology with an intuitive interface to make website protection effortless.
 
@@ -215,10 +217,27 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 2. Manual Backup
 3. Scheduled Backups
 4. Backup Log
-5. License
-6. Settings
+5. Migration
+6. License
+7. Settings
 
 == Changelog ==
+
+= 2.2.1 =
+- Fixed: Some scheduled backups completed successfully but didn't show up in Recent Backups. Backups are now reliably recorded every time, and a clear error is logged in the rare case a backup record still can't be saved.
+- Fixed: A "file not within allowed path" warning could appear on the Recent Backups and Backup Log screens after moving or cloning a site (for example, promoting a staging site to production).
+- Fixed: Fatal error on PHP 7.4 ("must be an instance of BackupEase\mixed") caused by a PHP 8.0-only `mixed` type declaration on `Plugin::get_settings()` and `Plugin::wp_recursive_sanitize()`. The plugin now loads correctly on PHP 7.4 as documented.
+- Fixed: Backups could fail to start if the path to WP-CLI contained a space.
+- Fixed: Some UI issues.
+- Fixed: A scheduled backup started via `wp backupease run --schedule=<id>` would run even if the schedule was disabled/paused in the UI; WP-CLI now checks the schedule's enabled state just like WP-Cron does.
+- Improved: WP-CLI is now detected on more hosts, including many shared hosting setups.
+- Improved: Clearer message when WP-CLI is installed but your host blocks it.
+- Improved: In Settings → Retention, each storage provider's retention options (Google Drive, Local Server) now only show up when that provider is selected as a storage destination.
+- Improved: Consolidated design guide to PrecisionWP.css
+- Security: The WP-CLI Path setting is now checked before it is saved.
+- Added: New filter for developers to set a custom WP-CLI location.
+- Added: New settings field for email notifications theme (light or dark).
+- Updated: Translations template.
 
 = 2.2.0 =
 - Fixed: Issue with download ZIP file in some cases.

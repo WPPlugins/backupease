@@ -192,28 +192,20 @@ final class BackupEngine {
 		$state['progress'] = 5;
 		$this->save_state( $state );
 		
-		// Get WP-CLI path - resolve bare 'wp' to an absolute path so the webserver's
-		// shell (which has a stripped PATH) can actually find the binary.
-		$wpcli_path = Plugin::get_settings( 'wpcli_path' ) ? : 'wp';
+		// Get WP-CLI path - resolve a missing or bare 'wp' value to an absolute path so
+		// the webserver's shell (which has a stripped PATH) can actually find the binary.
+		$wpcli_path = Plugin::get_settings( 'wpcli_path' );
 
-		if ( 'wp' === $wpcli_path ) {
-			$resolved = trim( (string) @shell_exec( 'which wp 2>/dev/null' ) );
+		if ( empty( $wpcli_path ) || 'wp' === $wpcli_path ) {
+			$wpcli_path = ServerCapabilities::find_wp_cli();
+		}
 
-			if ( ! empty( $resolved ) && file_exists( $resolved ) ) {
-				$wpcli_path = $resolved;
-			} else {
-				foreach ( [ '/usr/local/bin/wp', '/usr/bin/wp' ] as $candidate ) {
-					if ( file_exists( $candidate ) ) {
-						$wpcli_path = $candidate;
-						break;
-					}
-				}
-			}
+		if ( empty( $wpcli_path ) ) {
+			Logger::warning( 'WP-CLI executable could not be located. Falling back to PHP mode.' );
+			$state['use_wpcli'] = false;
+			$this->save_state( $state );
 
-			// Persist the resolved path back into settings
-			$raw               = Plugin::get_settings();
-			$raw['wpcli_path'] = $wpcli_path;
-			Plugin::save_settings( $raw );
+			return $this->start_php_backup();
 		}
 
 		// Get the PHP CLI binary path. On CGI/FastCGI servers the default PHP binary
@@ -247,7 +239,7 @@ final class BackupEngine {
 			$command = sprintf(
 				'start /B %s %s backupease run_background --path=%s --allow-root > %s 2>&1',
 				escapeshellarg( $php_cli ),
-				$wpcli_path,
+				escapeshellarg( $wpcli_path ),
 				escapeshellarg( ABSPATH ),
 				escapeshellarg( $log_file )
 			);
@@ -260,7 +252,7 @@ final class BackupEngine {
 			$command = sprintf(
 				'(%s %s backupease run_background --path=%s --allow-root > %s 2>&1 &) && echo backupease_bg_launched',
 				escapeshellarg( $php_cli ),
-				$wpcli_path,
+				escapeshellarg( $wpcli_path ),
 				escapeshellarg( ABSPATH ),
 				escapeshellarg( $log_file )
 			);
@@ -304,7 +296,7 @@ final class BackupEngine {
 			$bg_cmd         = sprintf(
 				'%s %s backupease run_background --path=%s --allow-root',
 				escapeshellarg( $php_cli ),
-				$wpcli_path,
+				escapeshellarg( $wpcli_path ),
 				escapeshellarg( ABSPATH )
 			);
 			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open,Generic.PHP.ForbiddenFunctions.Found
@@ -1268,8 +1260,19 @@ final class BackupEngine {
 				$state['error']  = __( 'The backup process stopped unexpectedly. Please try again.', 'backupease' );
 				$this->save_state( $state );
 			}
+		} elseif (
+			( $state['use_wpcli'] ?? false ) &&
+			self::STATE_COMPLETE === ( $state['status'] ?? '' ) &&
+			empty( $state['backup_history_id'] )
+		) {
+			// The WP-CLI process already marked itself complete, but the history record
+			// (backupease_backup post) never got saved - e.g. a stale save-history.lock
+			// blocked it. finalize_recovered_backup() is a no-op on state/progress here
+			// (already complete) and simply retries saving the missing history record.
+			Logger::info( 'Completed backup missing history record: retrying history save' );
+			$state = $this->finalize_recovered_backup( $state );
 		}
-		
+
 		return $state;
 	}
 

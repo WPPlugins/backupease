@@ -17,8 +17,8 @@ use BackupEase\BackupHistory;
 use BackupEase\Icons;
 use BackupEase\UiIcons;
 ?>
-<div class="table-wrap" style="overflow-x:auto;">
-	<table class="backupease-backups-table data-table">
+<div class="pwp-table-wrap" style="overflow-x:auto;">
+	<table class="backupease-backups-table pwp-data-table">
 		<thead>
 		<tr>
 			<th><?php esc_html_e( 'Date & Time', 'backupease' ); ?></th>
@@ -61,18 +61,18 @@ use BackupEase\UiIcons;
 					<?php } ?>
 				</td>
 				<td>
-					<span class="backupease-method-badge backupease-method-<?php echo esc_attr( $backup['method'] ); ?> pill pill-muted">
+					<span class="backupease-method-badge backupease-method-<?php echo esc_attr( $backup['method'] ); ?> pwp-pill pwp-pill-muted">
 						<?php echo esc_html( strtoupper( $backup['method'] ?? 'PHP' ) ); ?>
 					</span>
 				</td>
 				<td>
 					<?php if ( 'scheduled' === ( $backup['trigger'] ?? 'manual' ) ) { ?>
-						<span class="backupease-trigger-badge backupease-trigger-scheduled pill pill-citron">
+						<span class="backupease-trigger-badge backupease-trigger-scheduled pwp-pill pwp-pill-citron">
 							<?php UiIcons::render( 'schedule' ); ?>
 							<?php esc_html_e( 'Scheduled', 'backupease' ); ?>
 						</span>
 					<?php } else { ?>
-						<span class="backupease-trigger-badge backupease-trigger-manual pill pill-moss">
+						<span class="backupease-trigger-badge backupease-trigger-manual pwp-pill pwp-pill-moss">
 							<?php UiIcons::render( 'play' ); ?>
 							<?php esc_html_e( 'Manual', 'backupease' ); ?>
 						</span>
@@ -86,7 +86,7 @@ use BackupEase\UiIcons;
 							$loc_slug      = sanitize_html_class( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 							$loc_icon      = Icons::get( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 							$loc_icon_html = '' !== $loc_icon ? $loc_icon : UiIcons::get( 'cloud' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-							echo '<span class="backupease-storage-badge pill backupease-storage-' . esc_attr( $loc_slug ) . '">';
+							echo '<span class="backupease-storage-badge pwp-pill backupease-storage-' . esc_attr( $loc_slug ) . '">';
 							echo wp_kses( $loc_icon_html, Icons::get_allowed_svg_tags() );
 							echo esc_html( $loc_label );
 							echo '</span>';
@@ -95,21 +95,21 @@ use BackupEase\UiIcons;
 					</div>
 				</td>
 				<td class="backupease-backup-actions">
-					<div class="action-group">
+					<div class="pwp-action-group">
 					<?php if ( $backup['db_exists'] ) { ?>
-						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" class="act-btn backupease-download-db" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn backupease-download-db" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
 							<?php UiIcons::render( 'download' ); ?>
 							<?php esc_html_e( 'SQL', 'backupease' ); ?>
 						</a>
 					<?php } ?>
 					<?php if ( $backup['zip_exists'] ) { ?>
-						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="act-btn backupease-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn backupease-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
 							<?php UiIcons::render( 'archive' ); ?>
 							<?php esc_html_e( 'ZIP', 'backupease' ); ?>
 						</a>
 					<?php } ?>
 					<?php if ( $backup['zip_exists'] || $backup['db_exists'] ) { ?>
-						<button type="button" class="act-btn backupease-copy-path"
+						<button type="button" class="pwp-act-btn backupease-copy-path"
 								data-db-path="<?php echo esc_attr( $backup['db_file'] ?? '' ); ?>"
 								data-zip-path="<?php echo esc_attr( $backup['zip_file'] ?? '' ); ?>"
 								title="<?php esc_attr_e( 'Copy file path for FTP/File Manager download', 'backupease' ); ?>">
@@ -124,7 +124,7 @@ use BackupEase\UiIcons;
 						/* translators: %s: storage location label (e.g. "Local Server", "Google Drive") */
 						$label = sprintf( __( 'Delete %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 						?>
-						<button type="button" class="act-btn danger backupease-delete-from-provider"
+						<button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
 								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
 								data-provider="<?php echo esc_attr( $location ); ?>"
 								title="<?php echo esc_attr( $label ); ?>">
@@ -139,7 +139,7 @@ use BackupEase\UiIcons;
 						/* translators: %s: storage location label (e.g. "Google Drive") */
 						$retry_label = sprintf( __( 'Upload to %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 						?>
-						<button type="button" class="act-btn backupease-retry-upload"
+						<button type="button" class="pwp-act-btn backupease-retry-upload"
 								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
 								data-provider="<?php echo esc_attr( $location ); ?>"
 								title="<?php echo esc_attr( $retry_label ); ?>">
@@ -154,7 +154,7 @@ use BackupEase\UiIcons;
 						/* translators: %s: storage location label (e.g. "Google Drive") */
 						$upload_label = sprintf( __( 'Upload to %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 						?>
-						<button type="button" class="act-btn backupease-retry-upload"
+						<button type="button" class="pwp-act-btn backupease-retry-upload"
 								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
 								data-provider="<?php echo esc_attr( $location ); ?>"
 								title="<?php echo esc_attr( $upload_label ); ?>">

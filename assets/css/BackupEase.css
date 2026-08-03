@@ -92,59 +92,85 @@
    ───────────────────────────────────────────────────── */
 
 /*
- * Design tokens are declared on the plugin's own root wrapper (.backupease-admin-page,
- * which the admin_body_class filter adds to <body> AND the dashboard wrap <div>) rather
- * than :root, so the [data-theme="light"] override has a same-element base to win against
- * and the theme can never leak into the surrounding wp-admin chrome.
+ * BackupEase's --be-* custom properties (and the unprefixed JSX shims) aliased
+ * onto the canonical --pwp-* tokens defined in PrecisionWP.css, so bespoke
+ * BackupEase CSS and the Pro plugin keep working unchanged. Dark/light flips
+ * automatically via .pwp-app[data-theme] - no per-token theme overrides needed,
+ * because .backupease-admin-page and .pwp-app are the same element.
  *
- * Light mode is purely additive: the dark values below are the unchanged default; the
- * .backupease-admin-page[data-theme="light"] block further down re-points the SAME token
- * names so every component that reads var(--be-*) flips automatically - no per-component
- * theme code. The --be-*-rgb triplets exist so the many inline rgba(<moss>, <alpha>) tints
- * scattered through this file can flip their base hue with a single token swap.
+ * Do not redeclare --be-* elsewhere in this file with raw values - a second
+ * .backupease-admin-page block loading after this one would silently win the
+ * cascade and make these aliases inert. Edit PrecisionWP.css (canonical) instead.
  */
+
 .backupease-admin-page {
-    /* Surfaces & ink */
-    --be-paper: #0d1411;
-    --be-canvas: var(--be-paper); /* page backdrop behind cards - grey in light, = paper in dark */
-    --be-surface: #141c18;
-    --be-surface-2: #1a2520;
-    --be-surface-3: #1f2d27;
-    --be-line: #24312b;
-    --be-line-2: #2e3d36;
-    --be-ink: #e8f0ea;
-    --be-ink-2: #c4d0c8;
-    --be-muted: #8a9b90;
-    --be-muted-2: #6a7d72;
 
-    /* Accent palette */
-    --be-moss: #4ade80;
-    --be-moss-2: #22c55e;
-    --be-moss-glow: #86efac;
-    --be-moss-deep: #166534;
-    --be-citron: #d9f99d;
-    --be-citron-tint: #ecf2dc;
-    --be-rust: #f97316;
-    --be-amber: #fbbf24;
-    --be-danger: #f87171;
-    --be-danger-2: #fca5a5;
-    --be-success-green-bg: rgba(var(--be-moss-rgb),0.1);
-    --be-success-green-text: var(--be-moss);
-    --be-warning-yellow-bg: rgba(251, 191, 36, 0.1);
-    --be-warning-yellow-text: var(--be-amber);
-    --be-error-red: var(--be-danger);
-    --be-error-dark-red: var(--be-danger-2);
-    --be-divider-grey: var(--be-line);
-    --be-hover-grey: var(--be-line-2);
+	/* Surfaces & ink */
+	--be-paper: var(--pwp-paper);
+	--be-canvas: var(--pwp-canvas);
+	--be-surface: var(--pwp-surface);
+	--be-surface-2: var(--pwp-surface-2);
+	--be-surface-3: var(--pwp-surface-3);
+	--be-line: var(--pwp-line);
+	--be-line-2: var(--pwp-line-2);
+	--be-ink: var(--pwp-ink);
+	--be-ink-2: var(--pwp-ink-2);
+	--be-muted: var(--pwp-muted);
+	--be-muted-2: var(--pwp-muted-2);
 
-    /* RGB triplets - consumed as rgba(var(--be-*-rgb), <alpha>) for translucent tints */
-    --be-moss-rgb: 74, 222, 128;
-    --be-rust-rgb: 249, 115, 22;
-    --be-paper-rgb: 13, 20, 17;
+	/* Accent */
+	--be-moss: var(--pwp-moss);
+	--be-moss-2: var(--pwp-moss-2);
+	--be-moss-glow: var(--pwp-moss-glow);
+	--be-moss-deep: var(--pwp-moss-deep);
+	--be-citron: var(--pwp-citron);
+	--be-citron-tint: #ecf2dc;
+	--be-rust: var(--pwp-rust);
+	--be-amber: var(--pwp-amber);
+	--be-danger: var(--pwp-danger);
+	--be-danger-2: var(--pwp-danger-2);
 
-    /* Type */
-    --be-font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --be-font-mono: "JetBrains Mono", Menlo, Consolas, monospace;
+	/* Semantic aliases */
+	--be-success-green-bg: var(--pwp-success-bg);
+	--be-success-green-text: var(--pwp-moss);
+	--be-warning-yellow-bg: var(--pwp-warning-bg);
+	--be-warning-yellow-text: var(--pwp-warning);
+	--be-error-red: var(--pwp-danger);
+	--be-error-dark-red: var(--pwp-danger-2);
+	--be-divider-grey: var(--pwp-line);
+	--be-hover-grey: var(--pwp-line-2);
+
+	/* RGB triplets */
+	--be-moss-rgb: var(--pwp-moss-rgb);
+	--be-rust-rgb: var(--pwp-rust-rgb);
+	--be-paper-rgb: var(--pwp-paper-rgb);
+
+	/* Type */
+	--be-font-sans: var(--pwp-font-sans);
+	--be-font-mono: var(--pwp-font-mono);
+
+	/* Unprefixed JSX shims - bespoke markup using var(--moss), var(--ink), … */
+	--moss: var(--pwp-moss);
+	--moss-2: var(--pwp-moss-2);
+	--moss-glow: var(--pwp-moss-glow);
+	--moss-deep: var(--pwp-moss-deep);
+	--ink: var(--pwp-ink);
+	--ink-2: var(--pwp-ink-2);
+	--muted: var(--pwp-muted);
+	--muted-2: var(--pwp-muted-2);
+	--paper: var(--pwp-paper);
+	--surface: var(--pwp-surface);
+	--surface-2: var(--pwp-surface-2);
+	--surface-3: var(--pwp-surface-3);
+	--line: var(--pwp-line);
+	--line-2: var(--pwp-line-2);
+	--citron: var(--pwp-citron);
+	--rust: var(--pwp-rust);
+	--amber: var(--pwp-amber);
+	--card-bg: var(--pwp-surface);
+	--card-border: var(--pwp-line);
+	--card-pad: 20px 22px;
+	--td-pad: 14px 16px;
 }
 
 
@@ -155,33 +181,10 @@
    .backupease-admin-page block regardless of source order.
    ───────────────────────────────────────────────────── */
 
-.backupease-admin-page[data-theme="light"] {
-    /* Surfaces & ink */
-    --be-paper: #ffffff;
-    --be-canvas: #f0f0f1; /* WordPress-native grey page backdrop; cards stay white (--be-surface) */
-    --be-surface: #ffffff;
-    --be-surface-2: #f5f7f6;
-    --be-surface-3: #dce5dd; /* not supplied in revised palette - kept */
-    --be-line: #e6eae8;
-    --be-line-2: #8a988f; /* not supplied - kept (AA: ~3:1 vs white for .act-btn borders, 1.4.11) */
-    --be-ink: #0b0f0d;
-    --be-ink-2: #2c3531;
-    --be-muted: #565e58; /* ~6.7:1 on white - stronger general/secondary text (WCAG AA) */
-    --be-muted-2: #606760; /* ~5.8:1 on white, ~5.2:1 on the moss-tinted table header - field labels & table headers (was #79817b, ~4.0:1, failed AA) */
-
-    /* Accent palette */
-    --be-moss: #15803d;
-    --be-moss-2: #166534;
-    --be-moss-glow: #166534;
-    --be-moss-deep: #bbf7d0;
-    --be-citron: #4d7c0f;
-    --be-rust: #c2410c; /* not supplied - kept */
-
-    /* RGB triplets */
-    --be-moss-rgb: 21, 128, 61;
-    --be-rust-rgb: 194, 65, 12;
-    --be-paper-rgb: 255, 255, 255; /* synced to --be-paper #ffffff */
-}
+/* Raw --be-* light-theme overrides removed - the alias block above resolves
+   automatically once PrecisionWP.css flips --pwp-* under .pwp-app[data-theme="light"]
+   on the same element. Redeclaring --be-* here (at higher specificity than the
+   alias block) silently defeated that flip. */
 
 /* Tone down dark-theme-only decorative effects in light mode: the grain
    overlay and moss glows read as dirt / green blobs on a white surface. */
@@ -193,7 +196,6 @@
 /* Inputs and the file/table pickers read better as pure white panels in light
    mode (the default --be-surface-2 is a tinted grey-green). --be-surface is
    #ffffff in light, so these flip to white while staying surface-2 in dark. */
-.backupease-admin-page[data-theme="light"] .field-input,
 .backupease-admin-page[data-theme="light"] .form-table input[type="text"],
 .backupease-admin-page[data-theme="light"] .form-table input[type="number"],
 .backupease-admin-page[data-theme="light"] .form-table input[type="email"],
@@ -216,7 +218,6 @@
 
 /* Selects match the white inputs, but only background-COLOR is overridden so
    the dropdown-arrow background-image set on the base rule is preserved. */
-.backupease-admin-page[data-theme="light"] .field-select,
 .backupease-admin-page[data-theme="light"] select {
     background-color: var(--be-surface);
 }
@@ -261,6 +262,7 @@
 .backupease-admin-page #wpbody-content {
     background: var(--be-canvas);
     padding-left: 0;
+    padding-bottom: 0;
 }
 
 /* Outer wp-admin content chrome sits ABOVE the data-theme'd app wrapper in the
@@ -425,8 +427,7 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     color: var(--be-muted);
 }
 
-.backupease-admin-page .backupease-badge-success,
-.backupease-admin-page .badge-wpcli {
+.backupease-admin-page .backupease-badge-success {
     background: rgba(var(--be-moss-rgb),0.1);
     border-color: rgba(var(--be-moss-rgb),0.25);
     color: var(--be-moss);
@@ -736,6 +737,10 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     margin: 0;
 }
 
+.pwp-app .pwp-data-table th.col-size {
+    min-width: 125px;
+}
+
 
 /* ─────────────────────────────────────────────────────
    Overview cards
@@ -759,6 +764,10 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     transition: border-color 0.2s, transform 0.2s;
     box-shadow: 0 1px 2px rgba(16,40,28,.06);
     padding: 0;
+}
+
+.backupease-admin-page #dashboard .backupease-card {
+    overflow: auto;
 }
 
 /* Flat overview cards get their own padding */
@@ -871,36 +880,6 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     margin-top: 12px;
 }
 
-/* btn-sm as standalone (not a WP .button) */
-.backupease-admin-page .btn-sm:not(.button) {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    font-family: var(--be-font-sans), sans-serif;
-    font-size: 11.5px;
-    font-weight: 600;
-    background: var(--be-surface-2);
-    border: 1px solid var(--be-line-2);
-    border-radius: 8px;
-    color: var(--be-ink-2);
-    cursor: pointer;
-    letter-spacing: -0.01em;
-    transition: background 0.2s, border-color 0.2s, color 0.2s;
-    text-decoration: none;
-}
-
-.backupease-admin-page .btn-sm:not(.button):hover {
-    background: rgba(var(--be-moss-rgb),0.08);
-    border-color: rgba(var(--be-moss-rgb),0.3);
-    color: var(--be-moss);
-}
-
-.backupease-admin-page .btn-sm svg {
-    width: 12px;
-    height: 12px;
-}
-
 /* Card header used by Pro form-card layouts */
 .backupease-admin-page .backupease-card-header {
     display: flex;
@@ -951,161 +930,6 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 }
 
 
-/* ─────────────────────────────────────────────────────
-   Buttons
-   ───────────────────────────────────────────────────── */
-
-.backupease-admin-page .btn-primary,
-.backupease-admin-page .button-primary,
-.backupease-admin-page .button.button-primary {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 18px;
-    font-family: var(--be-font-sans), sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    background: var(--be-moss);
-    color: var(--be-paper);
-    border: none;
-    border-radius: 999px;
-    cursor: pointer;
-    box-shadow: 0 4px 20px -4px rgba(var(--be-moss-rgb),0.4);
-    text-decoration: none;
-    text-shadow: none;
-    transition: background 0.2s, transform 0.15s, box-shadow 0.2s;
-    height: auto;
-    line-height: 1.2;
-}
-
-.backupease-admin-page .btn-primary:hover,
-.backupease-admin-page .btn-primary:focus,
-.backupease-admin-page .button-primary:hover,
-.backupease-admin-page .button-primary:focus,
-.backupease-admin-page .button.button-primary:hover,
-.backupease-admin-page .button.button-primary:focus {
-    background: var(--be-moss-glow);
-    color: var(--be-paper);
-    transform: translateY(-1px);
-    box-shadow: 0 6px 24px -4px rgba(var(--be-moss-rgb),0.5);
-}
-
-.backupease-admin-page .btn-primary svg,
-.backupease-admin-page .button-primary svg {
-    width: 14px;
-    height: 14px;
-}
-
-body.backupease-admin-page .btn-ghost,
-body.backupease-admin-page .button-secondary,
-body.backupease-admin-page .button:not(.button-primary) {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 18px;
-    font-family: var(--be-font-sans), sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-    background: transparent;
-    border: 1px solid var(--be-line-2);
-    border-radius: 999px;
-    cursor: pointer;
-    color: var(--be-ink-2);
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
-    text-decoration: none;
-    text-shadow: none;
-    height: auto;
-    line-height: 1.2;
-}
-
-body.backupease-admin-page .btn-ghost:hover,
-body.backupease-admin-page .btn-ghost:focus,
-body.backupease-admin-page .button-secondary:hover,
-body.backupease-admin-page .button-secondary:focus,
-body.backupease-admin-page .button:not(.button-primary):hover,
-body.backupease-admin-page .button:not(.button-primary):focus {
-    background: var(--be-surface-2);
-    border-color: var(--be-line-2);
-    color: var(--be-ink);
-    outline: none;
-    box-shadow: none;
-}
-
-/* add disabled state for buttons */
-body.backupease-admin-page .btn-sm:disabled,
-body.backupease-admin-page .btn-ghost:disabled,
-body.backupease-admin-page .button-secondary:disabled,
-body.backupease-admin-page .button:not(.button-primary):disabled {
-    background: var(--be-surface-2);
-    border-color: var(--be-line-2);
-    color: var(--be-muted);
-    cursor: not-allowed;
-    opacity: 0.5;
-}
-
-.backupease-admin-page .btn-ghost svg {
-    width: 14px;
-    height: 14px;
-}
-
-.backupease-admin-page .btn-sm {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    font-family: var(--be-font-sans), sans-serif;
-    font-size: 11.5px;
-    font-weight: 600;
-    background: var(--be-surface-2);
-    border: 1px solid var(--be-line-2);
-    border-radius: 8px;
-    color: var(--be-ink-2);
-    cursor: pointer;
-    letter-spacing: -0.01em;
-    transition: background 0.2s, border-color 0.2s, color 0.2s;
-}
-
-.backupease-admin-page .btn-sm:hover {
-    background: rgba(var(--be-moss-rgb),0.08);
-    border-color: rgba(var(--be-moss-rgb),0.3);
-    color: var(--be-moss);
-}
-
-.backupease-admin-page .btn-sm svg {
-    width: 12px;
-    height: 12px;
-}
-
-/* btn-sm + btn-primary: solid green, no shadow */
-.backupease-admin-page .btn-sm.btn-primary {
-    background: var(--be-moss);
-    color: var(--be-paper);
-    border-color: transparent;
-    box-shadow: none;
-}
-
-.backupease-admin-page .btn-sm.btn-primary:hover,
-.backupease-admin-page .btn-sm.btn-primary:focus {
-    background: var(--be-moss-glow);
-    color: var(--be-paper);
-    border-color: transparent;
-    box-shadow: none;
-}
-
-.backupease-admin-page .button-link-delete,
-.backupease-admin-page .btn-danger {
-    color: var(--be-danger);
-    border-color: rgba(248, 113, 113, 0.25);
-}
-
-.backupease-admin-page .button-link-delete:hover,
-.backupease-admin-page .btn-danger:hover {
-    background: rgba(248, 113, 113, 0.08);
-    border-color: rgba(248, 113, 113, 0.4);
-    color: var(--be-danger-2);
-}
-
 .backupease-admin-page #move-files-right-btn-schedule,
 .backupease-admin-page #move-files-left-btn-schedule,
 .backupease-admin-page #move-files-right-btn,
@@ -1118,6 +942,10 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
 .backupease-admin-page #move-files-right-btn > span.dashicons,
 .backupease-admin-page #move-files-left-btn > span.dashicons {
     color: var(--be-ink);
+}
+
+.backupease-admin-page #backupease-new-schedule-btn {
+    margin-top: var(--pwp-space-5);
 }
 
 /* ─────────────────────────────────────────────────────
@@ -1162,21 +990,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     gap: 20px;
 }
 
-.backupease-admin-page .field-group {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-}
-
-.backupease-admin-page .field-label {
-    font-family: var(--be-font-mono), monospace;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--be-muted-2);
-}
-
-.backupease-admin-page .field-input,
 .backupease-admin-page .form-table input[type="text"],
 .backupease-admin-page .form-table input[type="number"],
 .backupease-admin-page .form-table input[type="email"],
@@ -1202,7 +1015,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.backupease-admin-page .field-input:focus,
 .backupease-admin-page input:focus,
 .backupease-admin-page textarea:focus {
     border-color: var(--be-moss);
@@ -1210,7 +1022,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     color: var(--be-ink);
 }
 
-.backupease-admin-page .field-input::placeholder,
 .backupease-admin-page input::placeholder,
 .backupease-admin-page textarea::placeholder {
     color: var(--be-muted-2);
@@ -1225,7 +1036,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     max-width: none;
 }
 
-.backupease-admin-page .field-select,
 .backupease-admin-page select {
     background: var(--be-surface-2);
     border: 1px solid var(--be-line-2);
@@ -1242,22 +1052,14 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     background-repeat: no-repeat;
     background-position: right 14px center;
     box-shadow: none;
+    max-width: 100%;
     min-height: auto;
     height: auto;
     line-height: 1.4;
     transition: border-color 0.2s;
 }
 
-.backupease-admin-page .field-select,
-.backupease-admin-page .field-group select {
-    width: 100%;
-    box-sizing: border-box;
-    color: var(--be-ink);
-}
-
-.backupease-admin-page .field-select:focus,
-.backupease-admin-page select:focus,
-.backupease-admin-page .field-group select:focus {
+.backupease-admin-page select:focus {
     color: var(--be-ink);
     border-color: var(--be-moss);
     box-shadow: 0 0 0 3px rgba(var(--be-moss-rgb),0.1);
@@ -1289,13 +1091,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     font-weight: 500;
     width: 200px;
     padding-top: 18px;
-}
-
-.backupease-admin-page .form-table .description,
-.backupease-admin-page .description {
-    color: var(--be-muted);
-    font-size: 12px;
-    margin-top: 6px;
 }
 
 .backupease-admin-page .form-table label,
@@ -1620,6 +1415,7 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     font-family: var(--be-font-mono), monospace;
     font-size: 12px;
     color: var(--be-muted);
+    white-space: nowrap;
 }
 
 .backupease-admin-page .per-page-select {
@@ -1863,42 +1659,9 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     color: var(--be-muted);
 }
 
-.backupease-admin-page .pagination {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-
-.backupease-admin-page .page-btn {
-    width: 30px;
-    height: 30px;
-    border-radius: 7px;
-    background: transparent;
-    border: 1px solid var(--be-line);
-    color: var(--be-muted);
-    font-family: var(--be-font-mono), monospace;
-    font-size: 12px;
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
-}
-
-.backupease-admin-page .page-btn:hover {
-    background: var(--be-surface-2);
-    color: var(--be-ink);
-}
-
-.backupease-admin-page .page-btn.active {
-    background: rgba(var(--be-moss-rgb),0.12);
-    border-color: rgba(var(--be-moss-rgb),0.3);
-    color: var(--be-moss);
-}
-
-.backupease-admin-page .page-btn svg {
-    width: 12px;
-    height: 12px;
-}
+/* .pagination / .page-btn migrated to PrecisionWP's .pwp-pagination /
+   .pwp-page-btn (see PrecisionWP.css) - markup updated in Plugin.php's
+   render_pagination_html() and backup-log-table.php. */
 
 /* Loading overlay used by recent-backups table refresh */
 .backupease-admin-page .backupease-table-loading-overlay {
@@ -1958,21 +1721,26 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     margin-bottom: 18px;
 }
 
-.backupease-admin-page .log-filter-bar .field-input {
-    max-width: 220px;
-    padding: 8px 12px;
+.backupease-admin-page .log-filter-bar .pwp-field-select {
+    padding: 8px 36px 8px 12px;
     font-size: 13px;
 }
 
-.backupease-admin-page .log-filter-bar .field-select {
-    max-width: 180px;
-    padding: 8px 12px;
-    font-size: 13px;
+.backupease-admin-page .log-filter-bar #backuplog-filter-type {
+    width: auto;
 }
 
-.backupease-admin-page .log-filter-bar .field-select:focus,
-.backupease-admin-page .log-filter-bar .field-select:hover,
-.backupease-admin-page .log-filter-bar .field-select:active {
+.backupease-admin-page .log-filter-bar #backuplog-filter-status {
+    max-width: 160px;
+}
+
+.backupease-admin-page .log-filter-bar #backuplog-filter-storage {
+    max-width: 170px;
+}
+
+.backupease-admin-page .log-filter-bar .pwp-field-select:focus,
+.backupease-admin-page .log-filter-bar .pwp-field-select:hover,
+.backupease-admin-page .log-filter-bar .pwp-field-select:active {
     color: var(--be-ink-2) !important;
 }
 
@@ -2107,6 +1875,27 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.backupease-admin-page .dashboard-progress-start {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* The Dashboard indicator only ever shows a label row + bar (no log, no
+   timer), so give its bar more visual weight than the tab-specific bars'
+   hairline track - otherwise it reads as a thin strip next to the taller
+   overview cards below it. */
+.backupease-admin-page #dashboard-progress {
+    padding: 22px 24px 26px;
+    height: auto;
+}
+
+.backupease-admin-page #dashboard-progress-track {
+    height: 10px;
+    background: var(--be-surface-2);
+    border: 1px solid var(--be-line);
 }
 
 .backupease-admin-page .backupease-progress-bar,
@@ -2273,7 +2062,14 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
 
 .backupease-admin-page .notice p {
     color: var(--be-ink-2);
-    margin: 0.4em 0;
+    margin: 0 0 var(--pwp-space-2) 0;
+}
+
+.backupease-admin-page .notice > .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 20px;
 }
 
 
@@ -2344,41 +2140,11 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
 
 /* Field group (Backup Label, GD inline setup) */
 
-.backupease-admin-page .field-group {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.backupease-admin-page .field-label {
-    font-family: var(--be-font-mono), monospace;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--be-muted);
-}
-
 .backupease-admin-page .field-label-optional {
     color: var(--be-muted-2);
     text-transform: none;
     letter-spacing: 0;
     margin-left: 6px;
-}
-
-.backupease-admin-page .field-input {
-    background: var(--be-surface-2);
-    border: 1px solid var(--be-line);
-    border-radius: 8px;
-    padding: 9px 12px;
-    font-size: 13px;
-    color: var(--be-ink);
-    width: 100%;
-    box-sizing: border-box;
-}
-
-.backupease-admin-page .field-input:focus {
-    border-color: var(--be-moss);
-    outline: none;
 }
 
 .backupease-admin-page .field-help {
@@ -2699,7 +2465,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
         display: none;
     }
 
-    .backupease-admin-page .badge-wpcli,
     .backupease-admin-page .backupease-badge {
         font-size: 10px;
         padding: 4px 10px;
@@ -2744,11 +2509,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     .backupease-admin-page .log-filter-bar {
         flex-direction: column;
         align-items: stretch;
-    }
-
-    .backupease-admin-page .log-filter-bar .field-input,
-    .backupease-admin-page .log-filter-bar .field-select {
-        max-width: 100%;
     }
 
     .backupease-admin-page .type-grid {
@@ -3153,35 +2913,11 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
    without disturbing the legacy backupease-* selectors.
    ===================================================== */
 
-
-/* Token shims - let JSX-style markup using var(--moss),
-   var(--ink), … resolve correctly inside the plugin scope. */
-
-.backupease-admin-page {
-    --moss: var(--be-moss);
-    --moss-2: var(--be-moss-2);
-    --moss-glow: var(--be-moss-glow);
-    --moss-deep: var(--be-moss-deep);
-    --ink: var(--be-ink);
-    --ink-2: var(--be-ink-2);
-    --muted: var(--be-muted);
-    --muted-2: var(--be-muted-2);
-    --paper: var(--be-paper);
-    --surface: var(--be-surface);
-    --surface-2: var(--be-surface-2);
-    --surface-3: var(--be-surface-3);
-    --line: var(--be-line);
-    --line-2: var(--be-line-2);
-    --citron: var(--be-citron);
-    --rust: var(--be-rust);
-    --amber: var(--be-amber);
-
-    /* Hardcoded design defaults (per user decision: no runtime tweaks). */
-    --card-bg: var(--be-surface);
-    --card-border: var(--be-line);
-    --card-pad: 20px 22px;
-    --td-pad: 14px 16px;
-}
+/* Token shims (var(--moss), var(--ink), var(--card-pad), …) now declared
+   once in the "Design tokens" block near the top of this file - this
+   duplicate .backupease-admin-page block was a redundant extra indirection
+   (--moss: var(--be-moss) here vs --moss: var(--pwp-moss) there) and,
+   loading later, silently won ties. */
 
 
 /* Animations
@@ -3212,15 +2948,6 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     gap: 16px;
 }
 
-.backupease-admin-page .field-group.is-disabled {
-    opacity: 0.5;
-}
-
-.backupease-admin-page .field-group.is-disabled .field-select,
-.backupease-admin-page .field-group.is-disabled .field-input {
-    cursor: not-allowed;
-}
-
 @media ( max-width: 782px ) {
 
     .backupease-admin-page .form-row,
@@ -3235,12 +2962,12 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
    and submit row spacing.
    ----------------------------------------------------- */
 
-.backupease-admin-page .new-schedule-body .field-group .field-select,
-.backupease-admin-page .new-schedule-body .field-group .field-input,
-.backupease-admin-page .new-schedule-body .field-group select,
-.backupease-admin-page .new-schedule-body .field-group input[type="text"],
-.backupease-admin-page .new-schedule-body .field-group input[type="number"],
-.backupease-admin-page .new-schedule-body .field-group input[type="time"] {
+.backupease-admin-page .new-schedule-body .pwp-field-group .pwp-field-select,
+.backupease-admin-page .new-schedule-body .pwp-field-group .pwp-field-input,
+.backupease-admin-page .new-schedule-body .pwp-field-group select,
+.backupease-admin-page .new-schedule-body .pwp-field-group input[type="text"],
+.backupease-admin-page .new-schedule-body .pwp-field-group input[type="number"],
+.backupease-admin-page .new-schedule-body .pwp-field-group input[type="time"] {
     width: 100%;
     max-width: none;
     box-sizing: border-box;
@@ -3297,7 +3024,7 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
 
 .backupease-admin-page .toggle-thumb {
     position: absolute;
-    top: 3px;
+    top: 2px;
     left: 2px;
     width: 14px;
     height: 14px;
@@ -4272,7 +3999,7 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     gap: 12px;
 }
 
-.backupease-admin-page .gd-step-actions .btn-sm svg {
+.backupease-admin-page .gd-step-actions .pwp-btn-sm svg {
     width: 13px;
     height: 13px;
 }
@@ -4495,6 +4222,9 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     height: 24px;
     color: var(--be-moss);
     flex-shrink: 0;
+    position: relative;
+    top: 5px;
+    margin-right: 6px;
 }
 
 .backupease-admin-page .gd-status-copy {
@@ -4515,7 +4245,7 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
     font-size: 12.5px;
 }
 
-.backupease-admin-page .gd-status-actions .btn-sm {
+.backupease-admin-page .gd-status-actions .pwp-btn-sm {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -4609,4 +4339,161 @@ body.backupease-admin-page .button:not(.button-primary):disabled {
         flex-direction: column;
         align-items: flex-start;
     }
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────
+   Admin notice zone (partials/dashboard.php)
+
+   Full-width band above .backupease-header.pwp-header holding every notice on
+   the screen: BackupEase's own inline notices, the review request, and any
+   foreign admin_notices output. The empty .wp-header-end marker inside it is
+   what WP core's common.js targets - it appends notices after that marker, so
+   third-party notices land here instead of inside the .backupease-logo h1.
+   Horizontal padding matches .pwp-header's gutter so notices line up with the
+   logo. No vertical padding, so the zone collapses to nothing when empty.
+   ──────────────────────────────────────────────────────────────────────── */
+.backupease-admin-page .backupease-admin-notices {
+	padding: 0 var(--pwp-space-6);
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────
+   Review request notice (Features/ReviewRequest.php)
+
+   Rendered directly from partials/dashboard.php inside
+   .backupease-admin-notices, above the header. Light override keys off
+   body.backupease-theme-light, the same explicit-preference body class
+   admin_body_class() adds.
+   ──────────────────────────────────────────────────────────────────────── */
+.backupease-admin-page .backupease-review-notice {
+	margin: 0 0 var(--pwp-space-4);
+	padding: var(--pwp-space-5) 22px;
+	background: var(--pwp-surface);
+	border: 1px solid var(--pwp-line);
+	border-left-width: 4px;
+	border-radius: var(--pwp-radius-card);
+	box-shadow: var(--pwp-shadow-sm);
+	color: var(--pwp-ink);
+}
+
+.backupease-review-notice .be-rr-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--pwp-space-2);
+	margin-top: var(--pwp-space-3) !important;
+}
+
+.backupease-review-notice .be-rr-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--pwp-space-2);
+	padding: 6px 14px;
+	font-family: var(--pwp-font-sans);
+	font-size: var(--pwp-text-xs);
+	font-weight: 600;
+	line-height: 1.4;
+	border: 1px solid transparent;
+	border-radius: var(--pwp-radius-full);
+	text-decoration: none;
+	text-shadow: none;
+	cursor: pointer;
+	transition: background 0.2s, color 0.2s, border-color 0.2s, transform 0.15s, box-shadow 0.2s;
+}
+
+.backupease-review-notice .be-rr-btn svg {
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+}
+
+.backupease-review-notice .be-rr-btn-primary {
+	background: var(--pwp-moss);
+	color: var(--pwp-paper);
+	box-shadow: var(--pwp-shadow-btn-primary);
+}
+
+.backupease-review-notice .be-rr-btn-primary:hover,
+.backupease-review-notice .be-rr-btn-primary:focus {
+	background: var(--pwp-moss-glow);
+	color: var(--pwp-paper);
+	transform: translateY(-1px);
+	box-shadow: var(--pwp-shadow-btn-hover);
+	outline: none;
+	border-radius: var(--pwp-radius-full);
+}
+
+.backupease-review-notice .be-rr-btn-secondary {
+	background: transparent;
+	border-color: var(--pwp-line-2);
+	color: var(--pwp-ink-2);
+	box-shadow: none;
+}
+
+.backupease-review-notice .be-rr-btn-secondary:hover,
+.backupease-review-notice .be-rr-btn-secondary:focus {
+	background: var(--pwp-surface-2);
+	border-color: var(--pwp-line-2);
+	color: var(--pwp-ink);
+	outline: none;
+	border-radius: var(--pwp-radius-full);
+	box-shadow: none;
+}
+
+.backupease-review-notice .be-rr-btn-text {
+	padding: 6px 8px;
+	background: none;
+	border-color: transparent;
+	color: var(--pwp-rust);
+	text-decoration: underline;
+}
+
+.backupease-review-notice .be-rr-btn-text:hover,
+.backupease-review-notice .be-rr-btn-text:focus {
+	color: var(--pwp-danger);
+	outline: none;
+	border-radius: var(--pwp-radius-full);
+	box-shadow: none;
+}
+
+body.backupease-theme-light .backupease-review-notice {
+	background: #fff;
+	border-color: #e6eae8;
+	box-shadow: 0 1px 2px rgba(16, 40, 28, 0.06);
+	color: #0b0f0d;
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-primary {
+	background: #15803d;
+	color: #fff;
+	box-shadow: 0 6px 18px -8px rgba(21, 128, 61, 0.42);
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-primary:hover,
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-primary:focus {
+	background: #166534;
+	color: #fff;
+	box-shadow: 0 10px 26px -8px rgba(21, 128, 61, 0.5);
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-secondary {
+	border-color: #8a988f;
+	color: #2c3531;
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-secondary:hover,
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-secondary:focus {
+	background: #f5f7f6;
+	border-color: #8a988f;
+	color: #0b0f0d;
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-text {
+	color: #c2410c;
+}
+
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:hover,
+body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
+	color: #dc2626;
 }

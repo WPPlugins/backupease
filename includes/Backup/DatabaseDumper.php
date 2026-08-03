@@ -150,7 +150,22 @@ class DatabaseDumper {
 		}
 
 		$settings   = \BackupEase\Plugin::get_settings();
-		$wpcli_path = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : 'wp';
+		$wpcli_path = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : '';
+
+		// Fall back to discovery rather than a bare 'wp'. The webserver's shell often
+		// has a stripped PATH, so an unqualified 'wp' fails with a confusing
+		// "command not found" instead of cleanly dropping to the PHP dump.
+		if ( empty( $wpcli_path ) || 'wp' === $wpcli_path ) {
+			$wpcli_path = \BackupEase\ServerCapabilities::find_wp_cli();
+		}
+
+		if ( empty( $wpcli_path ) ) {
+			\BackupEase\Logger::warning( '[WP-CLI] WP-CLI executable could not be located' );
+			return new WP_Error(
+				'no_wpcli_binary',
+				__( 'The WP-CLI executable could not be located on this server. Using PHP fallback.', 'backupease' )
+			);
+		}
 
 		// Build the included/excluded table lists in-process (one SHOW TABLES, no extra
 		// WP-CLI bootstrap) and persist a manifest to state so the live log can show

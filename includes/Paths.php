@@ -51,6 +51,37 @@ final class Paths {
 	}
 
 	/**
+	 * Resolve a backup file path read from post meta against the staging
+	 * directory of the environment currently executing.
+	 *
+	 * Backup file paths are persisted as absolute paths at backup-creation
+	 * time. If a site is cloned/migrated to a different absolute path (e.g. a
+	 * staging subdomain promoted to production), the stored path no longer
+	 * matches the current environment and calling file_exists() on it
+	 * directly can trip open_basedir. Re-anchor any path that isn't already
+	 * inside the current staging directory, by filename.
+	 *
+	 * @param string $stored_path Absolute path as read from post meta.
+	 *
+	 * @return string Absolute path usable in the current environment, or ''
+	 *                if $stored_path is empty.
+	 */
+	public static function resolve_backup_file_path( string $stored_path ): string {
+		if ( '' === $stored_path ) {
+			return '';
+		}
+
+		$staging_dir = trailingslashit( self::get_staging_dir() );
+		$normalized  = str_replace( '\\', '/', $stored_path );
+
+		if ( 0 === strpos( $normalized, $staging_dir ) ) {
+			return $stored_path;
+		}
+
+		return $staging_dir . wp_basename( $stored_path );
+	}
+
+	/**
 	 * Absolute path to the web-accessible downloads directory.
 	 *
 	 * Holds short-lived hard/symlinks to completed backup files that the

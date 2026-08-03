@@ -66,6 +66,10 @@ class BackupCommand {
 				WP_CLI::error( sprintf( 'Schedule "%s" not found in backupease_schedules.', $schedule_id ) );
 			}
 
+			if ( empty( $schedule['enabled'] ) ) {
+				WP_CLI::error( sprintf( 'Schedule "%s" is disabled - enable it first or omit --schedule to run an ad-hoc backup.', $schedule['name'] ?? $schedule_id ) );
+			}
+
 			$include_db           = ! empty( $schedule['include_db'] );
 			$include_files        = ! empty( $schedule['include_files'] );
 			$storage_destinations = ! empty( $schedule['storage_destinations'] ) ? (array) $schedule['storage_destinations'] : [ 'local' ];
@@ -580,6 +584,16 @@ class BackupCommand {
 			// This prevents duplicate history entries when two concurrent run_background() processes
 			// race to save (which can happen if shell_exec returns null for backgrounded commands).
 			$lock_file = $engine->get_staging_dir() . '/save-history.lock';
+
+			// A lock left behind by a process that died before reaching the cleanup below
+			// (killed, OOM, fatal error) would otherwise block every future run's history save
+			// forever, since nothing else ever removes it. Treat a lock older than 30 seconds -
+			// far longer than a real concurrent save takes - as abandoned and clear it first.
+			if ( file_exists( $lock_file ) && ( time() - (int) @filemtime( $lock_file ) ) > 30 ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				\BackupEase\Logger::warning( 'Removing stale save-history.lock left by a previous run' );
+				wp_delete_file( $lock_file );
+			}
+
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 			$lock_fp   = @fopen( $lock_file, 'x' ); // Atomic: O_CREAT | O_EXCL
 
@@ -609,6 +623,11 @@ class BackupCommand {
 							'googledrive_zip_file_id'   => $state['googledrive_zip_file_id'] ?? '',
 						]
 					);
+
+					if ( false === $backup_id ) {
+						\BackupEase\Logger::error( 'Failed to save backup history record (wp_insert_post failed); backup files are on disk but will not appear in Recent Backups' );
+					}
+
 					$state['backup_history_id'] = $backup_id;
 					$engine->save_state( $state );
 				}
@@ -626,7 +645,7 @@ class BackupCommand {
 				if ( ! empty( $backup_id ) ) {
 					$state['backup_history_id'] = $backup_id;
 				} else {
-					\BackupEase\Logger::warning( 'Backup history was not written by concurrent process within timeout' );
+					\BackupEase\Logger::error( 'Backup history was not written by concurrent process within timeout; backup files are on disk but will not appear in Recent Backups' );
 					$backup_id = 0; // Fallback value to allow action firing
 				}
 			}
@@ -635,8 +654,13 @@ class BackupCommand {
 			do_action( 'backupease_after_backup_complete', $backup_id, $state );
 
 			// Log completion to activity log (not just WP-CLI console)
-			\BackupEase\Logger::info( 'Backup completed successfully' );
-			WP_CLI::success( 'Backup completed successfully!' );
+			if ( ! empty( $backup_id ) ) {
+				\BackupEase\Logger::info( 'Backup completed successfully' );
+				WP_CLI::success( 'Backup completed successfully!' );
+			} else {
+				\BackupEase\Logger::error( 'Backup completed but the history record could not be saved; files remain on disk' );
+				WP_CLI::warning( 'Backup completed but the history record could not be saved; files remain on disk' );
+			}
 		} catch ( \Exception $e ) {
 			$state['status']   = 'error';
 			$state['error']    = $e->getMessage();

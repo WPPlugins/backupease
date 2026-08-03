@@ -391,7 +391,7 @@ final class Scheduler {
 			\BackupEase\Logger::error( 'Scheduled backup failed to start: ' . $result->get_error_message() );
 
 			// Send failure notification immediately since the backup never started.
-			$this->send_notification( $result );
+			$this->send_failure_notification( $result->get_error_message(), 'scheduled', $id );
 		}
 	}
 
@@ -666,7 +666,92 @@ final class Scheduler {
 	 * @return void
 	 */
 	public function handle_backup_failed_notification( string $error_message, array $state ): void {
-		$this->send_notification( new \WP_Error( 'backup_failed', $error_message ) );
+		$this->send_failure_notification(
+			$error_message,
+			(string) ( $state['trigger'] ?? 'manual' ),
+			(string) ( $state['schedule_id'] ?? '' )
+		);
+	}
+
+	/**
+	 * Send the full-failure notification email (adaptive light/dark template).
+	 *
+	 * Kept separate from send_notification()/build_html_email(), which still
+	 * handle the success and partial-failure states unchanged.
+	 *
+	 * @param string $error_message Error message text.
+	 * @param string $trigger       'manual' or 'scheduled'.
+	 * @param string $schedule_id   Schedule id when $trigger is 'scheduled'.
+	 *
+	 * @return void
+	 */
+	private function send_failure_notification( string $error_message, string $trigger, string $schedule_id = '' ): void {
+		$settings = Plugin::get_settings();
+
+		if ( empty( $settings['schedule_notifications'] ) ) {
+			return;
+		}
+
+		$admin_email = ! empty( $settings['schedule_email'] ) ? $settings['schedule_email'] : get_option( 'admin_email' );
+		$site_name   = get_option( 'blogname' );
+
+		$domain = wp_parse_url( home_url(), PHP_URL_HOST );
+		$domain = is_string( $domain ) ? $domain : '';
+
+		$subject = sprintf(
+			/* translators: %s: Site name */
+			esc_html__( '[%s] Backup Failed', 'backupease' ),
+			$site_name
+		);
+
+		$when = esc_html( wp_date( get_option( 'date_format' ) ) ) . ' &#183; ' . esc_html( wp_date( get_option( 'time_format' ) ) );
+
+		$trigger_label = $this->get_trigger_label( $trigger, $schedule_id );
+
+		$theme = $this->resolve_notification_theme( $admin_email );
+
+		$html_body = $this->build_failure_email_html( $site_name, $domain, $error_message, $when, $trigger_label, $theme );
+
+		wp_mail(
+			$admin_email,
+			$subject,
+			$html_body,
+			[ 'Content-Type: text/html; charset=UTF-8' ]
+		);
+	}
+
+	/**
+	 * Resolve which color theme the failure email should render in.
+	 *
+	 * The explicit `schedule_email_theme` setting (Settings → Notifications)
+	 * wins when set to 'light' or 'dark'. When it's 'auto' (the default),
+	 * falls back to matching the recipient address to a WP user and reading
+	 * their saved `backupease_admin_theme` preference (the same one the
+	 * wp-admin dark toggle writes); if that's unavailable too, 'auto' is
+	 * returned and the template lets the mail client's own
+	 * `prefers-color-scheme` decide.
+	 *
+	 * @param string $email Notification recipient address.
+	 *
+	 * @return string One of 'light', 'dark', or 'auto'.
+	 */
+	private function resolve_notification_theme( string $email ): string {
+		$settings      = Plugin::get_settings();
+		$setting_theme = $settings['schedule_email_theme'] ?? 'auto';
+
+		if ( in_array( $setting_theme, [ 'light', 'dark' ], true ) ) {
+			return $setting_theme;
+		}
+
+		$user = get_user_by( 'email', $email );
+
+		if ( ! $user ) {
+			return 'auto';
+		}
+
+		$theme = get_user_meta( $user->ID, 'backupease_admin_theme', true );
+
+		return in_array( $theme, [ 'light', 'dark' ], true ) ? $theme : 'auto';
 	}
 
 	/**
@@ -918,6 +1003,238 @@ final class Scheduler {
 	}
 
 	/**
+	 * Build the HTML body for a full-failure backup notification.
+	 *
+	 * Matches the PrecisionWP light/dark mockups. When $theme is 'light'
+	 * or 'dark', that palette is baked into the inline styles directly so
+	 * the email renders correctly even in mail clients that ignore
+	 * `prefers-color-scheme`. When $theme is 'auto', the light palette is
+	 * used inline as the fallback and a `prefers-color-scheme: dark`
+	 * block (via `be-*` classes) lets the client decide.
+	 *
+	 * @param string $site_name     Site name.
+	 * @param string $domain        Site host, e.g. "example.com".
+	 * @param string $error_message Raw error message text.
+	 * @param string $when          Pre-built "When" label, already HTML-safe.
+	 * @param string $trigger_label Pre-built "Trigger" label, already HTML-safe.
+	 * @param string $theme         'light', 'dark', or 'auto' (client `prefers-color-scheme` decides).
+	 *
+	 * @return string
+	 */
+	private function build_failure_email_html( string $site_name, string $domain, string $error_message, string $when, string $trigger_label, string $theme = 'auto' ): string {
+		$admin_url = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) . '#backup-log' );
+
+		$colors = $this->get_failure_email_palette( 'dark' === $theme ? 'dark' : 'light' );
+
+		$use_media_override = 'auto' === $theme;
+
+		$preheader = sprintf(
+			/* translators: %s: Site domain */
+			esc_html__( 'A backup for %s failed. Open BackupEase for details.', 'backupease' ),
+			esc_html( $domain )
+		);
+
+		$color_scheme_meta = $use_media_override ? 'light dark' : $theme;
+
+		$html  = '<!DOCTYPE html>';
+		$html .= '<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">';
+		$html .= '<head>';
+		$html .= '<meta charset="utf-8">';
+		$html .= '<meta name="viewport" content="width=device-width, initial-scale=1.0">';
+		$html .= '<meta http-equiv="X-UA-Compatible" content="IE=edge">';
+		$html .= '<meta name="color-scheme" content="' . esc_attr( $color_scheme_meta ) . '">';
+		$html .= '<meta name="supported-color-schemes" content="' . esc_attr( $color_scheme_meta ) . '">';
+		$html .= '<title>' . esc_html__( 'Backup Failed', 'backupease' ) . ' &#8212; BackupEase</title>';
+		$html .= '<!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->';
+		$html .= '<style>
+	:root { color-scheme: ' . esc_html( $color_scheme_meta ) . '; supported-color-schemes: ' . esc_html( $color_scheme_meta ) . '; }
+	body { margin:0; padding:0; width:100% !important; -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
+	table { border-collapse:collapse; mso-table-lspace:0pt; mso-table-rspace:0pt; }
+	img { border:0; line-height:100%; outline:none; text-decoration:none; }
+	a { text-decoration:none; }
+	@media only screen and (max-width:620px){
+		.card { width:100% !important; }
+		.px { padding-left:20px !important; padding-right:20px !important; }
+	}';
+
+		// The recipient has an explicit light/dark preference - bake it into the
+		// inline styles below and skip the media query so mail clients that
+		// ignore prefers-color-scheme (most webmail) still match it.
+		if ( $use_media_override ) {
+			$dark = $this->get_failure_email_palette( 'dark' );
+
+			$html .= '
+	@media (prefers-color-scheme: dark) {
+		.be-bg { background:' . $dark['bg'] . ' !important; color:' . $dark['bg'] . ' !important; }
+		.be-card { background:' . $dark['card_bg'] . ' !important; }
+		.be-card-border { border-color:' . $dark['card_border'] . ' !important; }
+		.be-header-bg { background:' . $dark['header_bg'] . ' !important; }
+		.be-hr { border-color:' . $dark['hr'] . ' !important; }
+		.be-badge-bg { background:' . $dark['badge_bg'] . ' !important; }
+		.be-badge-border { border-color:' . $dark['badge_border'] . ' !important; }
+		.be-badge-text { color:' . $dark['badge_text'] . ' !important; }
+		.be-heading { color:' . $dark['heading'] . ' !important; }
+		.be-muted { color:' . $dark['muted'] . ' !important; }
+		.be-error-bg { background:' . $dark['error_bg'] . ' !important; }
+		.be-error-border { border-color:' . $dark['error_border'] . ' !important; }
+		.be-error-text { color:' . $dark['error_text'] . ' !important; }
+		.be-error-label { color:' . $dark['error_label'] . ' !important; }
+		.be-paragraph { color:' . $dark['paragraph'] . ' !important; }
+		.be-table-divider { border-color:' . $dark['table_divider'] . ' !important; }
+		.be-table-value { color:' . $dark['table_value'] . ' !important; }
+		.be-result-value { color:' . $dark['result_value'] . ' !important; }
+		.be-footer-bg { background:' . $dark['footer_bg'] . ' !important; }
+		.be-footer-title { color:' . $dark['footer_title'] . ' !important; }
+		.be-footer-link { color:' . $dark['footer_link'] . ' !important; }
+	}';
+		}
+
+		$html .= '
+</style>';
+		$html .= '</head>';
+		$html .= '<body class="be-bg" style="margin:0;padding:0;background:' . $colors['bg'] . ';">';
+		$html .= '<div class="be-bg" style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:' . $colors['bg'] . ';opacity:0;">' . $preheader . ' &#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;&#8203;</div>';
+		$html .= '<table role="presentation" class="be-bg" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:' . $colors['bg'] . ';">';
+		$html .= '<tr><td align="center" style="padding:32px 16px;">';
+		$html .= '<table role="presentation" class="card be-card be-card-border" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;background:' . $colors['card_bg'] . ';border:1px solid ' . $colors['card_border'] . ';border-radius:16px;overflow:hidden;">';
+
+		// Header.
+		$html .= '<tr><td class="px be-header-bg be-hr" style="background:' . $colors['header_bg'] . ';padding:22px 30px;border-bottom:1px solid ' . $colors['hr'] . ';">';
+		$html .= '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>';
+		$html .= '<td width="36" valign="middle" style="width:36px;">';
+		$html .= '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td width="36" height="36" align="center" valign="middle" class="be-badge-bg be-badge-border be-badge-text" style="width:36px;height:36px;background:' . $colors['badge_bg'] . ';border:1px solid ' . $colors['badge_border'] . ';border-radius:9px;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:800;color:' . $colors['badge_text'] . ';line-height:36px;text-align:center;">B</td></tr></table>';
+		$html .= '</td>';
+		$html .= '<td width="12" style="width:12px;">&nbsp;</td>';
+		$html .= '<td valign="middle" class="be-heading" style="font-family:Arial,Helvetica,sans-serif;font-size:17px;font-weight:700;letter-spacing:-.02em;color:' . $colors['heading'] . ';">' . esc_html__( 'BackupEase', 'backupease' ) . ' <span class="be-muted" style="font-family:\'Courier New\',Courier,monospace;font-size:12px;font-weight:400;letter-spacing:.04em;color:' . $colors['muted'] . ';">&nbsp;&#183;&nbsp; ' . esc_html( $site_name ) . '</span></td>';
+		$html .= '</tr></table>';
+		$html .= '</td></tr>';
+
+		// Body.
+		$html .= '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
+		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-error-bg" style="background:' . $colors['error_bg'] . ';border-radius:10px;">';
+		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( $error_message ) . '</td></tr>';
+		$html .= '</table>';
+		$html .= '<div style="line-height:22px;font-size:22px;">&nbsp;</div>';
+		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) . '</p>';
+		$html .= '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
+
+		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
+		$html .= $this->failure_email_row( esc_html__( 'Site', 'backupease' ), esc_html( $domain ), true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'When', 'backupease' ), $when, true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'Trigger', 'backupease' ), $trigger_label, true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'Result', 'backupease' ), esc_html__( 'Failed', 'backupease' ), false, $colors );
+		$html .= '</table>';
+		$html .= '</td></tr>';
+
+		// Footer.
+		$html .= '<tr><td class="px be-footer-bg be-hr" style="background:' . $colors['footer_bg'] . ';padding:20px 30px 24px;border-top:1px solid ' . $colors['hr'] . ';text-align:center;">';
+		$html .= '<div class="be-footer-title" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;color:' . $colors['footer_title'] . ';">' . esc_html__( 'Sent by BackupEase', 'backupease' ) . '</div>';
+		$html .= '<div style="line-height:6px;font-size:6px;">&nbsp;</div>';
+		$html .= '<div class="be-muted" style="font-family:\'Courier New\',Courier,monospace;font-size:11px;letter-spacing:.04em;color:' . $colors['muted'] . ';">PrecisionWP &#183; ' . esc_html__( 'Backup notifications', 'backupease' ) . '</div>';
+		$html .= '<div style="line-height:12px;font-size:12px;">&nbsp;</div>';
+		$html .= '<a href="' . $admin_url . '" class="be-footer-link" style="font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:600;color:' . $colors['footer_link'] . ';text-decoration:none;">' . esc_html__( 'Manage backup notifications', 'backupease' ) . '</a>';
+		$html .= '</td></tr>';
+
+		$html .= '</table>';
+		$html .= '</td></tr></table>';
+		$html .= '</body></html>';
+
+		return $html;
+	}
+
+	/**
+	 * Color palette for the failure email, keyed by theme.
+	 *
+	 * Single source of truth for both the inline (forced) styles and the
+	 * `prefers-color-scheme: dark` override block, so the two can never
+	 * drift out of sync.
+	 *
+	 * @param string $theme 'light' or 'dark'.
+	 *
+	 * @return array<string, string>
+	 */
+	private function get_failure_email_palette( string $theme ): array {
+		if ( 'dark' === $theme ) {
+			return [
+				'bg'            => '#0a0f0c',
+				'card_bg'       => '#141c18',
+				'card_border'   => '#24312b',
+				'header_bg'     => '#101915',
+				'hr'            => '#24312b',
+				'badge_bg'      => '#1a2520',
+				'badge_border'  => '#2e3d36',
+				'badge_text'    => '#4ade80',
+				'heading'       => '#e8f0ea',
+				'muted'         => '#8a9b90',
+				'error_bg'      => '#251619',
+				'error_border'  => '#f87171',
+				'error_text'    => '#e7c3c3',
+				'error_label'   => '#fca5a5',
+				'paragraph'     => '#c4d0c8',
+				'table_divider' => '#1f2b25',
+				'table_value'   => '#e8f0ea',
+				'result_value'  => '#fca5a5',
+				'footer_bg'     => '#101915',
+				'footer_title'  => '#c4d0c8',
+				'footer_link'   => '#4ade80',
+			];
+		}
+
+		return [
+			'bg'            => '#e8efe9',
+			'card_bg'       => '#ffffff',
+			'card_border'   => '#e2ebe4',
+			'header_bg'     => '#ffffff',
+			'hr'            => '#e6eee8',
+			'badge_bg'      => '#e9f9ef',
+			'badge_border'  => '#c9e9d5',
+			'badge_text'    => '#15803d',
+			'heading'       => '#0f1713',
+			'muted'         => '#6a7d72',
+			'error_bg'      => '#fdf3f3',
+			'error_border'  => '#e5484d',
+			'error_text'    => '#7c2b2b',
+			'error_label'   => '#b42318',
+			'paragraph'     => '#45564c',
+			'table_divider' => '#eef2ef',
+			'table_value'   => '#14201a',
+			'result_value'  => '#c0392f',
+			'footer_bg'     => '#f4f8f5',
+			'footer_title'  => '#3a4a41',
+			'footer_link'   => '#16a34a',
+		];
+	}
+
+	/**
+	 * Build a single Site/When/Trigger/Result row for the failure email's details table.
+	 *
+	 * @param string                $label      Row label (already escaped).
+	 * @param string                $value      Row value (already escaped).
+	 * @param bool                  $has_border Whether this row shows the divider (all rows except the last).
+	 * @param array<string, string> $colors     Palette from get_failure_email_palette().
+	 *
+	 * @return string
+	 */
+	private function failure_email_row( string $label, string $value, bool $has_border, array $colors ): string {
+		if ( $has_border ) {
+			$label_class = 'be-muted be-table-divider';
+			$value_class = 'be-table-value be-table-divider';
+			$border      = '1px solid ' . $colors['table_divider'];
+			$value_color = $colors['table_value'];
+		} else {
+			$label_class = 'be-muted';
+			$value_class = 'be-result-value';
+			$border      = '1px solid transparent';
+			$value_color = $colors['result_value'];
+		}
+
+		return '<tr>'
+			. '<td style="padding:9px 0;border-bottom:' . $border . ';font-family:\'Courier New\',Courier,monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:' . $colors['muted'] . ';white-space:nowrap;" valign="top" class="' . $label_class . '">' . $label . '</td>'
+			. '<td style="padding:9px 0;border-bottom:' . $border . ';font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;color:' . $value_color . ';text-align:right;" valign="top" align="right" class="' . $value_class . '">' . $value . '</td>'
+			. '</tr>';
+	}
+
+	/**
 	 * Build a single two-column row for the details table.
 	 *
 	 * @param string $label The row label.
@@ -982,5 +1299,34 @@ final class Scheduler {
 		] );
 
 		return $labels[ $slug ] ?? ucfirst( $slug );
+	}
+
+	/**
+	 * Build the "Trigger" label for the failure email (e.g. "Scheduled &#183; Daily").
+	 *
+	 * @param string $trigger     'manual' or 'scheduled'.
+	 * @param string $schedule_id Schedule id when $trigger is 'scheduled'.
+	 *
+	 * @return string
+	 */
+	private function get_trigger_label( string $trigger, string $schedule_id = '' ): string {
+		if ( 'scheduled' !== $trigger ) {
+			return esc_html__( 'Manual', 'backupease' );
+		}
+
+		$schedule  = '' !== $schedule_id ? $this->get_schedule( $schedule_id ) : null;
+		$frequency = null !== $schedule ? (string) ( $schedule['frequency'] ?? '' ) : '';
+
+		$frequency_labels = [
+			'daily'   => esc_html__( 'Daily', 'backupease' ),
+			'weekly'  => esc_html__( 'Weekly', 'backupease' ),
+			'monthly' => esc_html__( 'Monthly', 'backupease' ),
+		];
+
+		if ( ! isset( $frequency_labels[ $frequency ] ) ) {
+			return esc_html__( 'Scheduled', 'backupease' );
+		}
+
+		return esc_html__( 'Scheduled', 'backupease' ) . ' &#183; ' . $frequency_labels[ $frequency ];
 	}
 }

@@ -29,8 +29,7 @@
 		 */
 		init: function() {
 			this.bindEvents();
-			this.initTabs();
-			
+
 			// Bind pagination and action handlers for the Recent Backups table
 			const $backupsContainer = $( '#backupease-recent-backups-container' );
 			if( $backupsContainer.length ) {
@@ -57,6 +56,7 @@
 			this.checkForRunningBackup();
 			this.initSettingsSidebar();
 			this.initThemeToggle();
+			this.initTabs();
 		},
 
 		/**
@@ -225,7 +225,12 @@
 			
 			// Cancel backup
 			$( '#cancel-backup-btn' ).on( 'click', this.cancelBackup.bind( this ) );
-			$( '#schedule-cancel-btn' ).on( 'click', this.cancelBackup.bind( this ) );
+			$( '#dashboard-progress-cancel-btn' ).on( 'click', this.cancelBackup.bind( this ) );
+
+			// Jump to the relevant tab from the Dashboard progress indicator
+			$( '#dashboard-progress-view-btn' ).on( 'click', function() {
+				BackupEase.switchTab( $( this ).data( 'tab' ) );
+			} );
 			
 			// Delete from specific provider
 			$( document ).on( 'click', '.backupease-delete-from-provider', this.deleteFromProvider.bind( this ) );
@@ -325,12 +330,17 @@
 		 * Initialize settings sidebar panel navigation.
 		 */
 		initSettingsSidebar: function() {
-			$( document ).on( 'click', '.settings-nav-btn', function() {
+			$( document ).on( 'click', '.pwp-settings-nav-btn', function() {
 				const panel = $( this ).data( 'settingsPanel' );
-				$( '.settings-nav-btn' ).removeClass( 'active' );
+				const tabName = $( this ).closest( '.pwp-tab-content' ).attr( 'id' );
+				$( '.pwp-settings-nav-btn' ).removeClass( 'active' );
 				$( this ).addClass( 'active' );
-				$( '.settings-panel' ).hide();
+				$( '.pwp-settings-panel' ).hide();
 				$( '#settings-panel-' + panel ).show();
+
+				if( tabName && history.replaceState ) {
+					history.replaceState( null, null, '#' + tabName + ':' + panel );
+				}
 			} );
 
 			$( document ).on( 'click', '.gd-credentials-toggle', function( e ) {
@@ -350,7 +360,7 @@
 				if( ! $radio.length ) {
 					return;
 				}
-				$card.closest( '.field-group' ).find( '.type-card' ).removeClass( 'selected' );
+				$card.closest( '.pwp-field-group' ).find( '.type-card' ).removeClass( 'selected' );
 				$card.addClass( 'selected' );
 				$radio.prop( 'checked', true );
 			} );
@@ -391,11 +401,17 @@
 		 * Initialize tabs
 		 */
 		initTabs: function() {
-			// Check for hash in URL
+			// Check for hash in URL. Format: "#tab" or "#tab:subtab" (e.g. "#settings:cleanup").
 			const hash = window.location.hash;
 			if( hash ) {
-				const tabName = hash.substring( 1 );
+				const parts = hash.substring( 1 ).split( ':' );
+				const tabName = parts[ 0 ];
+				const panelName = parts[ 1 ] || '';
 				this.switchTab( tabName );
+
+				if( panelName ) {
+					$( '.pwp-settings-nav-btn[data-settings-panel="' + panelName + '"]' ).trigger( 'click' );
+				}
 			}
 		},
 		
@@ -422,7 +438,7 @@
 		switchTab: function( tabName ) {
 			// Remove active class from all tabs
 			$( '.backupease-tab-link' ).removeClass( 'active' );
-			$( '.backupease-tab-content' ).removeClass( 'active' );
+			$( '.pwp-tab-content' ).removeClass( 'active' );
 			
 			// Add active class to selected tab
 			$( '.backupease-tab-link[data-tab="' + tabName + '"]' ).addClass( 'active' );
@@ -456,14 +472,25 @@
 			
 			// Disable button
 			$button.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Saving...' );
-			
+
+			// $.serialize() omits unchecked checkboxes entirely, and ajax_save_settings()
+			// array_merge()s the payload over the stored settings - so an omitted key keeps
+			// its old value and unchecking never persists. Emit an explicit 0 for every
+			// enabled, named, unchecked box so the payload describes the whole form. Pro
+			// storage cards render into this same form, so they are covered too.
+			const payload = [ $form.serialize() ];
+
+			$form.find( 'input[type="checkbox"][name]' ).not( ':checked' ).not( ':disabled' ).each( function() {
+				payload.push( encodeURIComponent( this.name ) + '=0' );
+			} );
+
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
 				type: 'POST',
 				data: {
 					action: 'backupease_save_settings',
 					security: BackupEaseAjaxObj.security.saveSettings,
-					data: $form.serialize()
+					data: payload.filter( Boolean ).join( '&' )
 				},
 				success: function( response ) {
 					if( response.success ) {
@@ -645,7 +672,25 @@
 				BackupEase.progressEventSource = null;
 			}
 		},
-		
+
+		/**
+		 * Resolve a schedule id to its display name.
+		 *
+		 * Reads it straight from the Scheduled Backups tab markup (always rendered
+		 * in the DOM, only CSS-hidden while that tab is inactive), so labelling a
+		 * running scheduled backup needs no extra AJAX round trip.
+		 */
+		getScheduleName: function( scheduleId ) {
+			if( ! scheduleId ) {
+				return '';
+			}
+			// .schedule-name also contains a nested Active/Paused pill; clone and
+			// strip it so only the schedule's own name text remains.
+			const $name = $( '.schedule-card[data-id="' + scheduleId + '"] .schedule-name' ).first().clone();
+			$name.find( '.pwp-pill' ).remove();
+			return $name.text().trim();
+		},
+
 		/**
 		 * Update progress UI
 		 */
@@ -660,6 +705,10 @@
 			const progress = Math.round( state.progress || 0 );
 			$container.find( '.pct' ).text( progress + '%' );
 			$container.find( '.progress-bar-fill' ).css( 'width', progress + '%' );
+
+			// Keep the Dashboard tab's lightweight indicator in sync too, regardless
+			// of which tab-specific progress bar ($container) is currently active.
+			BackupEase.updateDashboardProgress( state );
 
 			// Database export manifest - emit once when the table list first arrives.
 			// This is the deterministic exclusion-verification view: it names the excluded
@@ -763,6 +812,43 @@
 		},
 
 		/**
+		 * Update the Dashboard tab's lightweight "backup in progress" indicator.
+		 *
+		 * Independent of BackupEase.progressContainer so it stays in sync no
+		 * matter which tab-specific bar (manual or scheduled) is actually
+		 * driving the current update.
+		 */
+		updateDashboardProgress: function( state ) {
+			const $dashboard = $( '#dashboard-progress' );
+			if ( ! $dashboard.length ) {
+				return;
+			}
+
+			if ( 'complete' === state.status || 'error' === state.status ) {
+				$dashboard.hide();
+				return;
+			}
+
+			const isScheduled  = 'scheduled' === state.trigger;
+			const scheduleName = isScheduled ? BackupEase.getScheduleName( state.schedule_id ) : '';
+			const progress     = Math.round( state.progress || 0 );
+
+			$dashboard.find( '.pct' ).text( progress + '%' );
+			$dashboard.find( '.progress-bar-fill' ).css( 'width', progress + '%' );
+
+			$( '#dashboard-progress-status' ).text( scheduleName
+				? ( BackupEaseAjaxObj.i18n.runningSchedule || 'Running:' ) + ' ' + scheduleName
+				: ( BackupEaseAjaxObj.i18n.runningBackup || 'Running backup...' )
+			);
+
+			$( '#dashboard-progress-badge-scheduled' ).toggle( isScheduled );
+			$( '#dashboard-progress-badge-manual' ).toggle( ! isScheduled );
+			$( '#dashboard-progress-view-btn' ).data( 'tab', isScheduled ? 'scheduled-backups' : 'manual-backup' );
+
+			$dashboard.show();
+		},
+
+		/**
 		 * Reset a progress bar container back to its initial empty state.
 		 *
 		 * @param {string} containerId CSS selector for the progress-wrap element.
@@ -774,6 +860,7 @@
 			$c.find( '.pct' ).text( '0%' );
 			$c.find( '.progress-bar-fill' ).css( 'width', '0%' );
 			$c.find( '.progress-log' ).empty();
+			$( '#dashboard-progress-log' ).empty();
 			// Clear the duplicate-phase guard so a new run logs its first phase.
 			BackupEase._lastProgressMsg = null;
 			// Clear the emit-once guards for the database manifest/completion log lines.
@@ -792,16 +879,34 @@
 			const ts = serverTs
 				? new Date( serverTs * 1000 ).toLocaleTimeString( 'en-US', { hour12: false } )
 				: new Date().toLocaleTimeString( 'en-US', { hour12: false } );
-			const $line = $( '<div class="log-line">' )
-				.append( $( '<span class="ts">' ).text( ts ) )
-				.append( $( '<span class="msg">' ).text( msg ) );
-			if ( cls ) {
-				$line.addClass( cls );
-			}
-			const $log = $( BackupEase.progressContainer ).find( '.progress-log' );
-			$log.append( $line );
-			if ( $log[ 0 ] ) {
+
+			const buildLine = function() {
+				const $line = $( '<div class="log-line">' )
+					.append( $( '<span class="ts">' ).text( ts ) )
+					.append( $( '<span class="msg">' ).text( msg ) );
+				if ( cls ) {
+					$line.addClass( cls );
+				}
+				return $line;
+			};
+
+			const appendTo = function( $log ) {
+				if ( ! $log.length ) {
+					return;
+				}
+				$log.append( buildLine() );
 				$log[ 0 ].scrollTop = $log[ 0 ].scrollHeight;
+			};
+
+			appendTo( $( BackupEase.progressContainer ).find( '.progress-log' ) );
+
+			// Mirror every line into the Dashboard indicator's own log too, so it
+			// reads the same as the tab-specific card regardless of which one is
+			// actually driving the update (BackupEase.progressContainer) - unless
+			// the dashboard indicator *is* the active container, which would
+			// double-append the same line into the same element.
+			if ( '#dashboard-progress' !== BackupEase.progressContainer ) {
+				appendTo( $( '#dashboard-progress-log' ) );
 			}
 		},
 		
@@ -1091,7 +1196,7 @@
 			const target = $tab.data( 'exclTab' );
 			// Scope all DOM mutations to the manual exclusions card so they cannot leak
 			// into the schedule picker (which lives in a different .form-card).
-			const $scope = $tab.closest( '.form-card' );
+			const $scope = $tab.closest( '.pwp-form-card' );
 			$scope.find( '.excl-tab' ).removeClass( 'active' );
 			$tab.addClass( 'active' );
 			$scope.find( '.excl-pane' ).removeClass( 'active' ).hide();
@@ -1691,11 +1796,11 @@
 			$card.toggleClass( 'disabled', ! enabled );
 
 			// Update pill status.
-			const $pill = $card.find( '.schedule-name .pill' );
+			const $pill = $card.find( '.schedule-name .pwp-pill' );
 			const updatePill = function( isEnabled ) {
 				$pill
-					.removeClass( 'pill-moss pill-muted' )
-					.addClass( isEnabled ? 'pill-moss' : 'pill-muted' )
+					.removeClass( 'pwp-pill-moss pwp-pill-muted' )
+					.addClass( isEnabled ? 'pwp-pill-moss' : 'pwp-pill-muted' )
 					.text( isEnabled ? BackupEaseAjaxObj.i18n.scheduleActive : BackupEaseAjaxObj.i18n.schedulePaused );
 			};
 			updatePill( enabled );
@@ -1903,7 +2008,7 @@
 			const allTables   = BackupEase._getScheduleAllTables();
 			const $available  = $( '#available-tables-list-schedule' ).empty();
 			$.each( allTables, function( _, tableName ) {
-				const $label = $( '<label class="backupease-checkbox-label"></label>' );
+				const $label = $( '<label class="backupease-checkbox-label pwp-checkbox-label"></label>' );
 				$label.append( '<input type="checkbox" class="exclude-table-checkbox-schedule" value="' + tableName + '" />' );
 				$label.append( ICON_DATABASE );
 				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
@@ -2040,18 +2145,17 @@
 			$btn.prop( 'disabled', true );
 
 			// Show progress bar immediately - before the AJAX call - so the user
-			// gets instant feedback (mirrors the handleStartBackup pattern).
-			BackupEase.progressContainer = '#schedule-progress';
-			BackupEase.activeTimerId     = 'schedule-progress-timer';
+			// gets instant feedback (mirrors the handleStartBackup pattern). The
+			// Scheduled Backups tab has no progress bar of its own; scheduled
+			// runs surface in the Dashboard tab's indicator instead, same as a
+			// cron-triggered run does.
+			BackupEase.progressContainer = '#dashboard-progress';
+			BackupEase.activeTimerId     = 'dashboard-progress-timer';
 			BackupEase.activeStartButton = $btn;
-			BackupEase.resetProgressBar( '#schedule-progress' );
-			$( '#schedule-progress' ).fadeIn();
-			$( '#schedule-cancel-btn' ).show();
-			BackupEase.startTimer( 'schedule-progress-timer' );
+			BackupEase.resetProgressBar( '#dashboard-progress' );
+			$( '#dashboard-progress' ).fadeIn();
+			BackupEase.startTimer( 'dashboard-progress-timer' );
 			BackupEase._appendLogLine( BackupEaseAjaxObj.i18n.initializingBackup || 'Initializing backup process\u2026', '' );
-			$( 'html, body' ).animate( {
-				scrollTop: $( '#schedule-progress' ).offset().top - 40
-			}, 300 );
 
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
@@ -2080,16 +2184,14 @@
 						const msg = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
 						BackupEase.showNotice( 'error', msg );
 						BackupEase.stopTimer();
-						$( '#schedule-progress' ).hide();
-						$( '#schedule-cancel-btn' ).hide();
+						$( '#dashboard-progress' ).hide();
 						$btn.prop( 'disabled', false );
 					}
 				},
 				error: function() {
 					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
 					BackupEase.stopTimer();
-					$( '#schedule-progress' ).hide();
-					$( '#schedule-cancel-btn' ).hide();
+					$( '#dashboard-progress' ).hide();
 					$btn.prop( 'disabled', false );
 				}
 			} );
@@ -2532,28 +2634,24 @@
 					if( response.success && response.data ) {
 						const status = response.data.status;
 						const useWpCli = response.data.use_wpcli || false;
-						
+
 						// Check if backup is in progress
 						if( status === 'initializing' || status === 'dumping_database' || status === 'zipping_files' || status === 'uploading' ) {
-							// Show progress bar and start timer
-							BackupEase.progressContainer = '#backup-progress';
-							BackupEase.activeTimerId     = 'progress-timer';
-							$( '#backup-progress' ).fadeIn();
+							// Route to the progress bar matching how this backup was triggered.
+							// Scheduled/WP-CLI runs have no tab-specific bar, so they resume in
+							// the Dashboard tab's indicator instead (visible regardless of tab).
+							const isScheduled = 'scheduled' === response.data.trigger;
+							BackupEase.progressContainer = isScheduled ? '#dashboard-progress' : '#backup-progress';
+							BackupEase.activeTimerId     = isScheduled ? 'dashboard-progress-timer' : 'progress-timer';
+							$( BackupEase.progressContainer ).fadeIn();
 							BackupEase.updateProgress( response.data );
 
-							// Start timer based on backup start time
-							if ( response.data.started_at ) {
-								const startedAt = new Date( response.data.started_at.replace( ' ', 'T' ) );
-								BackupEase.startTime = startedAt.getTime();
-								BackupEase.timerInterval = setInterval( function() {
-									const elapsed   = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
-									const minutes   = Math.floor( elapsed / 60 );
-									const seconds   = elapsed % 60;
-									const formatted = String( minutes ).padStart( 2, '0' ) + ':' + String( seconds ).padStart( 2, '0' );
-									$( '#' + BackupEase.activeTimerId ).text( formatted );
-								}, 1000 );
-							}
-							
+							// Resume the timer from the backup's actual start time.
+							const startedAt = response.data.started_at
+								? new Date( response.data.started_at.replace( ' ', 'T' ) ).getTime()
+								: Date.now();
+							BackupEase.startTimer( BackupEase.activeTimerId, startedAt );
+
 							if( useWpCli ) {
 								// WP-CLI mode: Only stream progress
 								BackupEase.startProgressStream();
@@ -2678,6 +2776,7 @@
 						BackupEase._appendLogLine( cancelMsg, 'warn' );
 						$( BackupEase.progressContainer ).addClass( 'backupease-progress-error' );
 						$( BackupEase.progressContainer ).find( '.be-cancel-btn' ).hide();
+						$( '#dashboard-progress' ).hide();
 						if ( BackupEase.activeStartButton ) {
 							BackupEase.activeStartButton.prop( 'disabled', false );
 							if ( '#backup-progress' === BackupEase.progressContainer ) {
@@ -2701,19 +2800,26 @@
 		
 		/**
 		 * Start timer
+		 *
+		 * @param {string} timerId        Element id (without '#') to write the elapsed time into.
+		 * @param {number} [startTimestamp] Epoch ms to count up from; defaults to now (fresh start).
+		 *                                   Pass the backup's actual start time to resume an
+		 *                                   in-progress timer with the correct elapsed time.
 		 */
-		startTimer: function( timerId ) {
+		startTimer: function( timerId, startTimestamp ) {
 			BackupEase.activeTimerId = timerId || 'progress-timer';
-			BackupEase.startTime = Date.now();
-			$( '#' + BackupEase.activeTimerId ).text( '00:00' );
+			BackupEase.startTime = startTimestamp || Date.now();
 
-			BackupEase.timerInterval = setInterval( function() {
+			const renderElapsed = function() {
 				const elapsed   = Math.floor( ( Date.now() - BackupEase.startTime ) / 1000 );
 				const minutes   = Math.floor( elapsed / 60 );
 				const seconds   = elapsed % 60;
 				const formatted = String( minutes ).padStart( 2, '0' ) + ':' + String( seconds ).padStart( 2, '0' );
 				$( '#' + BackupEase.activeTimerId ).text( formatted );
-			}, 1000 );
+			};
+
+			renderElapsed();
+			BackupEase.timerInterval = setInterval( renderElapsed, 1000 );
 		},
 		
 		/**
@@ -3204,13 +3310,22 @@
 		
 		/**
 		 * Validate Google Drive credentials
+		 *
+		 * The credential inputs only render in the setup wizard - once Google
+		 * Drive is connected, or the connection is in an error state, they are
+		 * absent from the DOM. Bail before touching the connect button so the
+		 * error state's "Reconnect" button is left enabled.
 		 */
 		validateGoogleDriveCredentials: function() {
-			const clientId = $( '#google-drive-client-id' ).val().trim();
-			const clientSecret = $( '#google-drive-client-secret' ).val().trim();
-			const $connectBtn = $( '#connect-googledrive-btn' );
+			const $clientId     = $( '#google-drive-client-id' );
+			const $clientSecret = $( '#google-drive-client-secret' );
+			const $connectBtn   = $( '#connect-googledrive-btn' );
 
-			if( clientId && clientSecret ) {
+			if( !$clientId.length || !$clientSecret.length || !$connectBtn.length ) {
+				return;
+			}
+
+			if( $clientId.val().trim() && $clientSecret.val().trim() ) {
 				$connectBtn.prop( 'disabled', false );
 			}
 			else {
@@ -3450,16 +3565,34 @@
 		connectGoogleDrive: function( e ) {
 			e.preventDefault();
 
-			const clientId = $( '#google-drive-client-id' ).val().trim();
-			const clientSecret = $( '#google-drive-client-secret' ).val().trim();
+			const $connectBtn   = $( '#connect-googledrive-btn' );
+			const $clientId     = $( '#google-drive-client-id' );
+			const $clientSecret = $( '#google-drive-client-secret' );
 
-			if( !clientId || !clientSecret ) {
-				BackupEase.showNotice( 'error', 'Please fill in both Client ID and Client Secret before connecting.' );
-				return;
+			// The wizard renders the credential inputs; the auth-error "Reconnect"
+			// state does not, because the credentials are already saved. Fall back to
+			// the client ID printed on the button - there is no form to validate, and
+			// the secret is never needed client-side.
+			let clientId;
+
+			if( $clientId.length && $clientSecret.length ) {
+				clientId = $clientId.val().trim();
+
+				if( !clientId || !$clientSecret.val().trim() ) {
+					BackupEase.showNotice( 'error', 'Please fill in both Client ID and Client Secret before connecting.' );
+					return;
+				}
+			}
+			else {
+				clientId = ( $connectBtn.attr( 'data-gd-client-id' ) || '' ).trim();
+
+				if( !clientId ) {
+					BackupEase.showNotice( 'error', 'No saved Google Drive credentials were found. Run the guided setup again.' );
+					return;
+				}
 			}
 
 			// Disable connect button and show loading state
-			const $connectBtn = $( '#connect-googledrive-btn' );
 			const originalHtml = $connectBtn.html();
 			$connectBtn.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> Saving...' );
 
@@ -4053,7 +4186,7 @@
 			
 			$checkedItems.each( function() {
 				const tableName = $( this ).attr( 'data-table' );
-				const $label = $( '<label class="backupease-checkbox-label"></label>' );
+				const $label = $( '<label class="backupease-checkbox-label pwp-checkbox-label"></label>' );
 				$label.append( '<input type="checkbox" class="exclude-table-checkbox" value="' + tableName + '" />' );
 				$label.append( ICON_DATABASE );
 				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
@@ -4087,7 +4220,7 @@
 
 			$checkedItems.each( function() {
 				const tableName = $( this ).attr( 'data-table' );
-				const $label = $( '<label class="backupease-checkbox-label"></label>' );
+				const $label = $( '<label class="backupease-checkbox-label pwp-checkbox-label"></label>' );
 				$label.append( '<input type="checkbox" class="exclude-table-checkbox-schedule" value="' + tableName + '" />' );
 				$label.append( ICON_DATABASE );
 				$label.append( $( '<span class="exclusion-path"></span>' ).text( tableName ) );
@@ -4239,7 +4372,7 @@
 					$( excludedSelector ).append( $item );
 				}
 				else {
-					const $label = $( '<label class="backupease-checkbox-label"></label>' );
+					const $label = $( '<label class="backupease-checkbox-label pwp-checkbox-label"></label>' );
 					$label.append( '<input type="checkbox" class="' + checkboxClass + '" value="' + table + '" />' );
 					$label.append( ICON_DATABASE );
 					$label.append( $( '<span class="exclusion-path"></span>' ).text( table ) );
