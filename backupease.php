@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.2.1
+ * Version: 2.2.2
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.2.1' );
+define( 'BACKUPEASE_VERSION', '2.2.2' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -63,8 +63,6 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 		BackupEase\Plugin::get_instance();
 		BackupEase\BackupHistory::init();
 		
-		// Not a settings-tab feature - a one-off marketing touchpoint, so it's
-		// bootstrapped directly instead of going through Features.php.
 		if ( is_admin() ) {
 			new BackupEase\Features\ReviewRequest();
 		}

@@ -10,11 +10,36 @@ defined( 'ABSPATH' ) || exit;
  * Handles admin UI, AJAX requests, and settings management
  */
 final class Plugin {
+	/**
+	 * URL fragment that opens the Settings tab on its Storage panel.
+	 *
+	 * `initTabs()` in `assets/js/BackupEase.js` parses `#tab:subtab`, and `storage`
+	 * is the `data-settings-panel` value of that panel's nav button. Public because
+	 * the Pro add-on's OAuth callbacks land on the same panel and must not carry a
+	 * second copy of the string.
+	 */
+	public const STORAGE_SETTINGS_HASH = '#settings:storage';
+
+	/**
+	 * Option holding the in-flight upload registry: `{backup_id}:{provider}` => start timestamp.
+	 */
+	private const ACTIVE_UPLOADS_OPTION = 'backupease_active_uploads';
+
+	/**
+	 * Option holding uploads waiting for a free slot, in dispatch order.
+	 */
+	private const UPLOAD_QUEUE_OPTION = 'backupease_upload_queue';
+
+	/**
+	 * Lifetime of an upload slot and of its progress transient, in seconds.
+	 */
+	private const UPLOAD_SLOT_TTL = 7200;
+
 	private static ?Plugin $instance = null;
 	private static array $settings = [];
 	public static ?FileHandler $file_handler = null;
 	public static ?Features $features = null;
-	
+
 	/**
 	 * Prevents cloning of the singleton instance
 	 *
@@ -39,7 +64,6 @@ final class Plugin {
 	private function __construct() {
 		self::$settings = get_option( 'backupease_settings', [] );
 		
-		// Decode exclusions if they were saved as JSON string
 		if ( isset( self::$settings['exclusions'] ) && is_string( self::$settings['exclusions'] ) ) {
 			$decoded = json_decode( self::$settings['exclusions'], true );
 			if ( null !== $decoded && is_array( $decoded ) ) {
@@ -47,14 +71,12 @@ final class Plugin {
 			}
 		}
 		
-		// Decrypt sensitive fields so the rest of the plugin always works with plaintext
 		self::$settings = self::decrypt_sensitive_settings( self::$settings );
 		
 		if ( is_admin() ) {
 			self::$file_handler = FileHandler::get_instance();
 		}
 
-		// Initialize Features loader
 		self::$features = Features::get_instance();
 		
 		$this->add_actions();
@@ -93,15 +115,11 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function activate(): void {
-		// Detect and store server capabilities first - detect_wpcli() reads
-		// these results to decide whether exec() is available for WP-CLI mode.
 		ServerCapabilities::detect_and_store();
 
-		// Detect WP-CLI and PHP CLI binaries.
 		$wpcli_path   = self::detect_wpcli();
 		$php_cli_path = self::resolve_php_cli_binary();
 
-		// Default settings used only for keys that are not already present.
 		$default_settings = [
 			'aggressiveness'       => 'medium',
 			'wpcli_enabled'        => ! empty( $wpcli_path ),
@@ -117,22 +135,12 @@ final class Plugin {
 			'schedule_email_theme' => 'auto',
 		];
 
-		// Merge defaults *into* any existing settings so user choices (aggressiveness,
-		// exclusions, retention) survive a re-activation, but ALWAYS overwrite the
-		// detection-derived keys with the freshly-detected values. add_option() is a
-		// no-op when the option already exists, which previously left stale
-		// wpcli_enabled = false values around after upgrades - that was the root
-		// cause of the "WP-CLI shows disabled until I click Re-detect" bug.
 		$existing_settings              = get_option( 'backupease_settings', [] );
 		$merged_settings                = is_array( $existing_settings ) ? array_merge( $default_settings, $existing_settings ) : $default_settings;
 		$merged_settings['wpcli_enabled'] = ! empty( $wpcli_path );
 		$merged_settings['wpcli_path']    = $wpcli_path;
 		$merged_settings['php_cli_path']  = $php_cli_path;
 
-		// Retro-fit migration: ensure the plugin's own backup folder
-		// (wp-content/uploads/backupease) is listed in saved exclusions for sites
-		// that were installed before this default was introduced. Preserves any
-		// user-added paths.
 		$backupease_base_dir_relative = Paths::relative_to_site_root( Paths::get_base_dir()['basedir'] );
 		if ( ! isset( $merged_settings['exclusions'] ) || ! is_array( $merged_settings['exclusions'] ) ) {
 			$merged_settings['exclusions'] = [];
@@ -143,15 +151,8 @@ final class Plugin {
 
 		update_option( 'backupease_settings', $merged_settings );
 
-		// Defensive second chance: schedule a one-shot re-detection on the next
-		// admin page view. Activation hooks sometimes run in a different SAPI/env
-		// context than normal admin requests (e.g. CGI/FastCGI workers with a
-		// stripped PATH), which can cause false-negative WP-CLI detection. The
-		// admin_init handler consumes this transient and re-runs detection in a
-		// regular request context.
 		set_transient( 'backupease_pending_wpcli_recheck', 1, HOUR_IN_SECONDS );
 
-		// Create staging directory using FileHandler
 		$file_handler = FileHandler::get_instance();
 		$file_handler->create_staging_dir();
 	}
@@ -175,7 +176,6 @@ final class Plugin {
 			return;
 		}
 
-		// Consume the transient first so a failure in detection does not loop.
 		delete_transient( 'backupease_pending_wpcli_recheck' );
 
 		ServerCapabilities::detect_and_store();
@@ -195,10 +195,8 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function deactivate(): void {
-		// Clear the legacy global cron job (in case migration never ran).
 		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
 
-		// Clear all per-id scheduled-backup cron events.
 		$schedules = get_option( 'backupease_schedules', [] );
 		if ( is_array( $schedules ) ) {
 			foreach ( array_keys( $schedules ) as $id ) {
@@ -208,7 +206,6 @@ final class Plugin {
 
 		wp_clear_scheduled_hook( 'backupease_cleanup_downloads' );
 
-		// Clean up temporary download links
 		FileHandler::get_instance()->cleanup_downloads_dir( true );
 	}
 	
@@ -218,43 +215,28 @@ final class Plugin {
 	 * @return string Absolute path to WP-CLI executable, or empty string if not found.
 	 */
 	private static function detect_wpcli(): string {
-		// Check if shell_exec function exists
 		if ( !function_exists( 'shell_exec' ) ) {
 			return '';
 		}
 
-		// Check if shell_exec is disabled via disable_functions
 		$disabled_functions = ini_get( 'disable_functions' );
 		if ( $disabled_functions && false !== stripos( $disabled_functions, 'shell_exec' ) ) {
 			return '';
 		}
 
-		// WP-CLI's `wp db export` uses PHP's exec() function internally (DB_Command.php).
-		// If exec() is disabled, the WP-CLI background process will start but the database
-		// dump step will throw a fatal error. Treat exec() as a hard requirement for WP-CLI mode.
 		if ( !ServerCapabilities::wpcli_db_dump_supported() ) {
 			return '';
 		}
 
-		// Resolve the PHP CLI binary first. On CGI/FastCGI servers, the default PHP
-		// binary is not the CLI SAPI, so WP-CLI will refuse to run without an explicit
-		// CLI binary. If no CLI binary is found, WP-CLI mode cannot work.
 		$php_cli = self::resolve_php_cli_binary();
 		if ( empty( $php_cli ) ) {
 			return '';
 		}
 
-		// Locate the binary. ServerCapabilities runs the full cascade (`which wp` then
-		// common install paths) and returns only absolute paths that pass
-		// is_executable(), so the webserver's shell - which may have a stripped PATH -
-		// can always find whatever we return here.
 		foreach ( ServerCapabilities::get_wp_cli_candidates() as $path ) {
-			// Invoke WP-CLI via the CLI PHP binary to avoid CGI/FastCGI SAPI rejection.
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
 			$output = @shell_exec( escapeshellarg( $php_cli ) . ' ' . escapeshellarg( $path ) . ' --info --allow-root 2>&1' );
 
-			// Check for 'WP-CLI version' specifically - the SAPI error message also
-			// contains 'WP-CLI' which caused false-positive detection on CGI servers.
 			if ( ! empty( $output ) && false !== strpos( $output, 'WP-CLI version' ) ) {
 				return $path;
 			}
@@ -283,7 +265,6 @@ final class Plugin {
 			'/usr/bin/php',
 		];
 
-		// De-duplicate in case PHP_BINDIR points to one of the standard locations
 		$candidates = array_unique( $candidates );
 
 		foreach ( $candidates as $php ) {
@@ -312,7 +293,6 @@ final class Plugin {
 		add_action( 'admin_init', [ self::class, 'maybe_recheck_wpcli_after_activation' ] );
 		add_action( 'rest_api_init', [ $this, 'register_rest_routes' ] );
 		
-		// AJAX handlers
 		add_action( 'wp_ajax_backupease_save_settings', [ $this, 'ajax_save_settings' ] );
 		add_action( 'wp_ajax_backupease_save_gd_creds', [ $this, 'ajax_save_gd_creds' ] );
 		add_action( 'wp_ajax_backupease_start_backup', [ $this, 'ajax_start_backup' ] );
@@ -330,7 +310,6 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_save_schedule_settings', [ $this, 'ajax_save_schedule_settings' ] );
 		add_action( 'wp_ajax_backupease_run_schedule_now', [ $this, 'ajax_run_schedule_now' ] );
 
-		// One-shot migration from the legacy single-schedule settings.
 		add_action( 'plugins_loaded', [ $this, 'maybe_migrate_schedules' ], 20 );
 		add_action( 'wp_ajax_backupease_recalculate_sizes', [ $this, 'ajax_recalculate_sizes' ] );
 		add_action( 'wp_ajax_backupease_redetect_wpcli', [ $this, 'ajax_redetect_wpcli' ] );
@@ -349,6 +328,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_browse_local_path', [ $this, 'ajax_browse_local_path' ] );
 		add_action( 'wp_ajax_backupease_retry_upload', [ $this, 'ajax_retry_upload' ] );
 		add_action( 'wp_ajax_backupease_get_upload_progress', [ $this, 'ajax_get_upload_progress' ] );
+		add_action( 'wp_ajax_backupease_cancel_upload', [ $this, 'ajax_cancel_upload' ] );
 		add_action( 'wp_ajax_backupease_do_retry_upload', [ $this, 'ajax_do_retry_upload' ] );
 		add_action( 'wp_ajax_backupease_get_backup_log_history', [ $this, 'ajax_get_backup_log_history' ] );
 		add_action( 'wp_ajax_backupease_save_theme', [ $this, 'ajax_save_theme' ] );
@@ -377,13 +357,8 @@ final class Plugin {
 		$screen = get_current_screen();
 
 		if ( $screen && 'toplevel_page_backupease' === $screen->id ) {
-			// .pwp-app is the shared PrecisionWP framework scope; the legacy
-			// .backupease-admin-page class stays for JS hooks + bespoke CSS.
 			$classes .= ' backupease-admin-page pwp-app';
 
-			// Mirror an explicit theme preference onto <body> so the wp-admin content
-			// chrome behind the app (which sits above the data-theme'd wrapper in the
-			// DOM) flips too. 'auto' adds no class - the JS resolves it client-side.
 			$theme = self::get_admin_theme();
 			if ( 'light' === $theme || 'dark' === $theme ) {
 				$classes .= ' backupease-theme-' . $theme . ' pwp-theme-' . $theme;
@@ -481,11 +456,9 @@ final class Plugin {
 	 * @return void
 	 */
 	public function handle_google_oauth_rest_callback( \WP_REST_Request $request ): void {
-		$redirect_base = add_query_arg( [ 'page' => 'backupease' ], admin_url( 'admin.php' ) );
+		$redirect_base = add_query_arg( [ 'page' => 'backupease' ], admin_url( 'admin.php' ) ) . self::STORAGE_SETTINGS_HASH;
 
 		try {
-			// Verify OAuth state via transient (cookie-free: nonces require cookie auth which
-			// is unavailable for cross-site redirects from Google).
 			$state   = sanitize_text_field( (string) $request->get_param( 'state' ) );
 			$user_id = (int) get_transient( 'backupease_oauth_state_' . $state );
 
@@ -499,10 +472,8 @@ final class Plugin {
 				exit;
 			}
 
-			// Consume the one-time token.
 			delete_transient( 'backupease_oauth_state_' . $state );
 
-			// Verify the initiating user still has admin capability.
 			if ( ! user_can( $user_id, 'manage_options' ) ) {
 				wp_safe_redirect(
 					add_query_arg(
@@ -513,7 +484,6 @@ final class Plugin {
 				exit;
 			}
 
-			// Check if the user denied access.
 			$error = $request->get_param( 'error' );
 			if ( ! empty( $error ) ) {
 				$error_description = $request->get_param( 'error_description' );
@@ -529,7 +499,6 @@ final class Plugin {
 				exit;
 			}
 
-			// Require authorization code.
 			$code = sanitize_text_field( (string) $request->get_param( 'code' ) );
 			if ( empty( $code ) ) {
 				wp_safe_redirect(
@@ -541,7 +510,6 @@ final class Plugin {
 				exit;
 			}
 
-			// Load saved credentials.
 			$settings = self::get_settings();
 			if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
 				wp_safe_redirect(
@@ -553,7 +521,6 @@ final class Plugin {
 				exit;
 			}
 
-			// Exchange the authorization code for tokens.
 			$api = new StorageProviders\GoogleDriveAPI();
 			$api->set_credentials( [
 				'client_id'     => $settings['google_drive_client_id'],
@@ -575,7 +542,6 @@ final class Plugin {
 				exit;
 			}
 
-			// Persist tokens and clear any stale auth error.
 			$settings['google_drive_token']   = $result['access_token'];
 			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
@@ -583,7 +549,7 @@ final class Plugin {
 			self::save_settings( $settings );
 
 			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
-			wp_safe_redirect( $redirect_base . '#settings' );
+			wp_safe_redirect( $redirect_base );
 			exit;
 
 		} catch ( \Exception $e ) {
@@ -604,7 +570,6 @@ final class Plugin {
 	 */
 	public function handle_google_oauth_callback(): void {
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth redirect callback; CSRF is mitigated by the signed `state` transient validated below (see get_transient( 'backupease_oauth_state_' . $state )) and current_user_can('manage_options').
-		// Check if this is a Google OAuth callback
 		if ( ! isset( $_GET['page'] ) || 'backupease' !== $_GET['page'] ) {
 			return;
 		}
@@ -613,63 +578,55 @@ final class Plugin {
 			return;
 		}
 
-		// Check user permissions
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'backupease' ) );
 		}
 
+		$redirect_base = add_query_arg( [ 'page' => 'backupease' ], admin_url( 'admin.php' ) ) . self::STORAGE_SETTINGS_HASH;
+
 		try {
-			// Verify OAuth state via transient (same mechanism as the REST callback handler).
 			$state   = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';
 			$user_id = (int) get_transient( 'backupease_oauth_state_' . $state );
 
 			if ( empty( $state ) || ! $user_id ) {
 				wp_safe_redirect( add_query_arg( [
-					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( 'Invalid or expired OAuth state. Please try connecting again.' ),
-				], admin_url( 'admin.php' ) ) );
+				], $redirect_base ) );
 				exit;
 			}
 
 			delete_transient( 'backupease_oauth_state_' . $state );
 			
-			// Check if user denied access
 			if ( isset( $_GET['error'] ) ) {
 				$error_message = isset( $_GET['error_description'] )
 					? sanitize_text_field( wp_unslash( $_GET['error_description'] ) )
 					: sanitize_text_field( wp_unslash( $_GET['error'] ) );
 				
 				wp_safe_redirect( add_query_arg( [
-					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( $error_message ),
-				], admin_url( 'admin.php' ) ) );
+				], $redirect_base ) );
 				exit;
 			}
-			
-			// Check if we have authorization code
+
 			if ( ! isset( $_GET['code'] ) ) {
 				wp_safe_redirect( add_query_arg( [
-					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( 'No authorization code received from Google' ),
-				], admin_url( 'admin.php' ) ) );
+				], $redirect_base ) );
 				exit;
 			}
 			
 			$code = sanitize_text_field( wp_unslash( $_GET['code'] ) );
 			// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
-			// Get current settings
 			$settings = self::get_settings();
 			
 			if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
 				wp_safe_redirect( add_query_arg( [
-					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( 'Google Drive credentials not configured' ),
-				], admin_url( 'admin.php' ) ) );
+				], $redirect_base ) );
 				exit;
 			}
 			
-			// Initialize Google Drive API
 			$api = new StorageProviders\GoogleDriveAPI();
 			$api->set_credentials( [
 				'client_id'     => $settings['google_drive_client_id'],
@@ -678,19 +635,16 @@ final class Plugin {
 				'refresh_token' => '',
 			] );
 			
-			// Exchange code for tokens
 			$redirect_uri = admin_url( 'admin.php?page=backupease&google_oauth_callback=1' );
 			$result       = $api->exchange_code( $code, $redirect_uri );
 			
 			if ( is_wp_error( $result ) ) {
 				wp_safe_redirect( add_query_arg( [
-					'page'               => 'backupease',
 					'google_oauth_error' => urlencode( $result->get_error_message() ),
-				], admin_url( 'admin.php' ) ) );
+				], $redirect_base ) );
 				exit;
 			}
 			
-			// Save tokens to settings (save_settings() encrypts sensitive fields before storage)
 			$settings['google_drive_token']   = $result['access_token'];
 			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
@@ -698,15 +652,13 @@ final class Plugin {
 			self::save_settings( $settings );
 
 			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
-			wp_safe_redirect( admin_url( 'admin.php?page=backupease' ) . '#settings' );
+			wp_safe_redirect( $redirect_base );
 			exit;
-			
+
 		} catch( \Exception $e ) {
-			// Catch any unexpected errors
 			wp_safe_redirect( add_query_arg( [
-				'page'               => 'backupease',
 				'google_oauth_error' => urlencode( 'Error: ' . $e->getMessage() ),
-			], admin_url( 'admin.php' ) ) );
+			], $redirect_base ) );
 			exit;
 		}
 	}
@@ -737,7 +689,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function admin_enqueue_scripts( string $hook ): void {
-		// Global styles
 		wp_enqueue_style(
 			BACKUPEASE_NAME . 'Global',
 			BACKUPEASE_PLUGIN_URL . 'assets/css/BackupEaseGlobal.css',
@@ -745,8 +696,6 @@ final class Plugin {
 			filemtime( BACKUPEASE_DIR . 'assets/css/BackupEaseGlobal.css' )
 		);
 
-		// Cache-bust the plugins-list icon separately from the stylesheet itself,
-		// since the CSS file's own filemtime() doesn't change when only the logo does.
 		$logo_url = BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png?ver=' . filemtime( BACKUPEASE_DIR . 'assets/img/backupease-logo.png' );
 
 		wp_add_inline_style(
@@ -757,11 +706,9 @@ final class Plugin {
 			}'
 		);
 
-		// Plugin-specific page
 		if ( 'toplevel_page_backupease' === $hook ) {
 			$precisionwp_handle = BACKUPEASE_NAME . 'PrecisionWP';
 
-			// Shared PrecisionWP design-system framework (must load first).
 			wp_enqueue_style(
 				$precisionwp_handle,
 				BACKUPEASE_PLUGIN_URL . 'assets/css/PrecisionWP.css',
@@ -769,7 +716,6 @@ final class Plugin {
 				filemtime( BACKUPEASE_DIR . 'assets/css/PrecisionWP.css' )
 			);
 
-			// Plugin-specific (bespoke) components, including --be-* token aliases (--be-* -> --pwp-*).
 			wp_enqueue_style(
 				BACKUPEASE_NAME,
 				BACKUPEASE_PLUGIN_URL . 'assets/css/BackupEase.css',
@@ -827,22 +773,25 @@ final class Plugin {
 						'browseLocalPath'       => wp_create_nonce( 'browse_local_path' ),
 						'retryUpload'           => wp_create_nonce( 'backupease_security' ),
 						'getUploadProgress'     => wp_create_nonce( 'backupease_security' ),
+						'cancelUpload'          => wp_create_nonce( 'backupease_security' ),
 						'saveTheme'             => wp_create_nonce( 'save_theme' ),
 					],
 					'theme'             => self::get_admin_theme(),
 					'initialSizes'      => $this->get_cached_dashboard_sizes(),
 					'defaultExclusions' => \BackupEase\Features\Exclusions::get_default_exclusions(),
-					// Site-root prefix the JS strips to display file-tree paths as
-					// relative. realpath() matches how ajax_get_file_tree() builds
-					// node paths; forward slashes + trailing slash for clean prefix
-					// matching. The JS also falls back to wp-content/ if this prefix
-					// does not match (symlinked docroots).
 					'abspath'           => trailingslashit( str_replace( '\\', '/', realpath( ABSPATH ) ?: ABSPATH ) ),
 					'schedules'    => [
 						'isPro'      => self::is_pro_active(),
 						'maxAllowed' => self::$features->get_scheduler()->get_max_schedules(),
 						'upsellUrl'  => 'https://precisionwp.net/product/backupease/'
 					],
+					'storageLabels' => apply_filters(
+						'backupease_storage_labels',
+						[
+							'local'       => __( 'Local Server', 'backupease' ),
+							'googledrive' => __( 'Google Drive', 'backupease' ),
+						]
+					),
 					'i18n'         => [
 						'unknownError'      => esc_html__( 'An unknown error occurred. Refresh the page and try again.', 'backupease' ),
 						'backupStarted'     => esc_html__( 'Backup started successfully', 'backupease' ),
@@ -855,6 +804,14 @@ final class Plugin {
 						'logCleared'        => esc_html__( 'Log cleared successfully', 'backupease' ),
 						'uploadComplete'    => esc_html__( 'Upload completed successfully', 'backupease' ),
 						'uploadFailed'      => esc_html__( 'Upload failed', 'backupease' ),
+						'uploadingTo'       => esc_html__( 'Uploading to', 'backupease' ),
+						'startingUploadTo'  => esc_html__( 'Starting upload to', 'backupease' ),
+						'uploadQueued'      => esc_html__( 'Queued - waiting for a free upload slot...', 'backupease' ),
+						'cancelUpload'      => esc_html__( 'Cancel', 'backupease' ),
+						'cancellingUpload'  => esc_html__( 'Cancelling...', 'backupease' ),
+						'uploadCancelled'   => esc_html__( 'Upload cancelled', 'backupease' ),
+						'uploadCancelFailed' => esc_html__( 'Could not cancel the upload. Please try again.', 'backupease' ),
+						'confirmCancelUpload' => esc_html__( 'Stop this upload? The transfer is abandoned and no file is left at the destination.', 'backupease' ),
 						'scheduleActive'    => esc_html__( 'Active', 'backupease' ),
 						'schedulePaused'    => esc_html__( 'Paused', 'backupease' ),
 						'runningSchedule'   => esc_html__( 'Running:', 'backupease' ),
@@ -925,7 +882,6 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'data', esc_html__( 'No data was provided', 'backupease' ) ) );
 		}
 		
-		// Decode JSON strings in the parsed data (e.g., exclusions array)
 		if ( isset( $parsed_data['backupease']['exclusions'] ) && is_string( $parsed_data['backupease']['exclusions'] ) ) {
 			$decoded = json_decode( $parsed_data['backupease']['exclusions'], true );
 			if ( null !== $decoded ) {
@@ -935,7 +891,6 @@ final class Plugin {
 		
 		$sanitized_settings = $this->wp_recursive_sanitize( $parsed_data['backupease'] );
 		
-		// Merge with existing settings to preserve fields not in the form
 		$existing_settings = self::get_settings();
 		$merged_settings   = array_merge( $existing_settings, $sanitized_settings );
 		
@@ -1030,14 +985,13 @@ final class Plugin {
 	 */
 	public function ajax_start_backup(): void {
 		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'start_backup' ) ) {
-			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
-		
+
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
-		// Parse storage destinations from request
 		$storage_destinations = [];
 		if ( ! empty( $_POST['storage_local'] ) && 'true' === $_POST['storage_local'] ) {
 			$storage_destinations[] = 'local';
@@ -1046,15 +1000,12 @@ final class Plugin {
 			$storage_destinations[] = 'googledrive';
 		}
 		
-		// Allow Pro/extensions to add their own storage destinations from POST data.
-		// Pass a sanitized snapshot of $_POST so extension callbacks never receive raw input.
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$sanitized_post       = map_deep( wp_unslash( $_POST ), 'sanitize_text_field' );
 		$storage_destinations = apply_filters( 'backupease_parse_storage_destinations', $storage_destinations, $sanitized_post );
 		
-		// Validate at least one destination selected
 		if ( empty( $storage_destinations ) ) {
-			wp_send_json_error( new WP_Error( 'no_storage', esc_html__( 'At least one storage destination is required', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'At least one storage destination is required', 'backupease' ) ] );
 		}
 		
 		$include_db    = ! isset( $_POST['include_db'] ) || filter_var( wp_unslash( $_POST['include_db'] ), FILTER_VALIDATE_BOOLEAN );
@@ -1064,20 +1015,12 @@ final class Plugin {
 			? sanitize_text_field( wp_unslash( $_POST['label'] ) )
 			: '';
 
-		// Per-run file exclusions chosen in the Manual Backup UI. These are NOT
-		// persisted to global settings - they apply to this backup only. The list
-		// the browser sends starts from the default safety paths (re-rendered on
-		// every page load) plus anything the user added for this run. Passing an
-		// explicit 'exclusions' key makes BackupEngine use this list instead of the
-		// saved settings; the engine still re-merges the default safety paths, so
-		// the plugin's own working directories are always excluded.
 		$run_exclusions = [];
 		if ( isset( $_POST['exclusions'] ) && is_array( $_POST['exclusions'] ) ) {
 			$exclusions_feature = self::$features->get_exclusions();
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified at the top of this handler.
 			$raw_exclusions = map_deep( wp_unslash( $_POST['exclusions'] ), 'sanitize_text_field' );
 			foreach ( $raw_exclusions as $raw_path ) {
-				// Drop empty, absolute, or traversal paths; keep valid relatives only.
 				if ( true === $exclusions_feature->validate_exclusion( $raw_path ) ) {
 					$run_exclusions[] = trim( $raw_path, '/\\' );
 				}
@@ -1089,11 +1032,11 @@ final class Plugin {
 
 		$engine = BackupEngine::get_instance();
 		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, 'manual', $label, $options );
-		
+
 		if ( is_wp_error( $result ) ) {
-			wp_send_json_error( $result );
+			wp_send_json_error( [ 'message' => $result->get_error_message() ] );
 		}
-		
+
 		wp_send_json_success( $result );
 	}
 	
@@ -1113,7 +1056,20 @@ final class Plugin {
 		
 		$engine = BackupEngine::get_instance();
 		$status = $engine->get_backup_status();
-		
+
+		if ( is_array( $status ) ) {
+			$terminal_states = [ BackupEngine::STATE_COMPLETE, BackupEngine::STATE_ERROR ];
+			$last_updated_at = (int) ( $status['last_updated_at'] ?? 0 );
+
+			if (
+				in_array( $status['status'] ?? '', $terminal_states, true ) &&
+				$last_updated_at > 0 &&
+				( time() - $last_updated_at ) > 600
+			) {
+				wp_send_json_success( null );
+			}
+		}
+
 		wp_send_json_success( $status );
 	}
 	
@@ -1133,7 +1089,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function ajax_stream_progress(): void {
-		// Security checks before any output.
 		if ( ! isset( $_GET['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_GET['security'] ) ), 'check_progress' ) ) {
 			header( 'Content-Type: text/event-stream' );
 			echo 'data: ' . wp_json_encode( [ 'status' => 'error', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] ) . "\n\n";
@@ -1146,41 +1101,27 @@ final class Plugin {
 			die();
 		}
 
-		// Release the PHP session write lock before entering the long-running SSE loop.
-		// Without this, concurrent admin-ajax.php requests from the same browser that
-		// touch $_SESSION (most WP admin AJAX handlers do) block for the entire backup
-		// duration waiting to acquire the lock.
 		if ( PHP_SESSION_ACTIVE === session_status() ) {
 			session_write_close();
 		}
 
-		// Prevent gzip buffering from swallowing the stream - must be before headers.
 		// phpcs:ignore WordPress.PHP.IniSet.Risky, Squiz.PHP.DiscouragedFunctions.Discouraged -- required to flush SSE stream; no buffering allowed.
 		@ini_set( 'zlib.output_compression', 'Off' );
 
-		// Clear all output buffer levels WordPress or the host may have opened.
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
 
-		// SSE headers.
 		header( 'Content-Type: text/event-stream' );
 		header( 'Cache-Control: no-cache' );
-		header( 'X-Accel-Buffering: no' ); // Nginx: disable proxy buffering.
+		header( 'X-Accel-Buffering: no' );
 
-		// Best-effort time limit - some hosts cap this lower.
-		// Browser auto-reconnect handles the case where the host kills the process.
 		// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 		@set_time_limit( 1200 );
-		ignore_user_abort( false ); // Exit loop immediately if client disconnects.
+		ignore_user_abort( false );
 
 		$engine = BackupEngine::get_instance();
 
-		// Force proxy/CDN buffers past their minimum flush threshold.
-		// Many proxies buffer SSE until they accumulate 4–16 KB before forwarding to
-		// the browser, causing all messages to arrive in one burst. 16 KB of SSE
-		// comment padding (valid per spec, ignored by EventSource) blows past the
-		// threshold on the first write so subsequent messages stream in real-time.
 		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 		echo ':' . str_repeat( ' ', 16381 ) . "\n\n";
 		flush();
@@ -1194,26 +1135,16 @@ final class Plugin {
 
 			$status = $engine->get_backup_status();
 
-			// Checksum over full JSON so any field change triggers a real data send.
-			// wp_json_encode(null) = "null" - consistent, so null state is safe.
 			$current_checksum = md5( wp_json_encode( $status ) );
 
 			if ( $current_checksum !== $last_checksum ) {
-				// State changed: send the full data event for the browser to update its UI.
 				echo 'data: ' . wp_json_encode( $status ) . "\n\n";
 				$last_checksum = $current_checksum;
 			} else {
-				// State unchanged: send a padded SSE comment as keepalive.
-				// Each heartbeat must be >= the proxy's buffer threshold to flush immediately.
-				// The initial 16 KB burst forces the first flush, but proxies re-buffer
-				// subsequent small writes until their threshold fills again (typically 4 KB),
-				// causing ~20-second burst batches at 2-second intervals. 4 KB per tick
-				// ensures every write exceeds the most common fastcgi_buffer_size default.
 				// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 				echo ': hb' . str_repeat( ' ', 4089 ) . "\n\n";
 			}
 
-			// Guard: some hosts re-enable buffering between loop iterations.
 			if ( ob_get_level() > 0 ) {
 				ob_flush();
 			}
@@ -1246,7 +1177,6 @@ final class Plugin {
 		$provider = isset( $_POST['provider'] ) ? sanitize_key( wp_unslash( $_POST['provider'] ) ) : 'local';
 		
 		if ( 'local' === $provider ) {
-			// For local storage, verify the staging directory is writable
 			$file_handler = FileHandler::get_instance();
 			$staging_dir  = Paths::get_staging_dir();
 
@@ -1302,7 +1232,6 @@ final class Plugin {
 			
 			wp_send_json_success( [ 'message' => esc_html__( 'Google Drive connection is working correctly.', 'backupease' ) ] );
 		} else {
-			// Allow Pro/extensions to handle their own storage providers
 			$handled = apply_filters( 'backupease_handle_test_storage', false, $provider );
 			if ( !$handled ) {
 				wp_send_json_error( new WP_Error( 'unknown_provider', esc_html__( 'Unknown storage provider.', 'backupease' ) ) );
@@ -1376,8 +1305,6 @@ final class Plugin {
 		$data  = json_decode( wp_remote_retrieve_body( $response ), true );
 		$error = is_array( $data ) && isset( $data['error'] ) ? (string) $data['error'] : '';
 
-		// `invalid_grant` is the expected happy-path failure: creds + redirect valid,
-		// only the (fake) code was rejected.
 		if ( 'invalid_grant' === $error ) {
 			wp_send_json_success(
 				[
@@ -1431,7 +1358,6 @@ final class Plugin {
 		
 		$file_handler = FileHandler::get_instance();
 		
-		// Get database size
 		$db_size = $file_handler->get_database_size();
 		if ( is_wp_error( $db_size ) ) {
 			$db_size_formatted = __( 'Unable to calculate', 'backupease' );
@@ -1439,7 +1365,6 @@ final class Plugin {
 			$db_size_formatted = $file_handler->format_bytes( $db_size );
 		}
 		
-		// Get files size
 		$exclusions = self::$features->get_exclusions()->get_exclusions();
 		$files_size = $file_handler->get_directory_size( ABSPATH, $exclusions );
 		
@@ -1471,13 +1396,10 @@ final class Plugin {
 		
 		$path = isset( $_POST['path'] ) ? sanitize_text_field( wp_unslash( $_POST['path'] ) ) : ABSPATH;
 		
-		// Remove trailing slashes for consistent comparison
 		$path = untrailingslashit( $path );
 		
-		// Security: ensure path is within ABSPATH
 		$real_path = realpath( $path );
 		if ( false === $real_path ) {
-			// If realpath fails, try the path as-is if it exists
 			if ( is_dir( $path ) ) {
 				$real_path = $path;
 			} else {
@@ -1485,11 +1407,9 @@ final class Plugin {
 			}
 		}
 		
-		// Normalize paths for cross-platform comparison (handle Windows/Linux separators)
 		$normalized_real_path = untrailingslashit( str_replace( '\\', '/', $real_path ) );
 		$normalized_abspath   = untrailingslashit( str_replace( '\\', '/', ABSPATH ) );
 		
-		// Case-insensitive check on Windows, case-sensitive on Linux
 		$is_within_abspath = ( DIRECTORY_SEPARATOR === '\\' )
 			? ( 0 === stripos( $normalized_real_path, $normalized_abspath ) )
 			: ( 0 === strpos( $normalized_real_path, $normalized_abspath ) );
@@ -1498,7 +1418,6 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'invalid_path', esc_html__( 'Invalid path', 'backupease' ) ) );
 		}
 		
-		// Use direct PHP scandir for better AJAX compatibility
 		if ( ! is_readable( $real_path ) ) {
 			wp_send_json_error( new WP_Error( 'not_readable', esc_html__( 'Directory is not readable', 'backupease' ) ) );
 		}
@@ -1514,42 +1433,37 @@ final class Plugin {
 		$files   = [];
 		
 		foreach ( $items as $item ) {
-			// Skip . and ..
 			if ( '.' === $item || '..' === $item ) {
 				continue;
 			}
 			
 			$item_path = trailingslashit( $real_path ) . $item;
 			
-			// Separate folders and files
 			if ( is_dir( $item_path ) ) {
 				$folders[] = [
 					'text'     => $item,
 					'path'     => $item_path,
-					'children' => true, // Lazy load children
+					'children' => true,
 					'type'     => 'folder',
 				];
 			} else {
 				$files[] = [
 					'text'     => $item,
 					'path'     => $item_path,
-					'children' => false, // Files don't have children
+					'children' => false,
 					'type'     => 'file',
 				];
 			}
 		}
 		
-		// Sort folders alphabetically
 		usort( $folders, function( $a, $b ) {
 			return strcasecmp( $a['text'], $b['text'] );
 		} );
 		
-		// Sort files alphabetically
 		usort( $files, function( $a, $b ) {
 			return strcasecmp( $a['text'], $b['text'] );
 		} );
 		
-		// Combine: folders first, then files
 		$tree = array_merge( $folders, $files );
 		
 		wp_send_json_success( $tree );
@@ -1571,10 +1485,6 @@ final class Plugin {
 		
 		$raw_path = isset( $_POST['path'] ) ? sanitize_text_field( wp_unslash( $_POST['path'] ) ) : '/';
 		
-		// Normalise to an absolute Unix path without relying on realpath() - realpath() can
-		// return false for perfectly valid directories on some hosting stacks (chroots, bind
-		// mounts, restricted open_basedir, etc.).  We do simple segment-level resolution
-		// instead: collapse `.` and `..`, ensure leading slash, no trailing slash.
 		$segments = explode( '/', str_replace( '\\', '/', $raw_path ) );
 		$resolved = [];
 		foreach ( $segments as $seg ) {
@@ -1590,8 +1500,6 @@ final class Plugin {
 		$clean_path = '/' . implode( '/', $resolved );
 		
 		if ( ! is_dir( $clean_path ) ) {
-			// When open_basedir is active the path may simply be outside the allowed set.
-			// Return the accessible roots as navigation anchors instead of a raw error.
 			$open_basedir = ini_get( 'open_basedir' );
 			if ( ! empty( $open_basedir ) ) {
 				$roots = [];
@@ -1640,7 +1548,6 @@ final class Plugin {
 		sort( $dirs );
 		sort( $files );
 		
-		// Determine whether the parent directory is accessible (open_basedir may block it).
 		$parent_path       = rtrim( dirname( $clean_path ), '/' );
 		$parent_accessible = ( '' !== $parent_path ) && ( $parent_path !== $clean_path ) && is_dir( $parent_path );
 		
@@ -1689,7 +1596,6 @@ final class Plugin {
 	 * @return array|WP_Error Validated settings or error
 	 */
 	public function validate_settings( array $sanitized_settings ) {
-		// Validate aggressiveness setting
 		if ( ! empty( $sanitized_settings['aggressiveness'] ) ) {
 			$valid_levels = [ 'low', 'medium', 'high' ];
 			if ( ! in_array( $sanitized_settings['aggressiveness'], $valid_levels, true ) ) {
@@ -1697,7 +1603,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate the email notification theme
 		if ( ! empty( $sanitized_settings['schedule_email_theme'] ) ) {
 			$valid_themes = [ 'auto', 'light', 'dark' ];
 			if ( ! in_array( $sanitized_settings['schedule_email_theme'], $valid_themes, true ) ) {
@@ -1705,7 +1610,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate storage provider
 		if ( ! empty( $sanitized_settings['storage_provider'] ) ) {
 			$valid_providers = apply_filters( 'backupease_valid_storage_providers', [ 'local', 'googledrive' ] );
 			if ( ! in_array( $sanitized_settings['storage_provider'], $valid_providers, true ) ) {
@@ -1713,7 +1617,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate retention policy
 		if ( ! empty( $sanitized_settings['retention_policy'] ) ) {
 			$valid_policies = [ 'count', 'days', 'both' ];
 			if ( ! in_array( $sanitized_settings['retention_policy'], $valid_policies, true ) ) {
@@ -1721,7 +1624,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate retention count
 		if ( isset( $sanitized_settings['retention_count'] ) ) {
 			$count = (int) $sanitized_settings['retention_count'];
 			if ( $count < 1 || $count > 100 ) {
@@ -1729,7 +1631,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate retention days
 		if ( isset( $sanitized_settings['retention_days'] ) ) {
 			$days = (int) $sanitized_settings['retention_days'];
 			if ( $days < 1 || $days > 365 ) {
@@ -1737,10 +1638,6 @@ final class Plugin {
 			}
 		}
 
-		// Validate the WP-CLI path. This value is handed to the shell, so every
-		// execution site escapes it with escapeshellarg(); rejecting shell
-		// metacharacters here is defence in depth, keeping a hostile value out of the
-		// options table entirely. sanitize_text_field() leaves ; | && ` and $() intact.
 		if ( ! empty( $sanitized_settings['wpcli_path'] ) ) {
 			$wpcli_path = (string) $sanitized_settings['wpcli_path'];
 
@@ -1805,7 +1702,6 @@ final class Plugin {
 		if ( empty( $value ) || !function_exists( 'openssl_encrypt' ) ) {
 			return $value;
 		}
-		// Already encrypted - do not double-encrypt
 		if ( 0 === strpos( $value, 'backupease_enc:' ) ) {
 			return $value;
 		}
@@ -1814,7 +1710,7 @@ final class Plugin {
 		$iv     = random_bytes( $iv_len );
 		$cipher = openssl_encrypt( $value, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
 		if ( false === $cipher ) {
-			return $value; // Encryption failed - store as plaintext (best effort)
+			return $value;
 		}
 		
 		return 'backupease_enc:' . base64_encode( $iv . $cipher );
@@ -1833,7 +1729,7 @@ final class Plugin {
 			return $value;
 		}
 		if ( 0 !== strpos( $value, 'backupease_enc:' ) ) {
-			return $value; // Not encrypted - legacy / plaintext migration path
+			return $value;
 		}
 		$decoded = base64_decode( substr( $value, strlen( 'backupease_enc:' ) ) );
 		if ( false === $decoded ) {
@@ -1894,7 +1790,7 @@ final class Plugin {
 	 */
 	public static function save_settings( array $settings ): void {
 		update_option( 'backupease_settings', self::encrypt_sensitive_settings( $settings ) );
-		self::$settings = $settings; // In-memory cache always holds decrypted values
+		self::$settings = $settings;
 	}
 	
 	/**
@@ -1954,8 +1850,6 @@ final class Plugin {
 			$data['storage_destinations'] = array_values( array_map( 'sanitize_text_field', (array) $raw ) );
 		}
 
-		// Per-schedule file path exclusions (relative paths). Deeper validation
-		// (traversal / absolute-path filtering, dedupe) happens in Scheduler::normalise_entry().
 		if ( isset( $_POST['excluded_files'] ) && is_array( $_POST['excluded_files'] ) ) {
 			$raw                    = wp_unslash( $_POST['excluded_files'] );
 			$sanitised              = array_map( 'sanitize_text_field', (array) $raw );
@@ -1964,7 +1858,6 @@ final class Plugin {
 			} ) );
 		}
 
-		// Per-schedule excluded DB tables.
 		if ( isset( $_POST['excluded_tables'] ) && is_array( $_POST['excluded_tables'] ) ) {
 			$raw                     = wp_unslash( $_POST['excluded_tables'] );
 			$sanitised               = array_map( 'sanitize_text_field', (array) $raw );
@@ -2220,7 +2113,6 @@ final class Plugin {
 			}
 		}
 
-		// Always clear the legacy global cron event regardless of migration outcome.
 		wp_clear_scheduled_hook( 'backupease_scheduled_backup' );
 
 		update_option( 'backupease_schedules_migrated', true );
@@ -2244,12 +2136,10 @@ final class Plugin {
 		$email         = isset( $_POST['email'] ) ? sanitize_email( wp_unslash( $_POST['email'] ) ) : get_option( 'admin_email' );
 		$failure_only  = isset( $_POST['failure_only'] ) && '1' === $_POST['failure_only'];
 
-		// Validate email only when notifications are enabled
 		if ( $notifications && !is_email( $email ) ) {
 			wp_send_json_error( new WP_Error( 'invalid_email', esc_html__( 'Invalid email address', 'backupease' ) ) );
 		}
 
-		// Save to settings
 		$settings                                    = self::get_settings();
 		$settings['schedule_notifications']          = $notifications;
 		$settings['schedule_email']                  = $email;
@@ -2268,27 +2158,30 @@ final class Plugin {
 	 */
 	public function ajax_run_schedule_now(): void {
 		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'run_schedule_now' ) ) {
-			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ] );
 		}
 
 		$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
 
 		if ( '' === $id ) {
-			wp_send_json_error( new WP_Error( 'missing_id', esc_html__( 'Schedule id is required.', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'Schedule id is required.', 'backupease' ) ] );
 		}
 
-		self::$features->get_scheduler()->run_schedule( $id );
+		$result = self::$features->get_scheduler()->run_schedule( $id );
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( [ 'message' => $result->get_error_message() ] );
+		}
 
 		$engine = BackupEngine::get_instance();
 		$state  = $engine->get_state();
 
-		// run_schedule() exits early (disabled/missing schedule) without writing state.
 		if ( null === $state ) {
-			wp_send_json_error( new WP_Error( 'not_started', esc_html__( 'Backup did not start. The schedule may be disabled or misconfigured.', 'backupease' ) ) );
+			wp_send_json_error( [ 'message' => esc_html__( 'Backup did not start. Check the Backup Log for details.', 'backupease' ) ] );
 		}
 
 		wp_send_json_success( [
@@ -2296,6 +2189,90 @@ final class Plugin {
 			'method'  => ! empty( $state['use_wpcli'] ) ? 'wpcli' : 'php',
 			'state'   => $state,
 		] );
+	}
+
+	/**
+	 * Verify every remote destination of a run is usable before the engine starts.
+	 *
+	 * Only the destinations this plugin owns are checked here; add-on providers
+	 * hook `backupease_preflight_destination` to report their own readiness.
+	 *
+	 * Public so `Scheduler::run_schedule()` can call it, which puts the check on
+	 * the WP-Cron path as well as the "Run Now" button.
+	 *
+	 * @param array<int,string> $destinations Destination slugs for the run.
+	 *
+	 * @return WP_Error|null WP_Error describing the first unusable destination, null when all are ready.
+	 */
+	public static function check_destinations_ready( array $destinations ): ?WP_Error {
+		$settings = self::get_settings();
+
+		foreach ( $destinations as $destination ) {
+			$destination = (string) $destination;
+
+			if ( 'local' === $destination ) {
+				continue;
+			}
+
+			if ( 'googledrive' === $destination ) {
+				if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
+					return new WP_Error(
+						'googledrive_not_configured',
+						esc_html__( 'Google Drive is not configured. Add your Client ID and Client Secret in Settings → Storage, then authorize the connection.', 'backupease' )
+					);
+				}
+
+				if ( empty( $settings['google_drive_refresh'] ) ) {
+					return new WP_Error(
+						'googledrive_not_connected',
+						esc_html__( 'Google Drive is not connected. Go to Settings → Storage and click Connect Google Drive.', 'backupease' )
+					);
+				}
+
+				$drive = new StorageProviders\GoogleDrive();
+				$auth  = $drive->authenticate( [
+					'access_token'  => $settings['google_drive_token'] ?? '',
+					'refresh_token' => $settings['google_drive_refresh'],
+					'client_id'     => $settings['google_drive_client_id'],
+					'client_secret' => $settings['google_drive_client_secret'],
+					'folder_id'     => $settings['google_drive_folder_id'] ?? '',
+				] );
+
+				if ( is_wp_error( $auth ) ) {
+					Logger::error( 'Run Now pre-flight failed: Google Drive authentication - ' . $auth->get_error_message() );
+
+					return new WP_Error(
+						'googledrive_auth_failed',
+						sprintf(
+							/* translators: %s: error message returned by Google. */
+							esc_html__( 'Google Drive authentication failed: %s Go to Settings → Storage and reconnect Google Drive.', 'backupease' ),
+							$auth->get_error_message()
+						)
+					);
+				}
+
+				if ( isset( $settings['google_drive_auth_error'] ) ) {
+					unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
+					self::save_settings( $settings );
+				}
+
+				continue;
+			}
+
+			/**
+			 * Filter: report whether an add-on destination is ready to receive a backup.
+			 *
+			 * @param WP_Error|null $error       WP_Error when the destination cannot be used, null when it can.
+			 * @param string        $destination Destination slug.
+			 */
+			$error = apply_filters( 'backupease_preflight_destination', null, $destination );
+
+			if ( is_wp_error( $error ) ) {
+				return $error;
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -2314,10 +2291,8 @@ final class Plugin {
 		
 		$file_handler = FileHandler::get_instance();
 		
-		// Clear the cache first
 		$file_handler->clear_size_cache();
 		
-		// Get database size (force recalculation)
 		$db_size = $file_handler->get_database_size( true );
 		if ( is_wp_error( $db_size ) ) {
 			$db_size_formatted = __( 'Unable to calculate', 'backupease' );
@@ -2325,7 +2300,6 @@ final class Plugin {
 			$db_size_formatted = $file_handler->format_bytes( $db_size );
 		}
 		
-		// Get files size (force recalculation)
 		$exclusions = self::$features->get_exclusions()->get_exclusions();
 		$files_size = $file_handler->get_directory_size( ABSPATH, $exclusions, true );
 		
@@ -2335,7 +2309,6 @@ final class Plugin {
 			$files_size_formatted = $file_handler->format_bytes( $files_size );
 		}
 		
-		// Store calculation timestamp
 		update_option( 'backupease_last_size_calc', time() );
 		
 		wp_send_json_success( [
@@ -2351,7 +2324,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function ajax_redetect_wpcli(): void {
-		// Security checks
 		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'redetect_wpcli' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
@@ -2360,16 +2332,12 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
 		}
 		
-		// Refresh server capabilities first (exec() availability affects WP-CLI eligibility)
 		ServerCapabilities::detect_and_store();
 		
-		// Re-run WP-CLI detection
 		$wpcli_path = self::detect_wpcli();
 		
-		// Resolve PHP CLI binary (needed for WP-CLI execution on CGI/FastCGI servers)
 		$php_cli_path = self::resolve_php_cli_binary();
 
-		// Update settings
 		$settings                  = self::get_settings();
 		$settings['wpcli_enabled'] = ! empty( $wpcli_path );
 		$settings['wpcli_path']    = $wpcli_path;
@@ -2383,10 +2351,6 @@ final class Plugin {
 				'path'      => $wpcli_path,
 			] );
 		} else {
-			// Provide diagnostic info. The checks below mirror detect_wpcli()'s gate
-			// order so the reported reason names the actual blocker - otherwise a host
-			// where `wp` exists but exec() is disabled would misleadingly report
-			// "executable not found", contradicting the admin's own `which wp`.
 			$disabled_functions = ini_get( 'disable_functions' );
 			$found_path         = ServerCapabilities::find_wp_cli();
 
@@ -2404,9 +2368,6 @@ final class Plugin {
 				$blocker = esc_html__( 'WP-CLI executable not found in any common install path or the system PATH.', 'backupease' );
 			}
 
-			// Name the binary when it is demonstrably on disk. Reporting "not found" on
-			// a host where the admin's own `which wp` succeeds sends them down the wrong
-			// debugging path - the blocker is a disabled function, not a missing file.
 			if ( ! empty( $found_path ) ) {
 				$reason = sprintf(
 					/* translators: 1: WP-CLI absolute path, 2: reason WP-CLI cannot be used */
@@ -2436,7 +2397,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function ajax_run_full_backup(): void {
-		// Security checks
 		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'run_full_backup' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
@@ -2445,7 +2405,6 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ) );
 		}
 
-		// Allow up to 15 minutes for the full backup to complete
 		// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 		@set_time_limit( 900 );
 		ignore_user_abort( true );
@@ -2466,7 +2425,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function ajax_process_step(): void {
-		// Security checks
 		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'process_step' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
@@ -2477,7 +2435,6 @@ final class Plugin {
 		
 		$engine = BackupEngine::get_instance();
 		$config = $engine->get_aggressiveness_config();
-		// Give the AJAX request 10 extra seconds beyond the configured step limit
 		// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 		@set_time_limit( (int) $config['max_execution_time'] + 10 );
 		$result = $engine->process_backup_step();
@@ -2495,7 +2452,6 @@ final class Plugin {
 	 * @return void
 	 */
 	public function ajax_cancel_backup(): void {
-		// Security checks
 		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'cancel_backup' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ) );
 		}
@@ -2518,7 +2474,6 @@ final class Plugin {
 	 * AJAX handler for downloading backup files
 	 */
 	public function ajax_download_backup(): void {
-		// Security checks
 		if ( ! isset( $_GET['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_GET['security'] ) ), 'download_backup' ) ) {
 			wp_die( esc_html__( 'Security check failed', 'backupease' ), '', [ 'response' => 403 ] );
 		}
@@ -2534,7 +2489,6 @@ final class Plugin {
 			wp_die( esc_html__( 'Invalid backup ID', 'backupease' ), '', [ 'response' => 400 ] );
 		}
 
-		// Get backup file path
 		$file_key  = 'db' === $file_type ? '_backupease_db_file' : '_backupease_zip_file';
 		$file_path = Paths::resolve_backup_file_path( get_post_meta( $backup_id, $file_key, true ) );
 
@@ -2542,7 +2496,6 @@ final class Plugin {
 			wp_die( esc_html__( 'Backup file not found', 'backupease' ), '', [ 'response' => 404 ] );
 		}
 
-		// Security: ensure the file is within the staging directory to prevent arbitrary file reads
 		$staging_dir      = Paths::get_staging_dir();
 		$real_file_path   = realpath( $file_path );
 		$real_staging_dir = realpath( $staging_dir );
@@ -2550,7 +2503,6 @@ final class Plugin {
 			wp_die( esc_html__( 'Invalid backup file path', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
-		// Verify file is readable
 		if ( ! is_readable( $file_path ) ) {
 			wp_die( esc_html__( 'Backup file is not readable', 'backupease' ), '', [ 'response' => 403 ] );
 		}
@@ -2560,15 +2512,10 @@ final class Plugin {
 			wp_die( esc_html__( 'Cannot determine file size', 'backupease' ), '', [ 'response' => 500 ] );
 		}
 
-		// Only attempt direct web server serving for ZIP files.
-		// SQL files are routinely blocked by server-level rules (mod_security, Nginx
-		// deny rules, etc.) regardless of directory .htaccess, so always stream them
-		// through PHP to avoid a 403 on the resulting redirect URL.
 		if ( 'db' !== $file_type ) {
 			$direct_url = FileHandler::get_instance()->create_direct_download_link( $file_path );
 
 			if ( ! is_wp_error( $direct_url ) ) {
-				// Opportunistic cleanup of expired download links
 				FileHandler::get_instance()->cleanup_download_links();
 
 				// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
@@ -2577,48 +2524,36 @@ final class Plugin {
 			}
 		}
 
-		// Fallback: stream through PHP with Range support (for hosts where link()/symlink() unavailable)
-
-		// Clear ALL output buffers to prevent memory issues with large files
-		// WordPress and plugins may have multiple nested buffers
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
 		
-		// Disable time limit for large files
 		// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 		@set_time_limit( 0 );
 		
-		// Disable output buffering and compression for streaming
 		// phpcs:ignore WordPress.PHP.IniSet.Risky, Squiz.PHP.DiscouragedFunctions.Discouraged -- required for chunked file download streaming.
 		@ini_set( 'zlib.output_compression', 'Off' );
 		// phpcs:ignore WordPress.PHP.IniSet.Risky, Squiz.PHP.DiscouragedFunctions.Discouraged -- required for chunked file download streaming.
 		@ini_set( 'implicit_flush', 1 );
 		
-		// Tell the browser not to timeout
 		ignore_user_abort( false );
 		
-		// Generate ETag for cache validation and resumable downloads
 		$etag = $this->generate_etag( $file_path, $file_size );
 
-		// Common headers for all responses (range and non-range)
 		header( 'Content-Type: application/octet-stream' );
 		header( 'Content-Disposition: attachment; filename="' . basename( $file_path ) . '"' );
 		header( 'Content-Transfer-Encoding: binary' );
 		header( 'Cache-Control: must-revalidate, post-check=0, pre-check=0' );
 		header( 'Pragma: public' );
 		header( 'Expires: 0' );
-		header( 'X-Accel-Buffering: no' ); // Nginx: disable proxy buffering
+		header( 'X-Accel-Buffering: no' );
 		header( 'Accept-Ranges: bytes' );
 		header( 'ETag: ' . $etag );
 
-		// Determine if this is a range request (resumable download)
 		$range            = null;
 		$is_range_request = isset( $_SERVER['HTTP_RANGE'] );
 
 		if ( $is_range_request ) {
-			// Validate If-Range: if present and does not match, ignore the Range
-			// header and serve the full file (per RFC 7233 section 3.2)
 			$if_range_valid = true;
 
 			if ( isset( $_SERVER['HTTP_IF_RANGE'] ) ) {
@@ -2631,7 +2566,6 @@ final class Plugin {
 			if ( $if_range_valid ) {
 				$range = $this->parse_range_header( $file_size );
 
-				// Range header was present but unsatisfiable
 				if ( null === $range ) {
 					header( 'Content-Range: bytes */' . $file_size );
 					status_header( 416 );
@@ -2641,32 +2575,26 @@ final class Plugin {
 		}
 
 		if ( null !== $range ) {
-			// Partial content response (resumable download)
 			status_header( 206 );
 			header( 'Content-Range: bytes ' . $range['start'] . '-' . $range['end'] . '/' . $file_size );
 			header( 'Content-Length: ' . $range['length'] );
 		} else {
-			// Full file response
 			header( 'Content-Length: ' . $file_size );
 		}
 
-		// Stream file in chunks
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		$handle = fopen( $file_path, 'rb' );
 		if ( false === $handle ) {
 			wp_die( esc_html__( 'Cannot open backup file', 'backupease' ), '', [ 'response' => 500 ] );
 		}
 
-		// Seek to range start if partial content
 		if ( null !== $range && 0 < $range['start'] ) {
 			fseek( $handle, $range['start'] );
 		}
 
-		// Stream in 8MB chunks
 		$chunk_size = 8 * 1024 * 1024;
 
 		if ( null !== $range ) {
-			// Range request: track bytes to stop at exact offset
 			$bytes_remaining = $range['length'];
 
 			while ( 0 < $bytes_remaining && ! feof( $handle ) ) {
@@ -2686,7 +2614,6 @@ final class Plugin {
 				$bytes_remaining -= strlen( $data );
 			}
 		} else {
-			// Full file: stream until EOF (no byte counter - safe for files > 2 GB on 32-bit PHP)
 			while ( ! feof( $handle ) ) {
 				if ( connection_aborted() ) {
 					break;
@@ -2701,11 +2628,6 @@ final class Plugin {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $handle );
 
-		// The exact byte count was sent via Content-Length above, so browsers stop
-		// reading the response at the file boundary. Any output emitted by WordPress
-		// or third-party shutdown hooks after this point is dropped by the client.
-		// We therefore do NOT open an output buffer here (which previously had no
-		// matching ob_end_*); we simply close the connection and exit.
 		if ( function_exists( 'fastcgi_finish_request' ) ) {
 			fastcgi_finish_request();
 		}
@@ -2749,19 +2671,16 @@ final class Plugin {
 
 		$range_header = sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) );
 
-		// Must start with "bytes="
 		if ( 0 !== strpos( $range_header, 'bytes=' ) ) {
 			return null;
 		}
 
 		$range_spec = substr( $range_header, 6 );
 
-		// Reject multi-range requests (contain commas)
 		if ( false !== strpos( $range_spec, ',' ) ) {
 			return null;
 		}
 
-		// Parse the single range
 		if ( ! preg_match( '/^(\d*)-(\d*)$/', $range_spec, $matches ) ) {
 			return null;
 		}
@@ -2774,7 +2693,6 @@ final class Plugin {
 		}
 
 		if ( '' === $start_str ) {
-			// Suffix range: bytes=-500 means last 500 bytes
 			$suffix_length = (int) $end_str;
 			if ( 0 >= $suffix_length ) {
 				return null;
@@ -2782,17 +2700,13 @@ final class Plugin {
 			$start = max( 0, $file_size - $suffix_length );
 			$end   = $file_size - 1;
 		} elseif ( '' === $end_str ) {
-			// Open-ended range: bytes=1000-
 			$start = (int) $start_str;
 			$end   = $file_size - 1;
 		} else {
-			// Explicit range: bytes=1000-2000
 			$start = (int) $start_str;
 			$end   = (int) $end_str;
 		}
 
-		// Reject non-negative bounds and inverted ranges. Start must lie inside
-		// the file; end must be >= start. Clamp only end values that overshoot.
 		if ( $start < 0 || $end < 0 || $start >= $file_size || $end < $start ) {
 			return null;
 		}
@@ -2812,7 +2726,6 @@ final class Plugin {
 	 * AJAX handler for deleting backup
 	 */
 	public function ajax_delete_backup(): void {
-		// Security checks
 		if ( ! isset( $_POST['security'] ) || !wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'delete_backup' ) ) {
 			wp_send_json_error( new WP_Error( 'security', esc_html__( 'Security check failed', 'backupease' ) ) );
 		}
@@ -2827,12 +2740,9 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'invalid_id', esc_html__( 'Invalid backup ID', 'backupease' ) ) );
 		}
 		
-		// Get provider parameter (optional - defaults to 'all' for backward compatibility)
 		$provider = isset( $_POST['provider'] ) ? sanitize_text_field( wp_unslash( $_POST['provider'] ) ) : 'all';
 		
-		// Delete backup from specific provider or all providers
 		if ( 'all' === $provider ) {
-			// Delete from all providers (original behavior)
 			$result = BackupHistory::delete_backup( $backup_id );
 			
 			if ( ! $result ) {
@@ -2846,7 +2756,6 @@ final class Plugin {
 				'removed_completely' => true,
 			] );
 		} else {
-			// Delete from specific provider
 			$result = BackupHistory::delete_backup_from_provider( $backup_id, $provider );
 			
 			if ( is_wp_error( $result ) ) {
@@ -2858,7 +2767,6 @@ final class Plugin {
 				wp_send_json_error( new WP_Error( 'delete_failed', sprintf( __( 'Failed to delete backup from %s', 'backupease' ), $provider ) ) );
 			}
 			
-			// Check if backup was removed completely (no storage locations left)
 			$backup             = get_post( $backup_id );
 			$removed_completely = ! $backup || BackupHistory::POST_TYPE !== $backup->post_type;
 			
@@ -2875,6 +2783,51 @@ final class Plugin {
 	}
 	
 	/**
+	 * Render the status banner at the top of a storage provider's settings card.
+	 *
+	 * Presentation only - it takes a status array that the caller has already
+	 * computed, because the rules for "is this provider usable?" differ per
+	 * plugin: this plugin reads `backupease_settings` while Pro reads
+	 * `backupease_pro_settings` through its own validator. Sharing the renderer
+	 * is what makes every card in the Storage tab look identical; sharing the
+	 * derivation would mean this class knowing about credentials it cannot see.
+	 *
+	 * Lives here rather than in Pro for a load-bearing reason: Pro's stylesheet
+	 * is only enqueued when Pro is active, so a Google Drive card emitting
+	 * Pro-owned classes would lose its tint and border on a free-only site. The
+	 * `.be-provider-status--*` colours ship with this plugin's CSS.
+	 *
+	 * Actions are supplied as a callback rather than a markup string so the
+	 * caller escapes its own output in place and nothing is echoed raw here. The
+	 * callback receives the status array so it can offer different buttons per
+	 * state - Disconnect when healthy, Reconnect when authentication broke.
+	 *
+	 * @param array         $status         Status array: state, title, description.
+	 *                                      State is one of unconfigured, not_connected,
+	 *                                      error, connected, saved.
+	 * @param callable|null $render_actions Optional callback that echoes the action buttons.
+	 *
+	 * @return void
+	 */
+	public static function render_provider_status_banner( array $status, ?callable $render_actions = null ): void {
+		$state = (string) ( $status['state'] ?? 'unconfigured' );
+
+		$icon_key = in_array( $state, [ 'connected', 'saved' ], true ) ? 'success' : 'warning';
+		?>
+		<div class="be-provider-status be-provider-status--<?php echo esc_attr( $state ); ?> gd-status-connected">
+			<?php UiIcons::render( $icon_key, 'gd-status-icon' ); ?>
+			<div class="gd-status-copy">
+				<strong><?php echo esc_html( (string) ( $status['title'] ?? '' ) ); ?></strong>
+				<p class="description"><?php echo esc_html( (string) ( $status['description'] ?? '' ) ); ?></p>
+			</div>
+			<?php if ( null !== $render_actions ) { ?>
+				<div class="gd-status-actions"><?php call_user_func( $render_actions, $status ); ?></div>
+			<?php } ?>
+		</div>
+		<?php
+	}
+
+	/**
 	 * Render pagination HTML for the Recent Backups table
 	 *
 	 * @param int $current_page Current page number
@@ -2887,37 +2840,29 @@ final class Plugin {
 			return '';
 		}
 
-		// Determine which page numbers to display (max 7 slots including ellipsis)
 		$max_visible = 7;
 
 		if ( $total_pages <= $max_visible ) {
-			// Show all pages when total is small
 			$pages_to_show = range( 1, $total_pages );
 		} elseif ( $current_page <= 4 ) {
-			// Near start: 1 2 3 4 5 ... N
 			$pages_to_show = [ 1, 2, 3, 4, 5, '...', $total_pages ];
 		} elseif ( $current_page >= $total_pages - 3 ) {
-			// Near end: 1 ... N-4 N-3 N-2 N-1 N
 			$pages_to_show = [ 1, '...', $total_pages - 4, $total_pages - 3, $total_pages - 2, $total_pages - 1, $total_pages ];
 		} else {
-			// Middle: 1 ... cur-1 cur cur+1 ... N
 			$pages_to_show = [ 1, '...', $current_page - 1, $current_page, $current_page + 1, '...', $total_pages ];
 		}
 
-		// Build pagination nav
 		$is_first = ( 1 === $current_page );
 		$is_last = ( $total_pages === $current_page );
 
 		$html = '<nav class="backupease-pagination pwp-pagination" aria-label="' . esc_attr__( 'Backup history pages', 'backupease' ) . '">';
 
-		// First button
 		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="1"';
 		if ( $is_first ) {
 			$html .= ' disabled aria-disabled="true"';
 		}
 		$html .= ' aria-label="' . esc_attr__( 'First page', 'backupease' ) . '">&laquo;</button>';
 
-		// Previous button
 		$prev_page = max( 1, $current_page - 1 );
 		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $prev_page ) . '"';
 		if ( $is_first ) {
@@ -2925,7 +2870,6 @@ final class Plugin {
 		}
 		$html .= ' aria-label="' . esc_attr__( 'Previous page', 'backupease' ) . '">&lsaquo;</button>';
 
-		// Page number slots
 		foreach ( $pages_to_show as $page ) {
 			if ( '...' === $page ) {
 				$html .= '<span class="backupease-page-ellipsis" aria-hidden="true">&hellip;</span>';
@@ -2941,7 +2885,6 @@ final class Plugin {
 			}
 		}
 
-		// Next button
 		$next_page = min( $total_pages, $current_page + 1 );
 		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $next_page ) . '"';
 		if ( $is_last ) {
@@ -2949,7 +2892,6 @@ final class Plugin {
 		}
 		$html .= ' aria-label="' . esc_attr__( 'Next page', 'backupease' ) . '">&rsaquo;</button>';
 
-		// Last button
 		$html .= '<button type="button" class="button backupease-page-btn pwp-page-btn backupease-page-nav" data-page="' . esc_attr( $total_pages ) . '"';
 		if ( $is_last ) {
 			$html .= ' disabled aria-disabled="true"';
@@ -2975,9 +2917,7 @@ final class Plugin {
 			wp_send_json_error( new WP_Error( 'permissions', esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ) );
 		}
 
-		// Get pagination parameters from POST
 		$per_page = isset( $_POST['per_page'] ) ? absint( $_POST['per_page'] ) : 10;
-		// Validate per_page value
 		if ( ! in_array( $per_page, [ 10, 20, 50 ], true ) ) {
 			$per_page = 10;
 		}
@@ -2986,11 +2926,9 @@ final class Plugin {
 			$page = 1;
 		}
 
-		// Get total count and calculate pages
 		$total = BackupHistory::get_backup_count();
 		$total_pages = (int) ceil( $total / $per_page );
 
-		// Fetch backups for current page
 		$backups = BackupHistory::get_recent_backups( $per_page, $page );
 		
 		$storage_labels = [
@@ -3019,7 +2957,6 @@ final class Plugin {
 		include BACKUPEASE_DIR . 'partials/recent-backups-table.php';
 		$html = ob_get_clean();
 
-		// Append pagination controls
 		$html .= $this->render_pagination_html( $page, $total_pages );
 
 		wp_send_json_success( [
@@ -3206,13 +3143,367 @@ final class Plugin {
 	}
 	
 	/**
-	 * AJAX: Retry uploading a backup to a failed destination.
+	 * Build the transient key carrying live progress for one upload.
 	 *
-	 * Returns immediately after firing a non-blocking loopback request so that
-	 * reverse-proxy gateway timeouts (Cloudflare 504 etc.) never affect the upload.
-	 * The loopback runs `ajax_do_retry_upload()` server-to-server - no browser
-	 * connection is held open. Progress is delivered to the client via the existing
-	 * SSE stream (`ajax_stream_upload_progress`).
+	 * Keyed by provider as well as backup, because a single backup can be uploaded
+	 * to several destinations at once. A backup-only key let two concurrent workers
+	 * write to the same record, so whichever finished first marked the other one
+	 * complete while it was still transferring.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return string Transient key.
+	 */
+	public static function upload_progress_key( int $backup_id, string $provider ): string {
+		return 'backupease_upload_progress_' . $backup_id . '_' . sanitize_key( $provider );
+	}
+
+	/**
+	 * Path of the flag file carrying the cancel request for one upload.
+	 *
+	 * A file rather than a transient, and this is not a style choice. The upload
+	 * worker is a single long-lived request that has to notice a flag raised by a
+	 * *different* request while it is still running, and the options API cannot
+	 * deliver that: get_option() records every miss in the request-local
+	 * `notoptions` cache (wp-includes/option.php) and short-circuits there for the
+	 * rest of the request. The worker's own pre-flight check is a miss, so it
+	 * poisons that cache before the first chunk is even sent and every later check
+	 * answers false without touching the database. An external object cache does
+	 * not save it either - drop-ins memoise reads in-process too.
+	 *
+	 * The staging directory is already this plugin's cross-process channel:
+	 * BackupEngine cancels a running backup through backup-state.json, and the
+	 * slot registry is guarded by upload-slots.lock. clearstatcache() gives an
+	 * honest answer every time.
+	 *
+	 * Kept separate from the progress transient for a second reason: the worker
+	 * rewrites that record on every chunk, so a `cancelled` flag written into it
+	 * by the cancel request would be wiped by the very next progress write - the
+	 * same read-modify-write race BackupEngine defends against with its sticky
+	 * cancellation guard (see BackupEngine::save_state()).
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return string Absolute path to the flag file.
+	 */
+	public static function upload_cancel_flag_file( int $backup_id, string $provider ): string {
+		return BackupEngine::get_instance()->get_staging_dir()
+			. '/upload-cancel-' . $backup_id . '-' . sanitize_key( $provider ) . '.flag';
+	}
+
+	/**
+	 * Whether the user has asked for this upload to stop.
+	 *
+	 * Called from inside each storage provider's chunk loop, in both this plugin
+	 * and Pro, so it is public API. Providers must treat a true return as a hard
+	 * stop: close handles, abort the remote session where the protocol supports
+	 * it, and return a `backupease_upload_cancelled` WP_Error.
+	 *
+	 * @param int    $backup_id Backup post ID. 0 during a normal backup run, where
+	 *                          cancellation is handled by BackupEngine instead.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return bool True if a cancel request is pending.
+	 */
+	public static function is_upload_cancelled( int $backup_id, string $provider ): bool {
+		if ( $backup_id <= 0 ) {
+			return false;
+		}
+
+		$flag_file = self::upload_cancel_flag_file( $backup_id, $provider );
+
+		clearstatcache( true, $flag_file );
+
+		return file_exists( $flag_file );
+	}
+
+	/**
+	 * Raise the cancel flag for one upload.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return bool True if the flag is now in place.
+	 */
+	private static function raise_upload_cancel_flag( int $backup_id, string $provider ): bool {
+		$flag_file = self::upload_cancel_flag_file( $backup_id, $provider );
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors
+		$written = @file_put_contents( $flag_file, (string) time(), LOCK_EX );
+
+		if ( false === $written ) {
+			Logger::error( sprintf( 'Could not write upload cancel flag for backup #%d (%s)', $backup_id, $provider ) );
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Clear the cancel flag for one upload.
+	 *
+	 * Safe to call unconditionally; every terminal path of the worker does, so a
+	 * cancel that lost the race to a finishing upload cannot survive to kill the
+	 * next upload to the same destination.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return void
+	 */
+	private static function clear_upload_cancel_flag( int $backup_id, string $provider ): void {
+		$flag_file = self::upload_cancel_flag_file( $backup_id, $provider );
+
+		clearstatcache( true, $flag_file );
+
+		if ( file_exists( $flag_file ) ) {
+			wp_delete_file( $flag_file );
+		}
+	}
+
+	/**
+	 * Record a cancelled upload as terminal and hand the slot to the next in line.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return void
+	 */
+	private static function finish_cancelled_upload( int $backup_id, string $provider ): void {
+		self::clear_upload_cancel_flag( $backup_id, $provider );
+
+		set_transient( self::upload_progress_key( $backup_id, $provider ), [
+			'status'   => 'cancelled',
+			'progress' => 0,
+			'phase'    => __( 'Upload cancelled', 'backupease' ),
+		], 60 );
+
+		self::release_slot_and_drain( $backup_id, $provider );
+	}
+
+	/**
+	 * Maximum number of provider uploads allowed to run at the same time.
+	 *
+	 * Derived from the existing `aggressiveness` setting rather than a dedicated
+	 * field. Each upload is a loopback PHP worker running with no time limit and
+	 * no memory cap, so on a small FPM pool an uncapped fan-out can starve the
+	 * site of the very workers needed to serve the progress polls.
+	 *
+	 * @return int Concurrency cap, never below 1.
+	 */
+	private static function max_concurrent_uploads(): int {
+		$settings = self::get_settings();
+		$level    = $settings['aggressiveness'] ?? 'medium';
+
+		$caps = [
+			'low'    => 1,
+			'medium' => 2,
+			'high'   => 3,
+		];
+
+		$cap = $caps[ $level ] ?? $caps['medium'];
+
+		return max( 1, (int) apply_filters( 'backupease_max_concurrent_uploads', $cap, $level ) );
+	}
+
+	/**
+	 * Acquire the advisory lock guarding the upload slot registry and queue.
+	 *
+	 * Mirrors the atomic `save-history.lock` pattern in CLI\BackupCommand: an
+	 * `x`-mode fopen is O_CREAT|O_EXCL, so exactly one process wins. Unlike that
+	 * one this spins briefly rather than giving up, because two near-simultaneous
+	 * button clicks must both end up dispatched or queued - dropping one would
+	 * silently lose the user's click.
+	 *
+	 * @return bool True if the lock is held by this process.
+	 */
+	private static function acquire_upload_lock(): bool {
+		$lock_file = BackupEngine::get_instance()->get_staging_dir() . '/upload-slots.lock';
+
+		if ( file_exists( $lock_file ) && ( time() - (int) @filemtime( $lock_file ) ) > 30 ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			Logger::warning( 'Removing stale upload-slots.lock left by a previous request' );
+			wp_delete_file( $lock_file );
+		}
+
+		for ( $attempt = 0; $attempt < 20; $attempt++ ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors
+			$handle = @fopen( $lock_file, 'x' );
+			if ( false !== $handle ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				fclose( $handle );
+				return true;
+			}
+			usleep( 50000 );
+		}
+
+		Logger::warning( 'Could not acquire upload-slots.lock within 1s; proceeding without it' );
+
+		return false;
+	}
+
+	/**
+	 * Release the upload slot lock.
+	 *
+	 * @param bool $acquired Whether this process actually holds the lock.
+	 *
+	 * @return void
+	 */
+	private static function release_upload_lock( bool $acquired ): void {
+		if ( ! $acquired ) {
+			return;
+		}
+
+		$lock_file = BackupEngine::get_instance()->get_staging_dir() . '/upload-slots.lock';
+		if ( file_exists( $lock_file ) ) {
+			wp_delete_file( $lock_file );
+		}
+	}
+
+	/**
+	 * Read the in-flight upload registry, pruning slots whose worker never returned.
+	 *
+	 * A worker killed by a fatal or an OOM never releases its slot, which would
+	 * wedge the queue permanently. Entries are pruned on the same 2 hour horizon
+	 * as the progress transients they correspond to.
+	 *
+	 * @return array<string,int> Map of `{backup_id}:{provider}` to start timestamp.
+	 */
+	private static function get_active_uploads(): array {
+		$active = get_option( self::ACTIVE_UPLOADS_OPTION, [] );
+		if ( ! is_array( $active ) ) {
+			return [];
+		}
+
+		$now    = time();
+		$living = array_filter(
+			$active,
+			static function ( $started_at ) use ( $now ) {
+				return ( $now - (int) $started_at ) < self::UPLOAD_SLOT_TTL;
+			}
+		);
+
+		if ( count( $living ) !== count( $active ) ) {
+			update_option( self::ACTIVE_UPLOADS_OPTION, $living, false );
+		}
+
+		return $living;
+	}
+
+	/**
+	 * Fire the non-blocking loopback that performs one upload server-to-server.
+	 *
+	 * Because it is server-to-server no Cloudflare/nginx gateway timeout applies.
+	 * WordPress core uses the same pattern for spawning WP-Cron (see spawn_cron()).
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return bool True if the request was dispatched.
+	 */
+	private static function fire_upload_loopback( int $backup_id, string $provider ): bool {
+		$cookies = [];
+		foreach ( $_COOKIE as $cookie_name => $cookie_value ) {
+			$cookies[] = new \WP_Http_Cookie(
+				[
+					'name'  => sanitize_text_field( $cookie_name ),
+					'value' => sanitize_text_field( wp_unslash( $cookie_value ) ),
+				]
+			);
+		}
+
+		$loopback_result = wp_remote_post(
+			admin_url( 'admin-ajax.php' ),
+			[
+				'blocking'  => false,
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core filter, consumed here; matches spawn_cron() pattern.
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
+				'timeout'   => 0.01,
+				'cookies'   => $cookies,
+				'body'      => [
+					'action'    => 'backupease_do_retry_upload',
+					'security'  => wp_create_nonce( 'backupease_security' ),
+					'backup_id' => $backup_id,
+					'provider'  => $provider,
+				],
+			]
+		);
+
+		return ! is_wp_error( $loopback_result );
+	}
+
+	/**
+	 * Release this upload's slot and start the next queued upload, if any.
+	 *
+	 * Called on every exit path of the background worker - success and failure
+	 * alike - so a failed upload can never strand the queue. Draining by chaining
+	 * from the finishing worker avoids any dependency on cron.
+	 *
+	 * @param int    $backup_id Backup post ID that just finished.
+	 * @param string $provider  Provider slug that just finished.
+	 *
+	 * @return void
+	 */
+	private static function release_slot_and_drain( int $backup_id, string $provider ): void {
+		$acquired = self::acquire_upload_lock();
+
+		try {
+			$active = self::get_active_uploads();
+			unset( $active[ $backup_id . ':' . $provider ] );
+
+			$queue = get_option( self::UPLOAD_QUEUE_OPTION, [] );
+			if ( ! is_array( $queue ) ) {
+				$queue = [];
+			}
+
+			$next = null;
+			if ( count( $active ) < self::max_concurrent_uploads() ) {
+				$next = array_shift( $queue );
+			}
+
+			if ( is_array( $next ) && ! empty( $next['provider'] ) ) {
+				$active[ (int) $next['backup_id'] . ':' . $next['provider'] ] = time();
+			}
+
+			update_option( self::ACTIVE_UPLOADS_OPTION, $active, false );
+			update_option( self::UPLOAD_QUEUE_OPTION, array_values( $queue ), false );
+		} finally {
+			self::release_upload_lock( $acquired );
+		}
+
+		if ( is_array( $next ) && ! empty( $next['provider'] ) ) {
+			$next_id       = (int) $next['backup_id'];
+			$next_provider = (string) $next['provider'];
+
+			set_transient( self::upload_progress_key( $next_id, $next_provider ), [
+				'status'   => 'uploading',
+				'progress' => 0,
+				'phase'    => __( 'Starting upload...', 'backupease' ),
+				'uploaded' => 0,
+				'total'    => 0,
+			], self::UPLOAD_SLOT_TTL );
+
+			if ( ! self::fire_upload_loopback( $next_id, $next_provider ) ) {
+				set_transient( self::upload_progress_key( $next_id, $next_provider ), [
+					'status' => 'error',
+					'phase'  => __( 'Failed to start background upload. Please try again.', 'backupease' ),
+				], 60 );
+				self::release_slot_and_drain( $next_id, $next_provider );
+			}
+		}
+	}
+
+	/**
+	 * AJAX: Upload a backup to a storage destination (on-demand or retry).
+	 *
+	 * Returns immediately, either after firing a non-blocking loopback request or
+	 * after queueing the upload behind the concurrency cap, so that reverse-proxy
+	 * gateway timeouts (Cloudflare 504 etc.) never affect the upload. The loopback
+	 * runs `ajax_do_retry_upload()` server-to-server - no browser connection is
+	 * held open. Progress is polled from a per-provider transient, so several
+	 * destinations can run at once without their progress records colliding.
 	 *
 	 * @return void
 	 */
@@ -3241,53 +3532,74 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => __( 'Backup files not found', 'backupease' ) ] );
 		}
 
-		// Seed the progress transient immediately so polls have something to read.
-		set_transient( 'backupease_upload_progress_' . $backup_id, [
+		self::clear_upload_cancel_flag( $backup_id, $provider );
+
+		$slot_key = $backup_id . ':' . $provider;
+		$acquired = self::acquire_upload_lock();
+		$dispatch = false;
+
+		try {
+			$active = self::get_active_uploads();
+
+			if ( isset( $active[ $slot_key ] ) ) {
+				self::release_upload_lock( $acquired );
+				wp_send_json_success( [ 'status' => 'already_running' ] );
+			}
+
+			$queue = get_option( self::UPLOAD_QUEUE_OPTION, [] );
+			if ( ! is_array( $queue ) ) {
+				$queue = [];
+			}
+
+			foreach ( $queue as $queued ) {
+				if ( (int) ( $queued['backup_id'] ?? 0 ) === $backup_id && ( $queued['provider'] ?? '' ) === $provider ) {
+					self::release_upload_lock( $acquired );
+					wp_send_json_success( [ 'status' => 'queued' ] );
+				}
+			}
+
+			if ( count( $active ) < self::max_concurrent_uploads() ) {
+				$active[ $slot_key ] = time();
+				update_option( self::ACTIVE_UPLOADS_OPTION, $active, false );
+				$dispatch = true;
+			} else {
+				$queue[] = [
+					'backup_id' => $backup_id,
+					'provider'  => $provider,
+				];
+				update_option( self::UPLOAD_QUEUE_OPTION, array_values( $queue ), false );
+			}
+		} finally {
+			self::release_upload_lock( $acquired );
+		}
+
+		if ( ! $dispatch ) {
+			set_transient( self::upload_progress_key( $backup_id, $provider ), [
+				'status'   => 'queued',
+				'progress' => 0,
+				'phase'    => __( 'Queued - waiting for a free upload slot...', 'backupease' ),
+				'uploaded' => 0,
+				'total'    => 0,
+			], self::UPLOAD_SLOT_TTL );
+
+			wp_send_json_success( [ 'status' => 'queued' ] );
+		}
+
+		set_transient( self::upload_progress_key( $backup_id, $provider ), [
 			'status'   => 'uploading',
 			'progress' => 0,
 			'phase'    => __( 'Starting upload...', 'backupease' ),
 			'uploaded' => 0,
 			'total'    => 0,
-		], 7200 );
+		], self::UPLOAD_SLOT_TTL );
 
-		// Forward the current request's cookies so the loopback can authenticate the nonce.
-		// Without cookies, wp_get_current_user() returns user 0 and check_ajax_referer() fails.
-		$cookies = [];
-		foreach ( $_COOKIE as $cookie_name => $cookie_value ) {
-			$cookies[] = new \WP_Http_Cookie(
-				[
-					'name'  => sanitize_text_field( $cookie_name ),
-					'value' => sanitize_text_field( wp_unslash( $cookie_value ) ),
-				]
-			);
-		}
-
-		// Fire a non-blocking loopback request to perform the actual upload in the background.
-		// Because it is server-to-server, no Cloudflare/nginx gateway timeout applies.
-		// WordPress core uses the same pattern for spawning WP-Cron (see spawn_cron()).
-		$loopback_result = wp_remote_post(
-			admin_url( 'admin-ajax.php' ),
-			[
-				'blocking'  => false,
-				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core filter, consumed here; matches spawn_cron() pattern.
-				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
-				'timeout'   => 0.01,
-				'cookies'   => $cookies,
-				'body'      => [
-					'action'    => 'backupease_do_retry_upload',
-					'security'  => wp_create_nonce( 'backupease_security' ),
-					'backup_id' => $backup_id,
-					'provider'  => $provider,
-				],
-			]
-		);
-
-		if ( is_wp_error( $loopback_result ) ) {
-			set_transient( 'backupease_upload_progress_' . $backup_id, [
+		if ( ! self::fire_upload_loopback( $backup_id, $provider ) ) {
+			set_transient( self::upload_progress_key( $backup_id, $provider ), [
 				'status' => 'error',
 				'phase'  => __( 'Failed to start background upload. Please try again.', 'backupease' ),
 			], 60 );
-			wp_send_json_error( [ 'message' => $loopback_result->get_error_message() ] );
+			self::release_slot_and_drain( $backup_id, $provider );
+			wp_send_json_error( [ 'message' => __( 'Failed to start background upload. Please try again.', 'backupease' ) ] );
 		}
 
 		wp_send_json_success( [ 'status' => 'started' ] );
@@ -3296,8 +3608,9 @@ final class Plugin {
 	/**
 	 * AJAX: Return the current upload progress for a specific on-demand / retry upload.
 	 *
-	 * Reads the `backupease_upload_progress_{backup_id}` transient and returns it
-	 * as JSON. Each call completes in <50ms - no long-lived connection, no proxy timeout.
+	 * Reads the `backupease_upload_progress_{backup_id}_{provider}` transient and
+	 * returns it as JSON. Each call completes in <50ms - no long-lived connection,
+	 * no proxy timeout.
 	 *
 	 * @return void
 	 */
@@ -3308,16 +3621,106 @@ final class Plugin {
 		}
 
 		$backup_id = isset( $_POST['backup_id'] ) ? (int) $_POST['backup_id'] : 0;
-		if ( ! $backup_id ) {
-			wp_send_json_error( [ 'message' => __( 'Invalid backup ID', 'backupease' ) ] );
+		$provider  = isset( $_POST['provider'] ) ? sanitize_text_field( wp_unslash( $_POST['provider'] ) ) : '';
+
+		if ( ! $backup_id || ! $provider ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid backup ID or provider', 'backupease' ) ] );
 		}
 
-		$state = get_transient( 'backupease_upload_progress_' . $backup_id );
+		$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
 		if ( false === $state ) {
-			$state = [ 'status' => 'uploading', 'progress' => 0 ];
+			$state = [
+				'status'   => 'not_found',
+				'progress' => 0,
+			];
 		}
 
 		wp_send_json_success( $state );
+	}
+
+	/**
+	 * AJAX: Stop an on-demand / retry upload.
+	 *
+	 * Three cases, and they are genuinely different:
+	 *
+	 * - Still queued behind the concurrency cap. Nothing has been transferred, so
+	 *   the queue entry is simply dropped and the upload is cancelled outright.
+	 *   No slot is held, so release_slot_and_drain() must NOT run here - it would
+	 *   promote an unrelated queued upload a second time.
+	 * - Running. The worker owns the slot and is mid-transfer, so all this request
+	 *   can do is raise the cancel flag; the worker notices it at its next chunk
+	 *   boundary, aborts, and releases its own slot. Reported as 'cancelling'.
+	 * - Neither. It already finished, failed, or its worker died. Clear the leftover
+	 *   progress record so the card stops polling.
+	 *
+	 * Chunked uploads (Google Drive, S3, OneDrive, Dropbox) only become visible at
+	 * the destination when the final chunk commits the session, so abandoning one
+	 * mid-flight leaves no file behind. FTP and SFTP transfer in a single blocking
+	 * call and cannot be interrupted once started - see ajax_do_retry_upload().
+	 *
+	 * @return void
+	 */
+	public function ajax_cancel_upload(): void {
+		check_ajax_referer( 'backupease_security', 'security' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => __( 'Insufficient permissions', 'backupease' ) ] );
+		}
+
+		$backup_id = isset( $_POST['backup_id'] ) ? (int) $_POST['backup_id'] : 0;
+		$provider  = isset( $_POST['provider'] ) ? sanitize_text_field( wp_unslash( $_POST['provider'] ) ) : '';
+
+		if ( ! $backup_id || ! $provider ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid backup ID or provider', 'backupease' ) ] );
+		}
+
+		$slot_key = $backup_id . ':' . $provider;
+		$acquired = self::acquire_upload_lock();
+		$status   = 'cancelled';
+
+		try {
+			$queue = get_option( self::UPLOAD_QUEUE_OPTION, [] );
+			if ( ! is_array( $queue ) ) {
+				$queue = [];
+			}
+
+			$remaining = [];
+			$was_queued = false;
+
+			foreach ( $queue as $queued ) {
+				if ( (int) ( $queued['backup_id'] ?? 0 ) === $backup_id && ( $queued['provider'] ?? '' ) === $provider ) {
+					$was_queued = true;
+					continue;
+				}
+				$remaining[] = $queued;
+			}
+
+			if ( $was_queued ) {
+				update_option( self::UPLOAD_QUEUE_OPTION, array_values( $remaining ), false );
+				delete_transient( self::upload_progress_key( $backup_id, $provider ) );
+				self::clear_upload_cancel_flag( $backup_id, $provider );
+				Logger::info( sprintf( 'Upload to %s for backup #%d cancelled while queued', $provider, $backup_id ) );
+			} else {
+				$active = self::get_active_uploads();
+
+				if ( isset( $active[ $slot_key ] ) ) {
+					if ( ! self::raise_upload_cancel_flag( $backup_id, $provider ) ) {
+						self::release_upload_lock( $acquired );
+						$acquired = false;
+						wp_send_json_error( [ 'message' => __( 'Could not signal the upload to stop.', 'backupease' ) ] );
+					}
+
+					$status = 'cancelling';
+					Logger::info( sprintf( 'Cancel requested for in-flight upload to %s for backup #%d', $provider, $backup_id ) );
+				} else {
+					delete_transient( self::upload_progress_key( $backup_id, $provider ) );
+					self::clear_upload_cancel_flag( $backup_id, $provider );
+				}
+			}
+		} finally {
+			self::release_upload_lock( $acquired );
+		}
+
+		wp_send_json_success( [ 'status' => $status ] );
 	}
 
 	/**
@@ -3325,9 +3728,11 @@ final class Plugin {
 	 *
 	 * Called via a non-blocking loopback from ajax_retry_upload(). Because there is no
 	 * browser-facing HTTP connection, reverse-proxy gateway timeouts (Cloudflare 504, nginx)
-	 * never apply. Progress is written to the backupease_upload_progress_{id} transient so
-	 * the SSE stream (ajax_stream_upload_progress) can deliver it to the client in real time.
-	 * On completion, the transient also carries actions_html so the JS can update the row.
+	 * never apply. Progress is written to the per-provider
+	 * backupease_upload_progress_{id}_{provider} transient, which the client polls.
+	 *
+	 * Every exit path below must release this upload's concurrency slot via
+	 * release_slot_and_drain(), or the queue stalls and the cap leaks.
 	 *
 	 * @return void
 	 */
@@ -3350,12 +3755,19 @@ final class Plugin {
 			die();
 		}
 
+		if ( self::is_upload_cancelled( $backup_id, $provider ) ) {
+			self::finish_cancelled_upload( $backup_id, $provider );
+			die();
+		}
+
 		$backup = get_post( $backup_id );
 		if ( ! $backup || 'backupease_backup' !== $backup->post_type ) {
-			set_transient( 'backupease_upload_progress_' . $backup_id, [
+			set_transient( self::upload_progress_key( $backup_id, $provider ), [
 				'status' => 'error',
 				'phase'  => __( 'Backup not found', 'backupease' ),
 			], 60 );
+			self::clear_upload_cancel_flag( $backup_id, $provider );
+			self::release_slot_and_drain( $backup_id, $provider );
 			die();
 		}
 
@@ -3363,10 +3775,12 @@ final class Plugin {
 		$zip_file = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_zip_file', true ) );
 
 		if ( ( empty( $db_file ) || ! file_exists( $db_file ) ) && ( empty( $zip_file ) || ! file_exists( $zip_file ) ) ) {
-			set_transient( 'backupease_upload_progress_' . $backup_id, [
+			set_transient( self::upload_progress_key( $backup_id, $provider ), [
 				'status' => 'error',
 				'phase'  => __( 'Backup files not found', 'backupease' ),
 			], 60 );
+			self::clear_upload_cancel_flag( $backup_id, $provider );
+			self::release_slot_and_drain( $backup_id, $provider );
 			die();
 		}
 
@@ -3386,31 +3800,46 @@ final class Plugin {
 		}
 
 		if ( ! $upload_success ) {
-			set_transient( 'backupease_upload_progress_' . $backup_id, [
+			if ( self::is_upload_cancelled( $backup_id, $provider ) ) {
+				Logger::info( sprintf( 'Upload to %s for backup #%d cancelled by user', $provider, $backup_id ) );
+				self::finish_cancelled_upload( $backup_id, $provider );
+				die();
+			}
+
+			set_transient( self::upload_progress_key( $backup_id, $provider ), [
 				'status' => 'error',
 				'phase'  => $error_message,
 			], 60 );
+			self::clear_upload_cancel_flag( $backup_id, $provider );
+			self::release_slot_and_drain( $backup_id, $provider );
 			die();
 		}
 
-		// Update post meta on success.
-		$storage_locations = get_post_meta( $backup_id, '_backupease_storage_locations', true );
-		if ( ! is_array( $storage_locations ) ) {
-			$storage_locations = [];
-		}
-		if ( ! in_array( $provider, $storage_locations, true ) ) {
-			$storage_locations[] = $provider;
-			update_post_meta( $backup_id, '_backupease_storage_locations', $storage_locations );
-		}
+		self::clear_upload_cancel_flag( $backup_id, $provider );
 
-		$failed_destinations = get_post_meta( $backup_id, '_backupease_failed_destinations', true );
-		if ( is_array( $failed_destinations ) ) {
-			$failed_destinations = array_diff( $failed_destinations, [ $provider ] );
-			if ( ! empty( $failed_destinations ) ) {
-				update_post_meta( $backup_id, '_backupease_failed_destinations', $failed_destinations );
-			} else {
-				delete_post_meta( $backup_id, '_backupease_failed_destinations' );
+		$meta_lock = self::acquire_upload_lock();
+
+		try {
+			$storage_locations = get_post_meta( $backup_id, '_backupease_storage_locations', true );
+			if ( ! is_array( $storage_locations ) ) {
+				$storage_locations = [];
 			}
+			if ( ! in_array( $provider, $storage_locations, true ) ) {
+				$storage_locations[] = $provider;
+				update_post_meta( $backup_id, '_backupease_storage_locations', $storage_locations );
+			}
+
+			$failed_destinations = get_post_meta( $backup_id, '_backupease_failed_destinations', true );
+			if ( is_array( $failed_destinations ) ) {
+				$failed_destinations = array_diff( $failed_destinations, [ $provider ] );
+				if ( ! empty( $failed_destinations ) ) {
+					update_post_meta( $backup_id, '_backupease_failed_destinations', $failed_destinations );
+				} else {
+					delete_post_meta( $backup_id, '_backupease_failed_destinations' );
+				}
+			}
+		} finally {
+			self::release_upload_lock( $meta_lock );
 		}
 
 		if ( 'googledrive' === $provider ) {
@@ -3421,42 +3850,23 @@ final class Plugin {
 			}
 		}
 
-		// Build actions HTML and embed it in the completion transient so the SSE stream
-		// delivers it to the browser in a single event - no extra AJAX round-trip needed.
 		$storage_labels = apply_filters( 'backupease_storage_labels', [
 			'local'       => __( 'Local Server', 'backupease' ),
 			'googledrive' => __( 'Google Drive', 'backupease' ),
 		] );
 
-		$actions_html = '';
-		$backup       = get_post( $backup_id );
-		if ( $backup && BackupHistory::POST_TYPE === $backup->post_type ) {
-			ob_start();
-			foreach ( $storage_locations as $p ) {
-				?>
-				<button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
-						data-backup-id="<?php echo esc_attr( (string) $backup_id ); ?>"
-						data-provider="<?php echo esc_attr( $p ); ?>"
-						title="<?php /* translators: %s: storage provider name (e.g. Google Drive, Dropbox) */ echo esc_attr( sprintf( __( 'Delete %s', 'backupease' ), $storage_labels[ $p ] ?? ucfirst( $p ) ) ); ?>">
-					<span class="dashicons dashicons-trash"></span>
-					<?php /* translators: %s: storage provider name (e.g. Google Drive, Dropbox) */ echo esc_html( sprintf( __( 'Delete %s', 'backupease' ), $storage_labels[ $p ] ?? ucfirst( $p ) ) ); ?>
-				</button>
-				<?php
-			}
-			$actions_html = ob_get_clean();
-		}
-
-		set_transient( 'backupease_upload_progress_' . $backup_id, [
-			'status'       => 'complete',
-			'progress'     => 100,
-			'phase'        => __( 'Upload complete', 'backupease' ),
-			'message'      => sprintf(
+		set_transient( self::upload_progress_key( $backup_id, $provider ), [
+			'status'   => 'complete',
+			'progress' => 100,
+			'phase'    => __( 'Upload complete', 'backupease' ),
+			'message'  => sprintf(
 				/* translators: %s: storage provider name (e.g. Google Drive, Dropbox) */
 				__( 'Upload to %s completed', 'backupease' ),
 				$storage_labels[ $provider ] ?? ucfirst( $provider )
 			),
-			'actions_html' => $actions_html,
 		], 60 );
+
+		self::release_slot_and_drain( $backup_id, $provider );
 
 		die();
 	}
@@ -3475,14 +3885,12 @@ final class Plugin {
 		$settings = self::get_settings();
 		$drive    = new StorageProviders\GoogleDrive();
 		
-		// Validate folder_id
 		$folder_id = $settings['google_drive_folder_id'] ?? '';
 		if ( ! empty( $folder_id ) && !preg_match( '/^[a-zA-Z0-9_-]{20,}$/', $folder_id ) ) {
 			Logger::warning( 'Invalid Google Drive folder ID configured; falling back to root folder' );
 			$folder_id = '';
 		}
 		
-		// Authenticate
 		$credentials = [
 			'access_token'  => $settings['google_drive_token'] ?? '',
 			'refresh_token' => $settings['google_drive_refresh'] ?? '',
@@ -3500,7 +3908,6 @@ final class Plugin {
 			return false;
 		}
 		
-		// Calculate proportional progress slots so each file occupies the right share of 0–100%.
 		$db_exists  = ! empty( $db_file )  && file_exists( $db_file );
 		$zip_exists = ! empty( $zip_file ) && file_exists( $zip_file );
 		$db_size    = $db_exists  ? (int) @filesize( $db_file )  : 0;
@@ -3508,7 +3915,6 @@ final class Plugin {
 		$total_size = $db_size + $zip_size;
 		$db_end_pct = ( $db_size > 0 && $total_size > 0 ) ? round( ( $db_size / $total_size ) * 100.0, 1 ) : 100.0;
 
-		// Upload database file if exists
 		if ( $db_exists ) {
 			$result = $drive->upload_file( $db_file, basename( $db_file ), [
 				'progress_start' => 0.0,
@@ -3523,13 +3929,11 @@ final class Plugin {
 				return false;
 			}
 
-			// Save file ID for later deletion
 			if ( isset( $result['id'] ) ) {
 				update_post_meta( $backup_id, '_backupease_googledrive_db_file_id', $result['id'] );
 			}
 		}
 
-		// Upload zip file if exists
 		if ( $zip_exists ) {
 			$result = $drive->upload_file( $zip_file, basename( $zip_file ), [
 				'progress_start' => $db_end_pct,
@@ -3544,7 +3948,6 @@ final class Plugin {
 				return false;
 			}
 
-			// Save file ID for later deletion
 			if ( isset( $result['id'] ) ) {
 				update_post_meta( $backup_id, '_backupease_googledrive_zip_file_id', $result['id'] );
 			}
@@ -3583,7 +3986,6 @@ final class Plugin {
 		}
 		$page = max( 1, isset( $_POST['page'] ) ? absint( $_POST['page'] ) : 1 );
 
-		// Fetch all backup posts in one query (primes meta cache).
 		$all_posts = get_posts(
 			[
 				'post_type'              => BackupHistory::POST_TYPE,
@@ -3602,7 +4004,6 @@ final class Plugin {
 		];
 		$storage_labels = apply_filters( 'backupease_storage_labels', $storage_labels );
 
-		// Process every record.
 		$all_backups   = [];
 		$storage_slugs = [];
 
@@ -3626,7 +4027,6 @@ final class Plugin {
 				: [];
 			$failed_destinations = is_array( $failed_destinations_raw ) ? $failed_destinations_raw : [];
 
-			// Backup type.
 			$has_db  = ! empty( $db_file );
 			$has_zip = ! empty( $zip_file );
 			if ( $has_db && $has_zip ) {
@@ -3637,7 +4037,6 @@ final class Plugin {
 				$type = 'files';
 			}
 
-			// Resolved status key.
 			if ( 'complete' === $status && empty( $failed_destinations ) ) {
 				$status_key = 'success';
 			} elseif ( 'complete' === $status ) {
@@ -3646,7 +4045,6 @@ final class Plugin {
 				$status_key = 'failed';
 			}
 
-			// Duration.
 			$started_at   = $meta['_backupease_started_at'][0] ?? '';
 			$completed_at = $meta['_backupease_completed_at'][0] ?? '';
 
@@ -3660,11 +4058,9 @@ final class Plugin {
 				}
 			}
 
-			// Size.
 			$total_size     = $db_size + $zip_size;
 			$size_formatted = $total_size > 0 ? BackupHistory::format_size( $total_size ) : '-';
 
-			// Collect unique storage slugs for filter dropdown.
 			foreach ( $storage_locations as $slug ) {
 				$storage_slugs[ $slug ] = true;
 			}
@@ -3684,7 +4080,6 @@ final class Plugin {
 			];
 		}
 
-		// Stats (always unfiltered).
 		$stats = [
 			'total'      => count( $all_backups ),
 			'successful' => 0,
@@ -3701,7 +4096,6 @@ final class Plugin {
 			}
 		}
 
-		// Storage options for dropdown (derived from actual data).
 		$storage_options = [];
 		foreach ( array_keys( $storage_slugs ) as $slug ) {
 			$storage_options[] = [
@@ -3710,7 +4104,6 @@ final class Plugin {
 			];
 		}
 
-		// Apply filters.
 		$filtered = [];
 		foreach ( $all_backups as $b ) {
 			if ( 'all' !== $filter_type && $b['type'] !== $filter_type ) {
@@ -3725,15 +4118,12 @@ final class Plugin {
 			$filtered[] = $b;
 		}
 
-		// Paginate.
 		$total_filtered = count( $filtered );
 		$total_pages    = max( 1, (int) ceil( $total_filtered / $per_page ) );
 		$page           = min( $page, $total_pages );
 		$backups        = array_slice( $filtered, ( $page - 1 ) * $per_page, $per_page );
 
-		// Render partial.
 		ob_start();
-		// Variables used by the partial.
 		$current_page = $page; // phpcs:ignore VariableAnalysis.CodeAnalysis.VariableAnalysis.UnusedVariable
 		include BACKUPEASE_DIR . 'partials/backup-log-table.php';
 		$html = ob_get_clean();

@@ -2,7 +2,7 @@
 	"name": "precisionwp/backupease",
 	"description": "Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.",
 	"type": "wordpress-plugin",
-	"version": "2.1.1",
+	"version": "2.2.2",
 	"license": "GPL-2.0-or-later",
 	"authors": [
 		{
@@ -29,6 +29,30 @@
 		],
 		"post-update-cmd": [
 			"@composer dump-autoload --optimize"
+		],
+		"build": [
+			"php bin/build.php"
 		]
+	},
+	"scripts-descriptions": {
+		"build": "Packs a release archive into dist/backupease-<version>.zip."
+	},
+	"extra": {
+		"precisionwp-build": {
+			"slug": "backupease",
+			"main-file": "backupease.php",
+			"install-dependencies": false,
+			"version-sources": [
+				{
+					"type": "constant",
+					"file": "backupease.php",
+					"name": "BACKUPEASE_VERSION"
+				},
+				{
+					"type": "readme",
+					"file": "README.txt"
+				}
+			]
+		}
 	}
 }

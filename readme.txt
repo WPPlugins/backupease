@@ -2,8 +2,8 @@
 Contributors: precisionwp
 Tags: backup, restore, database, migration, scheduled backups
 Requires at least: 5.3
-Tested up to: 7.0
-Stable tag: 2.2.1
+Tested up to: 7.1
+Stable tag: 2.2.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -223,6 +223,17 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 
 == Changelog ==
 
+= 2.2.2 =
+- Fixed: On Windows setups (Local, WAMP, XAMPP, IIS), every completed backup was deleted moments after it finished, with no error shown - the tidy-up that runs after each backup mistook the brand-new files for leftovers. Backups now stay put and show their correct size; backups already lost to this cannot be recovered.
+- Fixed: On servers where WP-CLI isn't available, "%" characters were not always preserved in the database backup file. This could affect permalinks that use non-Latin characters (Hebrew, Arabic, Cyrillic and similar) and page-builder content stored as serialized data, such as Elementor layouts. Backups now store these values exactly as they appear in your database - if you have backups from before this update, we recommend taking a fresh one.
+- Fixed: On some hosts, a backup could get stuck at the very beginning and never move past "Starting WP-CLI background process". These hosts keep your site's security keys in a separate file next to wp-config.php, and the background process was started from the wrong folder, so it couldn't find that file and stopped before it even began. It now starts from your site's main folder, so the file is always found.
+- Fixed: On Hostinger, starting a backup could fail right away with just "An unknown error occurred", and nothing useful in the log. These hosts fully remove a server function BackupEase normally uses to launch WP-CLI backups, and the plugin wasn't checking for that before trying to use it, causing a crash instead of a graceful switch to its PHP-based backup method. BackupEase now checks for this correctly, so the backup runs in PHP mode instead of failing.
+- Fixed: Clicking "Cancel" on a running backup would report success and say its temporary files were deleted, but the backup kept running in the background and made further progress anyway. Cancel now reliably stops the backup and cleans up its files.
+- Fixed: In rare cases a backup that produced no files at all could be recorded in your history as if it had succeeded.
+- Fixed: Clicking "Run Now" on a schedule could look like nothing happened. The progress bar it uses lived on the Dashboard tab, so it stayed out of sight, and when the backup couldn't start no reason was shown. You are now taken to the progress bar, and if the backup can't start you get a message telling you why.
+- Improved: Backups now check their storage destinations before they start - Google Drive, and with BackupEase Pro also FTP, SFTP, OneDrive, Dropbox and S3-compatible storage. If a connection has expired or was never finished, you're told straight away instead of waiting for the whole backup to be built and only then failing at the upload step. This applies to both "Run Now" and backups that run automatically on their schedule.
+- Improved: Background backups no longer load your theme. They don't need it, and it's one less thing that can interrupt a backup.
+
 = 2.2.1 =
 - Fixed: Some scheduled backups completed successfully but didn't show up in Recent Backups. Backups are now reliably recorded every time, and a clear error is logged in the rare case a backup record still can't be saved.
 - Fixed: A "file not within allowed path" warning could appear on the Recent Backups and Backup Log screens after moving or cloning a site (for example, promoting a staging site to production).
@@ -230,12 +241,14 @@ For support, please visit our [support page](https://precisionwp.net/support/) o
 - Fixed: Backups could fail to start if the path to WP-CLI contained a space.
 - Fixed: Some UI issues.
 - Fixed: A scheduled backup started via `wp backupease run --schedule=<id>` would run even if the schedule was disabled/paused in the UI; WP-CLI now checks the schedule's enabled state just like WP-Cron does.
+- Fixed: The cleanup summary counted a backup once for every destination it was stored to, so "Deleted X old backup(s), kept Y backup(s)" reported a backup saved to three places three times. Each backup is now counted once.
 - Improved: WP-CLI is now detected on more hosts, including many shared hosting setups.
 - Improved: Clearer message when WP-CLI is installed but your host blocks it.
 - Improved: In Settings → Retention, each storage provider's retention options (Google Drive, Local Server) now only show up when that provider is selected as a storage destination.
 - Improved: Consolidated design guide to PrecisionWP.css
 - Security: The WP-CLI Path setting is now checked before it is saved.
 - Added: New filter for developers to set a custom WP-CLI location.
+- Added: New filters for developers to add their own storage providers to the retention cleanup run and supply each one's keep-count/keep-days policy.
 - Added: New settings field for email notifications theme (light or dark).
 - Updated: Translations template.
 

@@ -56,7 +56,6 @@ $backupease_theme      = BackupEase\Plugin::get_admin_theme();
 $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_theme;
 ?>
 <div class="wrap backupease-dashboard plugin-wrap backupease-admin-page pwp-app" data-theme="<?php echo esc_attr( $backupease_theme_attr ); ?>">
-    <div class="pwp-grain" aria-hidden="true"></div>
     <div class="backupease-admin-notices">
         <div class="wp-header-end"></div>
         <?php BackupEase\Features\ReviewRequest::maybe_show_notice(); ?>
@@ -70,7 +69,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
             </p>
             <p><?php echo esc_html( $backupease_gd_auth_error ); ?></p>
             <p>
-				<?php esc_html_e( 'To fix this, go to the Settings tab and click "Reconnect Google Drive". If the problem persists, verify the following:', 'backupease' ); ?>
+				<?php esc_html_e( 'To fix this, go to the Settings tab → Storage and click "Reconnect Google Drive". If the problem persists, verify the following:', 'backupease' ); ?>
             </p>
             <ol>
                 <li><?php esc_html_e( 'The Authorized redirect URI in your Google Cloud Console OAuth client matches the value shown in the Settings tab.', 'backupease' ); ?></li>
@@ -576,24 +575,33 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                     </div>
                 </div>
 
-                <!-- Retry-upload progress (shown when a Retry Upload button is clicked) -->
-                <div id="retry-upload-progress" class="progress-wrap" style="display: none;">
-                    <div class="progress-label">
-                        <span><?php esc_html_e( 'Uploading...', 'backupease' ); ?></span>
-                        <div class="progress-label-end">
-                            <span id="retry-upload-timer" class="ts">00:00</span>
-                            <span class="pct">0%</span>
-                            <button type="button" class="pwp-btn-sm be-cancel-btn" style="display: none;">
-								<?php UiIcons::render( 'x' ); ?>
-								<?php esc_html_e( 'Dismiss', 'backupease' ); ?>
-                            </button>
+                <!--
+                    Upload progress stack. One card per in-flight upload, appended by
+                    BackupEase.js from the template below. Several destinations can be
+                    uploading at once, so a single shared card is not enough - the second
+                    click used to reset the first upload's bar, log and timer.
+                -->
+                <div id="backupease-upload-progress-stack"></div>
+
+                <template id="backupease-upload-card-template">
+                    <div class="progress-wrap backupease-upload-card" style="display: none;">
+                        <div class="progress-label">
+                            <span class="be-upload-card-title"><?php esc_html_e( 'Uploading...', 'backupease' ); ?></span>
+                            <div class="progress-label-end">
+                                <span class="ts be-upload-card-timer">00:00</span>
+                                <span class="pct">0%</span>
+                                <button type="button" class="pwp-btn-sm be-cancel-btn backupease-upload-cancel">
+									<?php UiIcons::render( 'x' ); ?>
+									<span class="be-upload-cancel-label"><?php esc_html_e( 'Cancel', 'backupease' ); ?></span>
+                                </button>
+                            </div>
                         </div>
+                        <div class="progress-bar-track">
+                            <div class="progress-bar-fill" style="width: 0%;"></div>
+                        </div>
+                        <div class="progress-log"></div>
                     </div>
-                    <div class="progress-bar-track">
-                        <div class="progress-bar-fill" style="width: 0%;"></div>
-                    </div>
-                    <div class="progress-log"></div>
-                </div>
+                </template>
 
             </div>
 
@@ -686,7 +694,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                         <div id="manual-gd-inline-setup" class="gd-inline-setup" style="display:none;">
                                             <div class="pwp-field-group">
                                                 <label for="manual-google-drive-client-id" class="pwp-field-label"><?php esc_html_e( 'OAuth Client ID', 'backupease' ); ?></label>
-                                                <input type="text" id="manual-google-drive-client-id" class="pwp-field-input" value="<?php echo esc_attr( $backupease_settings['google_drive_client_id'] ?? '' ); ?>" placeholder="123456789-abcdefghijk.apps.googleusercontent.com"/>
+                                                <input type="text" id="manual-google-drive-client-id" class="pwp-field-input" value="<?php echo esc_attr( $backupease_settings['google_drive_client_id'] ?? '' ); ?>" placeholder="<?php esc_attr_e( 'Your OAuth Client ID', 'backupease' ); ?>"/>
                                             </div>
                                             <div class="pwp-field-group">
                                                 <label for="manual-google-drive-client-secret" class="pwp-field-label"><?php esc_html_e( 'OAuth Client Secret', 'backupease' ); ?></label>
@@ -1665,7 +1673,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <p class="description"><?php esc_html_e( 'Controls batch sizes, AJAX delays, and chunk sizes. Use "Low" for shared hosting with strict resource limits.', 'backupease' ); ?></p>
                                         </div>
 
-                                        <div class="pwp-field-group" style="max-width: 220px;">
+                                        <div class="pwp-field-group">
                                             <div class="pwp-field-label"><?php esc_html_e( 'Max Log File Size', 'backupease' ); ?></div>
                                             <div class="field-input-row">
                                                 <input type="number" name="backupease[log_max_size_mb]" id="log-max-size-mb" value="<?php echo esc_attr( $backupease_settings['log_max_size_mb'] ?? 2 ); ?>" min="1" max="50" class="pwp-field-input"/>
@@ -1772,7 +1780,42 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									$backupease_gd_has_creds         = '' !== $backupease_gd_client_id_val && '' !== $backupease_gd_client_secret_val;
 									$backupease_gd_connected         = $backupease_gd_has_token && '' === $backupease_gd_auth_error;
 									$backupease_gd_error_state       = $backupease_gd_has_token && '' !== $backupease_gd_auth_error;
-									$backupease_gd_start_step        = ( $backupease_gd_has_creds && ! $backupease_gd_has_token ) ? 6 : 1;
+									// Jump past the Cloud Console walkthrough once credentials are
+									// stored. Both remaining unhealthy states are fixed at step 6 - no
+									// account authorized yet, or a stored token the provider rejected -
+									// and neither is helped by re-reading how to create a project.
+									$backupease_gd_start_step        = ( $backupease_gd_has_creds && ! $backupease_gd_connected ) ? 6 : 1;
+
+									// Same five-state vocabulary every Pro provider card uses, so the
+									// banner reads identically across the whole Storage tab. Only four
+									// states are reachable here: Google Drive proves itself with a live
+									// OAuth token, so "saved" (complete but unverified credentials) - the
+									// state that exists for FTP/SFTP/S3 - can never apply.
+									if ( $backupease_gd_connected ) {
+										$backupease_gd_status = [
+											'state'       => 'connected',
+											'title'       => __( 'Connected to Google Drive', 'backupease' ),
+											'description' => __( 'Backups will be uploaded to your Google Drive after each run.', 'backupease' ),
+										];
+									} elseif ( $backupease_gd_error_state ) {
+										$backupease_gd_status = [
+											'state'       => 'error',
+											'title'       => __( 'Google Drive is not working', 'backupease' ),
+											'description' => $backupease_gd_auth_error,
+										];
+									} elseif ( $backupease_gd_has_creds ) {
+										$backupease_gd_status = [
+											'state'       => 'not_connected',
+											'title'       => __( 'Not connected to Google Drive', 'backupease' ),
+											'description' => __( 'Your Client ID and Client Secret are saved, but no Google account has authorized access. Finish the setup below to sign in and grant permission.', 'backupease' ),
+										];
+									} else {
+										$backupease_gd_status = [
+											'state'       => 'unconfigured',
+											'title'       => __( 'Setup not finished', 'backupease' ),
+											'description' => __( 'Google Drive needs an OAuth Client ID and Client Secret from a Google Cloud project. The guided setup below walks through creating them.', 'backupease' ),
+										];
+									}
 									$backupease_gd_site_name         = get_bloginfo( 'name' );
 									$backupease_gd_admin_email       = get_option( 'admin_email' );
 									$backupease_gd_site_host         = wp_parse_url( home_url(), PHP_URL_HOST );
@@ -1800,64 +1843,55 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 											<?php endif; ?>
                                         </div>
                                         <div class="backupease-card-body pwp-form-card-body">
-											
-											<?php if ( $backupease_gd_connected ) : ?>
 
-                                                <div class="gd-status-connected">
-													<?php \BackupEase\UiIcons::render( 'success', 'gd-status-icon' ); ?>
-                                                    <div class="gd-status-copy">
-                                                        <strong><?php esc_html_e( 'Connected to Google Drive', 'backupease' ); ?></strong>
-                                                        <p class="description"><?php esc_html_e( 'Backups will be uploaded to your Google Drive after each run.', 'backupease' ); ?></p>
-                                                    </div>
-                                                    <div class="gd-status-actions">
-                                                        <button type="button" id="disconnect-googledrive-btn" class="pwp-btn-sm">
-															<?php \BackupEase\UiIcons::render( 'x' ); ?>
-															<?php esc_html_e( 'Disconnect', 'backupease' ); ?>
-                                                        </button>
-                                                    </div>
-                                                </div>
-											
-											<?php elseif ( $backupease_gd_error_state ) : ?>
+											<?php
+											// Shared renderer, so this card carries the same tint, glyph and
+											// layout as every Pro provider card below it in this panel.
+											//
+											// No Reconnect button here, unlike Dropbox: the wizard still
+											// renders in the error state (it is not "connected") and its
+											// step 6 already holds #connect-googledrive-btn. A second copy
+											// would duplicate an id that BackupEase.js binds directly.
+											\BackupEase\Plugin::render_provider_status_banner(
+												$backupease_gd_status,
+												function ( array $status ) {
+													if ( 'connected' !== $status['state'] && 'error' !== $status['state'] ) {
+														return;
+													}
+													?>
+                                                    <button type="button" id="disconnect-googledrive-btn" class="pwp-btn-sm">
+														<?php \BackupEase\UiIcons::render( 'x' ); ?>
+														<?php esc_html_e( 'Disconnect', 'backupease' ); ?>
+                                                    </button>
+													<?php
+												}
+											);
 
-                                                <div class="notice notice-error inline gd-status-error">
-                                                    <p>
-														<?php \BackupEase\UiIcons::render( 'warning', 'gd-status-icon' ); ?>
-                                                        <strong><?php esc_html_e( 'Google Drive Authentication Error', 'backupease' ); ?></strong>
-                                                    </p>
-                                                    <p><?php echo esc_html( $backupease_gd_auth_error ); ?></p>
-                                                    <p><?php esc_html_e( 'Click "Reconnect Google Drive" below to re-authorize. If it keeps failing, run the guided setup again.', 'backupease' ); ?></p>
-                                                    <div class="actions">
-                                                        <button type="button" id="connect-googledrive-btn" class="pwp-btn pwp-btn-primary" data-gd-client-id="<?php echo esc_attr( $backupease_gd_client_id_val ); ?>">
-															<?php echo wp_kses( \BackupEase\Icons::get( 'google-drive' ), Icons::get_allowed_svg_tags() ); ?>
-															<?php esc_html_e( 'Reconnect Google Drive', 'backupease' ); ?>
-                                                        </button>
-                                                        <button type="button" id="disconnect-googledrive-btn" class="pwp-btn pwp-btn-ghost">
-															<?php \BackupEase\UiIcons::render( 'x' ); ?>
-															<?php esc_html_e( 'Disconnect', 'backupease' ); ?>
-                                                        </button>
-                                                    </div>
-                                                </div>
-											
-											<?php else : ?>
+											// The wizard is the setup UI, so it stays visible for every
+											// unhealthy state - a rejected token is repaired by walking back
+											// to the authorize step, not by a separate error panel.
+											//
+											// is-active and the rail state are emitted here rather than left
+											// to the JS controller: it only runs on a click, so a card that
+											// opens on step 6 would otherwise render step 1.
+											if ( 'connected' !== $backupease_gd_status['state'] ) {
+												?>
 
                                                 <div class="gd-wizard-rail" aria-hidden="true">
                                                     <div class="gd-rail-track">
-                                                        <span class="gd-rail-pill is-active" data-step="1">1</span>
-                                                        <span class="gd-rail-pill" data-step="2">2</span>
-                                                        <span class="gd-rail-pill" data-step="3">3</span>
-                                                        <span class="gd-rail-pill" data-step="4">4</span>
-                                                        <span class="gd-rail-pill" data-step="5">5</span>
-                                                        <span class="gd-rail-pill" data-step="6">6</span>
+														<?php for ( $backupease_gd_pill = 1; $backupease_gd_pill <= 6; $backupease_gd_pill++ ) { ?>
+                                                            <span class="gd-rail-pill<?php echo ( $backupease_gd_pill === $backupease_gd_start_step ) ? ' is-active' : ( ( $backupease_gd_pill < $backupease_gd_start_step ) ? ' is-past' : '' ); ?>" data-step="<?php echo esc_attr( (string) $backupease_gd_pill ); ?>"><?php echo esc_html( (string) $backupease_gd_pill ); ?></span>
+														<?php } ?>
                                                     </div>
                                                     <div class="gd-rail-label">
-                                                        <span class="gd-rail-current">1</span>
+                                                        <span class="gd-rail-current"><?php echo esc_html( (string) $backupease_gd_start_step ); ?></span>
                                                         <span class="gd-rail-of"> / 6</span>
                                                     </div>
                                                 </div>
 
                                                 <div class="gd-steps">
 
-                                                    <section class="gd-step is-active" data-step="1">
+                                                    <section class="gd-step<?php echo ( 1 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="1">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 1', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Create a Google Cloud project', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body"><?php esc_html_e( 'Head over to Google Cloud Console and create a new project. This is where BackupEase gets its API access.', 'backupease' ); ?></p>
@@ -1874,7 +1908,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         </div>
                                                     </section>
 
-                                                    <section class="gd-step" data-step="2">
+                                                    <section class="gd-step<?php echo ( 2 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="2">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 2', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Enable the Google Drive API', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body"><?php esc_html_e( 'Turn on the Drive API for the project you just created so BackupEase can upload files.', 'backupease' ); ?></p>
@@ -1894,7 +1928,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         </div>
                                                     </section>
 
-                                                    <section class="gd-step" data-step="3">
+                                                    <section class="gd-step<?php echo ( 3 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="3">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 3', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Configure the OAuth consent screen', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body"><?php esc_html_e( 'Google needs a consent screen configured before it will hand out credentials. Copy the values below into the matching fields.', 'backupease' ); ?></p>
@@ -1952,7 +1986,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         </div>
                                                     </section>
 
-                                                    <section class="gd-step" data-step="4">
+                                                    <section class="gd-step<?php echo ( 4 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="4">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 4', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Create the OAuth credentials', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body"><?php esc_html_e( 'Create an OAuth 2.0 Client ID. Choose "Web application" as the type. Then paste the redirect URI below into the "Authorized redirect URIs" list.', 'backupease' ); ?></p>
@@ -1982,7 +2016,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         </div>
                                                     </section>
 
-                                                    <section class="gd-step" data-step="5">
+                                                    <section class="gd-step<?php echo ( 5 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="5">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 5', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Paste your credentials', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body gd-step-body-wizard-only"><?php esc_html_e( 'Copy the Client ID and Client Secret from Google Cloud, then click Test to verify they work.', 'backupease' ); ?></p>
@@ -2000,7 +2034,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 
                                                         <div class="pwp-field-group">
                                                             <div class="pwp-field-label"><?php esc_html_e( 'Client ID', 'backupease' ); ?></div>
-                                                            <input type="text" name="backupease[google_drive_client_id]" id="google-drive-client-id" value="<?php echo esc_attr( $backupease_gd_client_id_val ); ?>" class="pwp-field-input" placeholder="123456789-abcdefghijk.apps.googleusercontent.com" autocomplete="off" spellcheck="false"/>
+                                                            <input type="text" name="backupease[google_drive_client_id]" id="google-drive-client-id" value="<?php echo esc_attr( $backupease_gd_client_id_val ); ?>" class="pwp-field-input" placeholder="<?php esc_attr_e( 'Your OAuth Client ID', 'backupease' ); ?>" autocomplete="off" spellcheck="false"/>
                                                         </div>
 
                                                         <div class="pwp-field-group">
@@ -2039,7 +2073,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         </div>
                                                     </section>
 
-                                                    <section class="gd-step" data-step="6">
+                                                    <section class="gd-step<?php echo ( 6 === $backupease_gd_start_step ) ? ' is-active' : ''; ?>" data-step="6">
                                                         <div class="gd-step-eyebrow"><?php esc_html_e( 'Step 6', 'backupease' ); ?></div>
                                                         <h4 class="gd-step-title"><?php esc_html_e( 'Authorize BackupEase', 'backupease' ); ?></h4>
                                                         <p class="gd-step-body"><?php esc_html_e( 'You are all set. Click Connect to open Google\'s consent screen and authorize BackupEase to upload backups to your Drive.', 'backupease' ); ?></p>
@@ -2062,8 +2096,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                     </section>
 
                                                 </div>
-											
-											<?php endif; ?>
+
+												<?php
+											}
+											?>
 
                                         </div>
                                     </div>
@@ -2103,13 +2139,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <p class="description"><?php esc_html_e( 'Choose how to manage old Google Drive backups.', 'backupease' ); ?></p>
                                         </div>
 
-                                        <div class="pwp-field-group" id="retention-googledrive-count-row" style="max-width: 220px;">
+                                        <div class="pwp-field-group" id="retention-googledrive-count-row">
                                             <div class="pwp-field-label"><?php esc_html_e( 'Number of Backups to Keep', 'backupease' ); ?></div>
                                             <input type="number" name="backupease[retention_googledrive_count]" id="retention-googledrive-count" value="<?php echo esc_attr( $backupease_settings['retention_googledrive_count'] ?? 10 ); ?>" min="1" max="100" class="pwp-field-input"/>
                                             <p class="description"><?php esc_html_e( 'Keep only the most recent N backups (1-100).', 'backupease' ); ?></p>
                                         </div>
 
-                                        <div class="pwp-field-group" id="retention-googledrive-days-row" style="max-width: 220px;">
+                                        <div class="pwp-field-group" id="retention-googledrive-days-row">
                                             <div class="pwp-field-label"><?php esc_html_e( 'Maximum Age (Days)', 'backupease' ); ?></div>
                                             <input type="number" name="backupease[retention_googledrive_days]" id="retention-googledrive-days" value="<?php echo esc_attr( $backupease_settings['retention_googledrive_days'] ?? 90 ); ?>" min="1" max="365" class="pwp-field-input"/>
                                             <p class="description"><?php esc_html_e( 'Delete backups older than N days (1-365).', 'backupease' ); ?></p>
@@ -2144,13 +2180,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <p class="description"><?php esc_html_e( 'Choose how to manage old local backups.', 'backupease' ); ?></p>
                                         </div>
 
-                                        <div class="pwp-field-group" id="retention-local-count-row" style="max-width: 220px;">
+                                        <div class="pwp-field-group" id="retention-local-count-row">
                                             <div class="pwp-field-label"><?php esc_html_e( 'Number of Backups to Keep', 'backupease' ); ?></div>
                                             <input type="number" name="backupease[retention_local_count]" id="retention-local-count" value="<?php echo esc_attr( $backupease_settings['retention_local_count'] ?? 5 ); ?>" min="1" max="100" class="pwp-field-input"/>
                                             <p class="description"><?php esc_html_e( 'Keep only the most recent N backups (1-100).', 'backupease' ); ?></p>
                                         </div>
 
-                                        <div class="pwp-field-group" id="retention-local-days-row" style="max-width: 220px;">
+                                        <div class="pwp-field-group" id="retention-local-days-row">
                                             <div class="pwp-field-label"><?php esc_html_e( 'Maximum Age (Days)', 'backupease' ); ?></div>
                                             <input type="number" name="backupease[retention_local_days]" id="retention-local-days" value="<?php echo esc_attr( $backupease_settings['retention_local_days'] ?? 30 ); ?>" min="1" max="365" class="pwp-field-input"/>
                                             <p class="description"><?php esc_html_e( 'Delete backups older than N days (1-365).', 'backupease' ); ?></p>
@@ -2158,6 +2194,8 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 
                                     </div>
                                 </div>
+
+								<?php do_action( 'backupease_settings_retention_sections', $backupease_settings ); ?>
                             </div>
 
                             <!-- Notifications Panel -->

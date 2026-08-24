@@ -24,7 +24,6 @@ class GoogleDrive implements StorageInterface {
 	public function __construct() {
 		$this->api = new GoogleDriveAPI();
 
-		// Set chunk size based on aggressiveness
 		$config           = \BackupEase\BackupEngine::get_instance()->get_aggressiveness_config();
 		$this->chunk_size = $config['upload_chunk_size'] ?? 5242880;
 	}
@@ -37,7 +36,6 @@ class GoogleDrive implements StorageInterface {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	public function authenticate( array $credentials ) {
-		// Validate credentials
 		if ( empty( $credentials['client_id'] ) || empty( $credentials['client_secret'] ) ) {
 			return new WP_Error(
 				'missing_credentials',
@@ -45,7 +43,6 @@ class GoogleDrive implements StorageInterface {
 			);
 		}
 
-		// Set credentials in API
 		$this->api->set_credentials( [
 			'client_id'     => $credentials['client_id'],
 			'client_secret' => $credentials['client_secret'],
@@ -53,15 +50,12 @@ class GoogleDrive implements StorageInterface {
 			'refresh_token' => $credentials['refresh_token'] ?? '',
 		] );
 
-		// Set folder ID if provided
 		$this->folder_id = $credentials['folder_id'] ?? '';
 
-		// If we have an access token, try to verify it
 		if ( ! empty( $credentials['access_token'] ) ) {
 			$result = $this->api->get_about();
 
 			if ( is_wp_error( $result ) ) {
-				// Try refreshing the token
 				if ( ! empty( $credentials['refresh_token'] ) ) {
 					$refresh_result = $this->api->refresh_access_token();
 
@@ -69,14 +63,12 @@ class GoogleDrive implements StorageInterface {
 						return $refresh_result;
 					}
 
-					// Save new access token
 					$this->save_access_token( [
 						'access_token'  => $refresh_result['access_token'],
 						'expires_in'    => $refresh_result['expires_in'],
 						'refresh_token' => $credentials['refresh_token'],
 					] );
 
-					// Verify again
 					$result = $this->api->get_about();
 
 					if ( is_wp_error( $result ) ) {
@@ -135,7 +127,6 @@ class GoogleDrive implements StorageInterface {
 			);
 		}
 
-		// Validate path
 		if ( empty( $local_file_path ) ) {
 			\BackupEase\Logger::error( 'GoogleDrive::upload_file called with empty file path' );
 			return new WP_Error(
@@ -159,7 +150,6 @@ class GoogleDrive implements StorageInterface {
 		$file_size = filesize( $local_file_path );
 		\BackupEase\Logger::info( sprintf( 'GoogleDrive: Uploading %s (%s)', basename( $local_file_path ), size_format( $file_size ) ) );
 
-		// For small files, use simple upload
 		if ( $file_size < $this->chunk_size ) {
 			$result = $this->api->upload_simple( $local_file_path, $remote_destination, $this->folder_id );
 
@@ -175,7 +165,6 @@ class GoogleDrive implements StorageInterface {
 			];
 		}
 
-		// For large files, use resumable upload
 		return $this->resumable_upload( $local_file_path, $remote_destination, $options );
 	}
 
@@ -189,7 +178,6 @@ class GoogleDrive implements StorageInterface {
 	 * @return array|WP_Error Upload result or error
 	 */
 	private function resumable_upload( string $local_file_path, string $remote_destination, array $options = [] ) {
-		// Start upload session
 		$upload_url = $this->api->start_resumable_upload( $local_file_path, $remote_destination, $this->folder_id );
 
 		if ( is_wp_error( $upload_url ) ) {
@@ -199,9 +187,18 @@ class GoogleDrive implements StorageInterface {
 		$file_size  = filesize( $local_file_path );
 		$offset     = 0;
 		$iterations = 0;
+		$backup_id  = (int) ( $options['backup_id'] ?? 0 );
 
-		// Upload in chunks
 		while ( $offset < $file_size ) {
+			if ( Plugin::is_upload_cancelled( $backup_id, 'googledrive' ) ) {
+				\BackupEase\Logger::info( 'GoogleDrive: upload cancelled by user; abandoning resumable session' );
+
+				return new WP_Error(
+					'backupease_upload_cancelled',
+					__( 'Upload cancelled', 'backupease' )
+				);
+			}
+
 			$result = $this->api->upload_chunk( $upload_url, $local_file_path, $offset, $this->chunk_size );
 
 			if ( is_wp_error( $result ) ) {
@@ -220,7 +217,6 @@ class GoogleDrive implements StorageInterface {
 			$offset = $result['uploaded'];
 			unset( $result );
 
-			// Update progress for state file, using the slot range supplied by the caller.
 			$this->update_upload_progress(
 				$offset,
 				$file_size,
@@ -229,7 +225,6 @@ class GoogleDrive implements StorageInterface {
 				(int)   ( $options['backup_id']     ?? 0 )
 			);
 
-			// Force garbage collection every 10 chunks to reclaim memory from large uploads.
 			$iterations++;
 			if ( 0 === $iterations % 10 ) {
 				// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- prevent OOM during large file uploads
@@ -266,7 +261,6 @@ class GoogleDrive implements StorageInterface {
 			return $upload_url;
 		}
 
-		// Store session data
 		$session_id = wp_generate_uuid4();
 		$this->save_upload_session( $session_id, [
 			'upload_url'         => $upload_url,
@@ -317,12 +311,10 @@ class GoogleDrive implements StorageInterface {
 			return $result;
 		}
 
-		// Update session
 		$session['uploaded_bytes'] = $result['uploaded'];
 		$this->save_upload_session( $session_id, $session );
 
 		if ( $result['complete'] ) {
-			// Upload complete
 			$this->delete_upload_session( $session_id );
 
 			return [
@@ -462,7 +454,6 @@ class GoogleDrive implements StorageInterface {
 			return null;
 		}
 
-		// Escape characters with special meaning in Drive query strings.
 		$escaped = str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $name );
 
 		$query = "name = '" . $escaped . "' and trashed = false";
@@ -615,8 +606,9 @@ class GoogleDrive implements StorageInterface {
 	 * Update upload progress in the BackupEngine state file or a per-backup transient.
 	 *
 	 * When $backup_id > 0 (retry/on-demand upload context) the progress is written
-	 * exclusively to the `backupease_upload_progress_{backup_id}` transient so that
-	 * it never corrupts an existing backup-engine state file.
+	 * exclusively to the `backupease_upload_progress_{backup_id}_googledrive` transient
+	 * so that it never corrupts an existing backup-engine state file, and never
+	 * collides with another provider uploading the same backup in parallel.
 	 *
 	 * When $backup_id === 0 (regular backup context) the existing behaviour is preserved:
 	 * write to the BackupEngine state file + the legacy global transient.
@@ -635,13 +627,10 @@ class GoogleDrive implements StorageInterface {
 	private function update_upload_progress( int $uploaded_bytes, int $total_size, float $start_pct = 75.0, float $end_pct = 100.0, int $backup_id = 0 ): void {
 		$file_pct = $total_size > 0 ? ( $uploaded_bytes / $total_size ) * 100.0 : 0.0;
 
-		// Map this file's 0-100% into the slot's start_pct–end_pct band.
 		$upload_progress = $start_pct + ( $file_pct / 100.0 ) * ( $end_pct - $start_pct );
 
 		if ( $backup_id > 0 ) {
-			// Retry / on-demand upload: write only to the per-backup transient.
-			// Do NOT touch the BackupEngine state file (no active backup is running).
-			set_transient( 'backupease_upload_progress_' . $backup_id, [
+			set_transient( Plugin::upload_progress_key( $backup_id, 'googledrive' ), [
 				'status'   => 'uploading',
 				'progress' => round( min( 100.0, $upload_progress ), 1 ),
 				'phase'    => sprintf(
@@ -657,11 +646,9 @@ class GoogleDrive implements StorageInterface {
 			return;
 		}
 
-		// Regular backup context: update the BackupEngine state file.
 		$engine = \BackupEase\BackupEngine::get_instance();
 		$state  = $engine->get_state();
 
-		// Never go backwards and never jump more than 20 points at once.
 		$current = (float) ( $state['progress'] ?? 0 );
 		if ( $upload_progress < $current ) {
 			$upload_progress = $current;
@@ -679,7 +666,6 @@ class GoogleDrive implements StorageInterface {
 
 		$engine->save_state( $state );
 
-		// Also store in transient for backward compatibility
 		set_transient( 'backupease_upload_progress', [
 			'uploaded' => $uploaded_bytes,
 			'total'    => $total_size,
@@ -729,12 +715,10 @@ class GoogleDrive implements StorageInterface {
 	 * @return bool True if path is absolute
 	 */
 	private function is_absolute_path( string $path ): bool {
-		// Windows absolute paths: C:\ or \\
 		if ( '\\' === DIRECTORY_SEPARATOR ) {
 			return (bool) preg_match( '/^[a-zA-Z]:\\\\|^\\\\\\\\/', $path );
 		}
 
-		// Unix/Linux absolute paths: /
 		return '/' === $path[0];
 	}
 }

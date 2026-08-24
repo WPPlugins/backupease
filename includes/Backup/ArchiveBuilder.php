@@ -55,18 +55,15 @@ class ArchiveBuilder implements CompressionInterface {
 		$this->output_file = $output_file;
 		$this->exclusions  = $exclusions;
 
-		// If force_chunked is true, always use PHP chunked mode for progress tracking
 		if ( $force_chunked ) {
 			return $this->initialize_php_archive( $source_dir );
 		}
 
-		// Check if WP-CLI/system zip is available
 		$settings = \BackupEase\Plugin::get_settings();
 		if ( ! empty( $settings['wpcli_enabled'] ) && $this->is_system_zip_available() ) {
 			return $this->create_with_system_zip( $source_dir );
 		}
 
-		// Use PHP fallback
 		return $this->initialize_php_archive( $source_dir );
 	}
 
@@ -76,19 +73,16 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return bool True if available
 	 */
 	private function is_system_zip_available(): bool {
-		// proc_open is required for async execution with progress monitoring
 		if ( ! function_exists( 'proc_open' ) ) {
 			return false;
 		}
 
-		// Check common install paths first (avoids shell_exec disable_functions issues)
 		foreach ( [ '/usr/bin/zip', '/usr/local/bin/zip', '/bin/zip' ] as $path ) {
 			if ( @file_exists( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				return true;
 			}
 		}
 
-		// Fall back to shell_exec lookup
 		if ( function_exists( 'shell_exec' ) ) {
 			$output = @shell_exec( 'which zip 2>/dev/null' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			return ! empty( trim( (string) $output ) );
@@ -109,7 +103,6 @@ class ArchiveBuilder implements CompressionInterface {
 		$count = 0;
 		$source_dir = trailingslashit( $source_dir );
 
-		// Normalise exclusions for fast matching
 		$normalised_exclusions = [];
 		foreach ( $exclusions as $exclusion ) {
 			$normalised_exclusions[] = trailingslashit( $exclusion );
@@ -121,9 +114,6 @@ class ArchiveBuilder implements CompressionInterface {
 				\FilesystemIterator::SKIP_DOTS | \FilesystemIterator::UNIX_PATHS
 			);
 
-			// Prune excluded nodes during recursion: returning false for a
-			// directory stops the iterator descending into it, so excluded
-			// subtrees are never walked.
 			$filtered = new \RecursiveCallbackFilterIterator(
 				$dir_iterator,
 				static function ( $current ) use ( $normalised_exclusions ): bool {
@@ -162,11 +152,6 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	private function create_with_system_zip( string $source_dir ) {
-		// Build the definitive file list once so the zip command processes
-		// exactly the same files that were counted. Without this, zip -r does
-		// its own live directory scan and picks up temp/cache files created
-		// between the count pass and the archive pass, causing files_added_count
-		// to exceed files_total.
 		$files = $this->file_handler->get_file_list( $source_dir, $this->exclusions );
 		if ( is_wp_error( $files ) ) {
 			return $files;
@@ -175,7 +160,6 @@ class ArchiveBuilder implements CompressionInterface {
 		$file_count    = count( $files );
 		$source_prefix = trailingslashit( $source_dir );
 
-		// Write relative paths (relative to source_dir) for zip -@
 		$file_list_path  = \BackupEase\Paths::get_staging_dir() . '/system-zip-file-list.txt';
 		$relative_paths = [];
 		foreach ( $files as $absolute_path ) {
@@ -190,7 +174,6 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		// Feed the pre-built list via stdin so zip touches exactly those files
 		$command = sprintf(
 			'cd %s && zip %s -@ < %s 2>&1',
 			escapeshellarg( $source_dir ),
@@ -198,7 +181,6 @@ class ArchiveBuilder implements CompressionInterface {
 			escapeshellarg( $file_list_path )
 		);
 
-		// Get estimated size for progress monitoring
 		$estimated_size = $this->estimate_archive_size( $source_dir, $this->exclusions );
 		if ( is_wp_error( $estimated_size ) ) {
 			$estimated_size = 0;
@@ -206,7 +188,6 @@ class ArchiveBuilder implements CompressionInterface {
 
 		\BackupEase\Logger::info( sprintf( '[ZIP] %d files to archive, estimated size: %s', $file_count, size_format( $estimated_size ) ) );
 
-		// Store file count in state for frontend progress display
 		$engine = BackupEngine::get_instance();
 		$state  = $engine->get_state();
 		if ( $state ) {
@@ -216,12 +197,10 @@ class ArchiveBuilder implements CompressionInterface {
 			$engine->save_state( $state );
 		}
 
-		// Use proc_open for async execution with progress monitoring if available
 		if ( function_exists( 'proc_open' ) ) {
 			\BackupEase\Logger::info( '[ZIP] Starting system zip with proc_open' );
 			$result = $this->create_with_system_zip_async( $command, $estimated_size, $file_count );
 		} else {
-			// Fallback to synchronous execution
 			\BackupEase\Logger::info( '[ZIP] Starting system zip with shell_exec (synchronous)' );
 			$output = shell_exec( $command ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
 
@@ -241,14 +220,10 @@ class ArchiveBuilder implements CompressionInterface {
 			$result = true;
 		}
 
-		// Clean up the temp file list now that zip has finished
 		if ( file_exists( $file_list_path ) ) {
 			wp_delete_file( $file_list_path );
 		}
 
-		// Archive finished: pin the file counter to the real total so the upload phase
-		// inherits files_done === files_total. Guarded on success and on an active backup
-		// state (the standalone create-archive command has no state file).
 		if ( true === $result ) {
 			$state = $engine->get_state();
 			if ( $state && ! empty( $state['files_total'] ) ) {
@@ -287,7 +262,6 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		// Get process info for logging
 		$proc_status = proc_get_status( $proc );
 		$pid = $proc_status['pid'] ?? 'unknown';
 		\BackupEase\Logger::info( sprintf( '[ZIP] System zip process started, PID: %s', $pid ) );
@@ -303,21 +277,19 @@ class ArchiveBuilder implements CompressionInterface {
 		$last_log = 0;
 		$loop_count = 0;
 		$start_time = time();
-		$files_added_count = 0; // Count files from zip output
+		$files_added_count = 0;
 
 		while ( true ) {
 			$loop_count++;
 
-			// Check if backup has been cancelled
 			$engine = BackupEngine::get_instance();
 			$state = $engine->get_state();
 			if ( $state && ( $state['cancelled'] ?? false ) ) {
 				\BackupEase\Logger::info( '[ZIP] Cancellation requested, terminating zip process' );
-				// Terminate the zip process
-				proc_terminate( $proc, 15 ); // SIGTERM
-				usleep( 500000 ); // Wait 500ms for graceful termination
+				proc_terminate( $proc, 15 );
+				usleep( 500000 );
 				if ( proc_get_status( $proc )['running'] ) {
-					proc_terminate( $proc, 9 ); // SIGKILL if still running
+					proc_terminate( $proc, 9 );
 				}
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 				fclose( $pipes[1] );
@@ -334,31 +306,26 @@ class ArchiveBuilder implements CompressionInterface {
 			$status = proc_get_status( $proc );
 			$current_time = time();
 
-			// Read output incrementally to count files being added
 			$new_output = (string) stream_get_contents( $pipes[1] );
 			$new_error = (string) stream_get_contents( $pipes[2] );
 			$output .= $new_output;
 			$error_output .= $new_error;
 
-			// Count "adding:" lines in zip output to track actual file progress
 			if ( ! empty( $new_output ) ) {
 				$files_added_count += substr_count( $new_output, 'adding:' );
 			}
 
-			// Monitor file size for progress (if file exists)
 			$file_exists = file_exists( $this->output_file );
 			if ( $file_exists && $estimated_size > 0 ) {
 				clearstatcache( true, $this->output_file );
 				$current_size = filesize( $this->output_file );
 
-				// Update progress every 2 seconds
 				if ( $current_time - $last_update >= 2 ) {
 					$progress = min( 100, ( $current_size / $estimated_size ) * 100 );
 					$this->update_zip_progress( $progress, $current_size, $estimated_size, $files_added_count );
 					$last_update = $current_time;
 				}
 
-				// Log progress every 30 seconds for debugging
 				if ( $current_time - $last_log >= 30 ) {
 					\BackupEase\Logger::info( sprintf(
 						'[ZIP] Progress: %s / %s (%.1f%%), files: %d, loop: %d',
@@ -371,19 +338,16 @@ class ArchiveBuilder implements CompressionInterface {
 					$last_log = $current_time;
 				}
 			} elseif ( $current_time - $last_update >= 2 ) {
-				// File doesn't exist yet - use file count from output for progress
 				$state = $engine->get_state();
 				if ( $state ) {
 					$state['last_updated_at'] = $current_time;
 
-					// Update files_done based on counted files from zip output
 					if ( $files_added_count > 0 ) {
 						$state['files_done'] = min( $files_added_count, $state['files_total'] ?? $files_added_count );
 
-						// Estimate progress based on file count
 						if ( ! empty( $state['files_total'] ) && $state['files_total'] > 0 ) {
 							$progress = min( 100, ( $files_added_count / $state['files_total'] ) * 100 );
-							$state['progress'] = 35 + ( $progress * 0.40 ); // Map to 35-75% range
+							$state['progress'] = 35 + ( $progress * 0.40 );
 							$state['phase'] = sprintf(
 								/* translators: 1: files done, 2: total files */
 								__( 'Archiving files: %1$d / %2$d', 'backupease' ),
@@ -397,7 +361,6 @@ class ArchiveBuilder implements CompressionInterface {
 				}
 				$last_update = $current_time;
 
-				// Log progress every 30 seconds even without file size
 				if ( $current_time - $last_log >= 30 ) {
 					\BackupEase\Logger::info( sprintf(
 						'[ZIP] Waiting for file (files counted from output: %d), loop: %d',
@@ -413,7 +376,7 @@ class ArchiveBuilder implements CompressionInterface {
 				break;
 			}
 
-			usleep( 100000 ); // 0.1 seconds
+			usleep( 100000 );
 		}
 
 		$output .= (string) stream_get_contents( $pipes[1] );
@@ -427,12 +390,10 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$full_output = $output . $error_output;
 
-		// Log completion details
 		if ( ! empty( trim( $full_output ) ) ) {
 			\BackupEase\Logger::info( '[ZIP] Process output: ' . substr( trim( $full_output ), 0, 500 ) );
 		}
 
-		// Check if file was created
 		if ( ! file_exists( $this->output_file ) ) {
 			\BackupEase\Logger::error( '[ZIP] Archive file not created, exit code: ' . $exit_code );
 			return new WP_Error(
@@ -445,7 +406,6 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		// Log final archive size
 		clearstatcache( true, $this->output_file );
 		$final_size = filesize( $this->output_file );
 		\BackupEase\Logger::info( sprintf( '[ZIP] Archive created successfully: %s', size_format( $final_size ) ) );
@@ -467,10 +427,8 @@ class ArchiveBuilder implements CompressionInterface {
 		$engine = BackupEngine::get_instance();
 		$state  = $engine->get_state();
 
-		// Calculate actual progress within the archiving range (35-75%)
-		$zip_progress = 35 + ( $progress * 0.40 ); // Map 0-100% to 35-75% range
+		$zip_progress = 35 + ( $progress * 0.40 );
 
-		// Don't let progress jump more than 20% at once
 		if ( ! empty( $state['progress'] ) && $zip_progress > $state['progress'] + 20 ) {
 			$zip_progress = $state['progress'] + 20;
 		}
@@ -484,9 +442,6 @@ class ArchiveBuilder implements CompressionInterface {
 		);
 		$state['last_updated_at'] = time();
 
-		// files_done must track the REAL number of files zip has reported adding
-		// (parsed from its 'adding:' output). A byte-ratio estimate undershoots the
-		// real count and can move backwards; the byte ratio drives only the bar above.
 		if ( $files_added_count > 0 && ! empty( $state['files_total'] ) ) {
 			$state['files_done'] = min( $files_added_count, (int) $state['files_total'] );
 		}
@@ -502,7 +457,6 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	private function initialize_php_archive( string $source_dir ) {
-		// Check if ZipArchive is available
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
@@ -510,7 +464,6 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		// Get list of all files
 		$files = $this->file_handler->get_file_list( $source_dir, $this->exclusions );
 
 		if ( is_wp_error( $files ) ) {
@@ -527,12 +480,10 @@ class ArchiveBuilder implements CompressionInterface {
 		$this->files_to_add    = $files;
 		$this->files_processed = 0;
 
-		// Initialize byte tracking (will be populated during processing for better performance)
 		$this->file_sizes = [];
 		$this->total_bytes = 0;
 		$this->bytes_processed = 0;
 
-		// Create initial zip file
 		$zip = new ZipArchive();
 		$result = $zip->open( $this->output_file, ZipArchive::CREATE | ZipArchive::OVERWRITE );
 
@@ -590,12 +541,11 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$total_files       = count( $this->files_to_add );
 		$files_since_flush = 0;
-		$flush_interval    = 2000; // Close/reopen every 2000 files
+		$flush_interval    = 2000;
 		$last_state_update = microtime( true );
 		$memory_limit      = $this->get_memory_limit_bytes();
 
 		while ( $this->files_processed < $total_files ) {
-			// Check cancellation every 500 files
 			if ( 0 === $this->files_processed % 500 && $this->files_processed > 0 ) {
 				$fresh_state = $engine->get_state();
 				if ( $fresh_state && ( $fresh_state['cancelled'] ?? false ) ) {
@@ -607,7 +557,6 @@ class ArchiveBuilder implements CompressionInterface {
 				}
 			}
 
-			// Check memory - pause and reopen if at 85% of limit
 			$memory_usage = memory_get_usage( true );
 			if ( $memory_usage > ( $memory_limit * 0.85 ) ) {
 				\BackupEase\Logger::warning( sprintf(
@@ -645,7 +594,6 @@ class ArchiveBuilder implements CompressionInterface {
 			$this->files_processed++;
 			$files_since_flush++;
 
-			// Flush ZIP every 2000 files to write data to disk
 			if ( $files_since_flush >= $flush_interval ) {
 				$zip->close();
 				$zip    = new ZipArchive();
@@ -656,11 +604,10 @@ class ArchiveBuilder implements CompressionInterface {
 				$files_since_flush = 0;
 			}
 
-			// Update state every 3 seconds for progress polling
 			$now = microtime( true );
 			if ( $now - $last_state_update >= 3 ) {
 				$progress             = ( $this->files_processed / $total_files ) * 100;
-				$state['progress']    = 35 + (int) ( $progress * 0.4 ); // 35-75% range
+				$state['progress']    = 35 + (int) ( $progress * 0.4 );
 				$state['files_total'] = $total_files;
 				$state['files_done']  = min( $this->files_processed, $total_files );
 				$state['phase']    = sprintf(
@@ -674,7 +621,6 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 		}
 
-		// Final close
 		$close_result = $zip->close();
 		if ( false === $close_result ) {
 			return new WP_Error(
@@ -691,8 +637,6 @@ class ArchiveBuilder implements CompressionInterface {
 			) );
 		}
 
-		// Archive finished: pin the counter to the real total so the upload phase
-		// inherits files_done === files_total even if the last periodic tick was mid-run.
 		$state['files_total'] = $total_files;
 		$state['files_done']  = $total_files;
 		$state['phase']       = sprintf(
@@ -723,7 +667,6 @@ class ArchiveBuilder implements CompressionInterface {
 		$max_time   = $this->config['max_execution_time'];
 		$batch_size = $this->config['zip_batch_size'];
 
-		// Open existing zip file
 		$zip    = new ZipArchive();
 		$result = $zip->open( $this->output_file, ZipArchive::CREATE );
 
@@ -742,14 +685,11 @@ class ArchiveBuilder implements CompressionInterface {
 		$total_files = count( $this->files_to_add );
 		$memory_limit = $this->get_memory_limit_bytes();
 
-		// Add files in batches
 		while ( $this->files_processed < $total_files && $files_added < $batch_size ) {
-			// Check execution time
 			if ( microtime( true ) - $start_time >= $max_time ) {
 				break;
 			}
 
-			// Check memory usage - pause if at 85% of limit
 			$memory_usage = memory_get_usage( true );
 			if ( $memory_usage > ( $memory_limit * 0.85 ) ) {
 				\BackupEase\Logger::warning( sprintf(
@@ -767,7 +707,6 @@ class ArchiveBuilder implements CompressionInterface {
 				$files_added++;
 				$this->files_successfully_added++;
 
-				// Track bytes processed on-the-fly (lazy calculation for performance)
 				if ( file_exists( $file_path ) && is_readable( $file_path ) ) {
 					$size = @filesize( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					if ( false !== $size ) {
@@ -779,7 +718,6 @@ class ArchiveBuilder implements CompressionInterface {
 					}
 				}
 			} elseif ( count( $this->failed_files ) > 100 ) {
-				// Too many failures - abort
 				$zip->close();
 				return new WP_Error(
 					'archive_failures',
@@ -796,7 +734,6 @@ class ArchiveBuilder implements CompressionInterface {
 
 		}
 
-		// Close and save zip file - validate the result
 		$close_result = $zip->close();
 		if ( false === $close_result ) {
 			return new WP_Error(
@@ -805,10 +742,8 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		// Check if complete
 		$complete = $this->files_processed >= $total_files;
 
-		// Log warning if completed with failures
 		if ( $complete && ! empty( $this->failed_files ) ) {
 			\BackupEase\Logger::warning( sprintf(
 				'Archive complete with %d failed files out of %d total',
@@ -817,7 +752,6 @@ class ArchiveBuilder implements CompressionInterface {
 			) );
 		}
 		
-		// Calculate progress - use file count based progress (simpler and faster)
 		$progress = $total_files > 0 ? ( $this->files_processed / $total_files ) * 100 : 100;
 
 		if ( $complete ) {
@@ -1011,7 +945,6 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return array State array
 	 */
 	public function get_state(): array {
-		// Persist file list to a separate temp file
 		$file_list_path = $this->get_file_list_path();
 		if ( ! empty( $this->files_to_add ) && ! empty( $file_list_path ) ) {
 			file_put_contents( $file_list_path, wp_json_encode( $this->files_to_add ), LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
@@ -1061,7 +994,6 @@ class ArchiveBuilder implements CompressionInterface {
 		$this->exclusions        = $state['exclusions'] ?? [];
 		$this->uses_chunked_mode = true;
 
-		// Load file list from separate temp file
 		$file_list_path = $state['file_list_path'] ?? '';
 		if ( ! empty( $file_list_path ) && file_exists( $file_list_path ) ) {
 			$json = file_get_contents( $file_list_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
@@ -1071,7 +1003,6 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 		}
 
-		// Backward compatibility: fall back to inline list if present
 		if ( empty( $this->files_to_add ) && ! empty( $state['files_to_add'] ) ) {
 			$this->files_to_add = $state['files_to_add'];
 		}
@@ -1092,8 +1023,6 @@ class ArchiveBuilder implements CompressionInterface {
 			return $size;
 		}
 
-		// Zip compression typically achieves 20-30% reduction
-		// Use conservative 20% estimate
 		return (int) ( $size * 0.8 );
 	}
 
@@ -1135,7 +1064,6 @@ class ArchiveBuilder implements CompressionInterface {
 	private function safe_add_file( ZipArchive $zip, string $file_path ): bool {
 		$relative_path = Paths::relative_to_site_root( $file_path );
 
-		// Guard: file must still exist and be readable
 		if ( ! file_exists( $file_path ) || ! is_readable( $file_path ) ) {
 			$this->failed_files[] = $file_path;
 			\BackupEase\Logger::warning( 'File disappeared or unreadable during backup: ' . $file_path );
@@ -1144,7 +1072,6 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$file_size_bytes = @filesize( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
-		// Small files (<5 MB): read immediately to eliminate deferred-read race condition
 		if ( false !== $file_size_bytes && $file_size_bytes < 5 * 1024 * 1024 ) {
 			$contents = @file_get_contents( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 
@@ -1155,7 +1082,7 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 
 			$add_result = $zip->addFromString( $relative_path, $contents );
-			unset( $contents ); // Free memory immediately
+			unset( $contents );
 
 			if ( ! $add_result ) {
 				$this->failed_files[] = $file_path;
@@ -1166,7 +1093,6 @@ class ArchiveBuilder implements CompressionInterface {
 			return true;
 		}
 
-		// Large files: use deferred addFile() (existence already verified above)
 		$add_result = $zip->addFile( $file_path, $relative_path );
 
 		if ( ! $add_result ) {
@@ -1206,7 +1132,6 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 		}
 
-		// Default to 128MB if we can't parse the limit
 		return 128 * 1024 * 1024;
 	}
 }

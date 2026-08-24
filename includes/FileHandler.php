@@ -46,15 +46,12 @@ final class FileHandler {
 		
 		global $wp_filesystem;
 		
-		// Load the filesystem API if not already loaded
 		if ( ! function_exists( 'WP_Filesystem' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/file.php';
 		}
 		
-		// Try to initialize with direct method first
 		$credentials = request_filesystem_credentials( '', '', false, false, null );
 		
-		// Initialize WP_Filesystem
 		if ( ! WP_Filesystem( $credentials ) ) {
 			return new WP_Error(
 				'filesystem_init_failed',
@@ -62,7 +59,6 @@ final class FileHandler {
 			);
 		}
 		
-		// Check if filesystem is available
 		if ( ! is_object( $wp_filesystem ) ) {
 			return new WP_Error(
 				'filesystem_unavailable',
@@ -102,7 +98,6 @@ final class FileHandler {
 			return $fs;
 		}
 		
-		// Create directory if it doesn't exist
 		if ( ! $fs->is_dir( Paths::get_staging_dir() ) ) {
 			if ( ! $fs->mkdir( Paths::get_staging_dir(), FS_CHMOD_DIR ) ) {
 				return new WP_Error(
@@ -116,7 +111,6 @@ final class FileHandler {
 			}
 		}
 		
-		// Create .htaccess to block web access
 		$htaccess_file    = Paths::get_staging_dir() . '/.htaccess';
 		$htaccess_content = "# BackupEase Staging Directory - No Web Access\n";
 		$htaccess_content .= "Options -Indexes\n";
@@ -131,7 +125,6 @@ final class FileHandler {
 			$fs->put_contents( $htaccess_file, $htaccess_content, FS_CHMOD_FILE );
 		}
 		
-		// Create index.php
 		$index_file    = Paths::get_staging_dir() . '/index.php';
 		$index_content = "<?php\n// Silence is golden\n";
 		
@@ -170,10 +163,6 @@ final class FileHandler {
 			}
 		}
 		
-		// .htaccess: explicitly grant access and force download headers.
-		// Must include Require all granted + FollowSymLinks to override any parent deny
-		// rules (e.g. blocking .sql files) and to allow symlink fallback serving.
-		// Always overwrite so existing installations get the updated rules.
 		$htaccess_file    = Paths::get_downloads_dir() . '/.htaccess';
 		$htaccess_content = "# BackupEase Downloads - Temporary direct-access files\n";
 		$htaccess_content .= "Options -Indexes +FollowSymLinks\n";
@@ -191,7 +180,6 @@ final class FileHandler {
 		
 		$fs->put_contents( $htaccess_file, $htaccess_content, FS_CHMOD_FILE );
 		
-		// Silence is golden
 		$index_file    = Paths::get_downloads_dir() . '/index.php';
 		$index_content = "<?php\n// Silence is golden\n";
 		
@@ -228,16 +216,11 @@ final class FileHandler {
 		
 		$basename = basename( $file_path );
 		
-		// Check for an existing non-expired link for this file (avoids duplicates on rapid clicks)
 		$existing_url = $this->find_existing_download_link( $basename );
 		if ( null !== $existing_url ) {
 			return $existing_url;
 		}
 		
-		// Generate unguessable token (32 alphanumeric chars = 62^32 combinations).
-		// The token is used as a subdirectory rather than a filename prefix, so
-		// the served file keeps its clean name in the browser's Save dialog while
-		// the URL stays unguessable.
 		$token     = wp_generate_password( 32, false );
 		$link_dir  = Paths::get_downloads_dir() . '/' . $token;
 		$link_path = $link_dir . '/' . $basename;
@@ -249,15 +232,11 @@ final class FileHandler {
 			);
 		}
 
-		// Try hard link first (zero disk space, same inode). Guard with function_exists():
-		// shared hosts disable link()/symlink() via disable_functions, and in PHP 8+ a
-		// disabled function throws a fatal Error that @ does NOT suppress.
 		$linked = false;
 		if ( function_exists( 'link' ) ) {
 			$linked = @\link( $file_path, $link_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		}
 
-		// Fall back to symlink (works cross-filesystem)
 		if ( ! $linked && function_exists( 'symlink' ) ) {
 			$linked = @\symlink( $file_path, $link_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		}
@@ -270,7 +249,6 @@ final class FileHandler {
 			);
 		}
 
-		// Store for cleanup tracking (1 hour expiry)
 		set_transient( 'backupease_dl_' . $token, $link_path, HOUR_IN_SECONDS );
 
 		return Paths::get_downloads_url() . '/' . $token . '/' . $basename;
@@ -302,7 +280,6 @@ final class FileHandler {
 				continue;
 			}
 
-			// Links now live at downloads/{token}/{basename}; look one level down.
 			$candidate = Paths::get_downloads_dir() . '/' . $item . '/' . $basename;
 			if ( is_file( $candidate ) ) {
 				$age = $now - (int) @filemtime( $candidate ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -351,7 +328,6 @@ final class FileHandler {
 			}
 
 			if ( is_dir( $item_path ) ) {
-				// Token directory holding a single link - remove the link(s) then the dir.
 				foreach ( (array) @scandir( $item_path ) as $inner ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					if ( '.' !== $inner && '..' !== $inner ) {
 						@unlink( $item_path . '/' . $inner ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.unlink_unlink
@@ -359,7 +335,6 @@ final class FileHandler {
 				}
 				@rmdir( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
 			} else {
-				// Legacy flat {token}-{basename} link from before the subdirectory layout.
 				@unlink( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.unlink_unlink
 			}
 		}
@@ -394,7 +369,6 @@ final class FileHandler {
 				continue;
 			}
 			
-			// Use native unlink for symlinks, WP_Filesystem for regular files
 			if ( is_link( $item_path ) ) {
 				@unlink( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.unlink_unlink
 			} elseif ( 'd' === $item['type'] ) {
@@ -421,10 +395,8 @@ final class FileHandler {
 	 * @return int|WP_Error Total size in bytes or error
 	 */
 	public function get_directory_size( string $path, array $exclusions = [], bool $force = false ) {
-		// Generate cache key based on path and exclusions
 		$cache_key = 'backupease_dir_size_' . md5( $path . wp_json_encode( $exclusions ) );
 		
-		// Try to get from cache if not forcing recalculation
 		if ( ! $force ) {
 			$cached_size = get_transient( $cache_key );
 			if ( false !== $cached_size ) {
@@ -432,7 +404,6 @@ final class FileHandler {
 			}
 		}
 		
-		// Validate directory
 		if ( ! is_dir( $path ) || ! is_readable( $path ) ) {
 			return new WP_Error(
 				'invalid_directory',
@@ -444,10 +415,8 @@ final class FileHandler {
 			);
 		}
 		
-		// Calculate size
 		$size = $this->calculate_directory_size( $path, $exclusions );
 		
-		// Cache for 1 hour
 		set_transient( $cache_key, $size, HOUR_IN_SECONDS );
 		
 		return $size;
@@ -464,15 +433,12 @@ final class FileHandler {
 	private function calculate_directory_size( string $path, array $exclusions = [] ): int {
 		$size = 0;
 		
-		// Normalize path
 		$path = trailingslashit( $path );
 		
-		// Check if path should be excluded
 		if ( $this->is_path_excluded( $path, $exclusions ) ) {
 			return 0;
 		}
 		
-		// Use native PHP scandir for better performance
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		$items = @scandir( $path );
 		
@@ -481,23 +447,19 @@ final class FileHandler {
 		}
 		
 		foreach ( $items as $item ) {
-			// Skip . and ..
 			if ( '.' === $item || '..' === $item ) {
 				continue;
 			}
 			
 			$item_path = $path . $item;
 			
-			// Check if item should be excluded
 			if ( $this->is_path_excluded( $item_path, $exclusions ) ) {
 				continue;
 			}
 			
 			if ( is_dir( $item_path ) ) {
-				// Recursively calculate subdirectory size
 				$size += $this->calculate_directory_size( $item_path, $exclusions );
 			} else {
-				// Add file size using native filesize()
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				$file_size = @filesize( $item_path );
 				if ( false !== $file_size ) {
@@ -518,10 +480,8 @@ final class FileHandler {
 	 * @return bool True if excluded, false otherwise
 	 */
 	private function is_path_excluded( string $path, array $exclusions ): bool {
-		// Normalize path to relative
 		$relative_path = Paths::relative_to_site_root( $path );
 		
-		// Check each exclusion pattern (boundary-aware: exact match or true subpath)
 		$rel = untrailingslashit( $relative_path );
 		foreach ( $exclusions as $exclusion ) {
 			$exclusion = untrailingslashit( ltrim( $exclusion, '/\\' ) );
@@ -548,7 +508,6 @@ final class FileHandler {
 	public function get_database_size( bool $force = false ) {
 		$cache_key = 'backupease_db_size';
 		
-		// Try to get from cache if not forcing recalculation
 		if ( ! $force ) {
 			$cached_size = get_transient( $cache_key );
 			if ( false !== $cached_size ) {
@@ -558,11 +517,9 @@ final class FileHandler {
 		
 		global $wpdb;
 		
-		// Get excluded tables to calculate accurate size
 		$excluded_tables = Plugin::get_settings( 'excluded_tables' );
 		
 		if ( ! empty( $excluded_tables ) && is_array( $excluded_tables ) ) {
-			// Build WHERE clause to exclude specific tables
 			$placeholders = implode( ',', array_fill( 0, count( $excluded_tables ), '%s' ) );
 			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $placeholders contains only %s format specifiers
 			$query = $wpdb->prepare(
@@ -574,7 +531,6 @@ final class FileHandler {
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		} else {
-			// No exclusions - get all tables
 			$query = $wpdb->prepare(
 				'SELECT SUM(data_length + index_length) as size FROM information_schema.TABLES WHERE table_schema = %s',
 				DB_NAME
@@ -591,7 +547,6 @@ final class FileHandler {
 			);
 		}
 		
-		// Cache for 1 hour
 		set_transient( $cache_key, (int) $size, HOUR_IN_SECONDS );
 		
 		return (int) $size;
@@ -610,15 +565,12 @@ final class FileHandler {
 			return $fs;
 		}
 		
-		// Get free disk space
 		$free_space = disk_free_space( Paths::get_staging_dir() );
 		
 		if ( false === $free_space ) {
-			// If we can't determine free space, allow the operation but warn
 			return true;
 		}
 		
-		// Add 10% buffer for safety
 		$required_with_buffer = $required_bytes * 1.1;
 		
 		if ( $free_space < $required_with_buffer ) {
@@ -653,7 +605,6 @@ final class FileHandler {
 			return true;
 		}
 		
-		// Get all files in staging directory
 		$list = $fs->dirlist( Paths::get_staging_dir(), false, false );
 		
 		if ( ! is_array( $list ) ) {
@@ -663,7 +614,6 @@ final class FileHandler {
 		foreach ( $list as $item ) {
 			$item_path = trailingslashit( Paths::get_staging_dir() ) . $item['name'];
 			
-			// Skip security files unless removing all
 			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php' ], true ) ) {
 				continue;
 			}
@@ -675,7 +625,6 @@ final class FileHandler {
 			}
 		}
 		
-		// Remove directory itself if requested
 		if ( $remove_all ) {
 			$fs->rmdir( Paths::get_staging_dir(), true );
 		}
@@ -699,13 +648,8 @@ final class FileHandler {
 		}
 		
 		if ( $append ) {
-			// Use native FILE_APPEND to avoid O(n²) read-rewrite and prevent silent
-			// truncation when get_contents() fails on large files (e.g. growing SQL dumps).
 			$result = file_put_contents( $file_path, $content, FILE_APPEND | LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 
-			// file_put_contents() returns the number of bytes written. A short write
-			// (e.g. disk full) returns a positive count smaller than the payload - treat
-			// that as a failure so a partially-appended SQL dump is not reported as OK.
 			if ( false === $result || strlen( $content ) !== $result ) {
 				return new WP_Error(
 					'write_failed',
@@ -790,7 +734,7 @@ final class FileHandler {
 		}
 		
 		if ( ! $fs->exists( $file_path ) ) {
-			return true; // Already deleted
+			return true;
 		}
 		
 		$result = $fs->delete( $file_path );
@@ -913,7 +857,6 @@ final class FileHandler {
 		try {
 			$this->scan_directory( $directory, $files, $exclusions );
 		} catch ( \RuntimeException $e ) {
-			// Raised by scan_directory() when a cancel request is detected mid-scan.
 			return new WP_Error( 'archive_cancelled', __( 'Backup cancelled by user', 'backupease' ) );
 		}
 
@@ -937,7 +880,6 @@ final class FileHandler {
 	private function scan_directory( string $directory, array &$files, array $exclusions = [] ): void {
 		$directory = trailingslashit( $directory );
 
-		// Normalise exclusions once for fast matching
 		$normalised_exclusions = [];
 		foreach ( $exclusions as $exclusion ) {
 			$normalised_exclusions[] = trailingslashit( $exclusion );
@@ -949,9 +891,6 @@ final class FileHandler {
 				\FilesystemIterator::SKIP_DOTS | \FilesystemIterator::UNIX_PATHS
 			);
 
-			// Prune excluded nodes during recursion: returning false for a
-			// directory stops the iterator descending into it, so excluded
-			// subtrees are never walked.
 			$filtered = new \RecursiveCallbackFilterIterator(
 				$dir_iterator,
 				static function ( $current ) use ( $normalised_exclusions ): bool {
@@ -972,20 +911,15 @@ final class FileHandler {
 
 			$scanned = 0;
 			foreach ( $iterator as $item ) {
-				// Only add files, not directories
 				if ( $item->isFile() ) {
 					$files[] = $item->getPathname();
 				}
 
-				// Enumerating a large site can take minutes. Honour a cancel
-				// request during the walk by checking the flag every 2000 nodes
-				// and aborting immediately instead of finishing the whole scan.
 				if ( 0 === ( ++$scanned % 2000 ) && BackupEngine::get_instance()->is_cancelled() ) {
 					throw new \RuntimeException( 'backupease_cancelled' );
 				}
 			}
 		} catch ( \UnexpectedValueException $e ) {
-			// Permission denied or unreadable directory - skip silently
 			Logger::warning( 'Directory scan error: ' . $e->getMessage() );
 		}
 	}
@@ -998,7 +932,6 @@ final class FileHandler {
 	public function clear_size_cache(): void {
 		global $wpdb;
 		
-		// Delete all size-related transients
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			"DELETE FROM {$wpdb->options}

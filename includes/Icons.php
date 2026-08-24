@@ -67,7 +67,6 @@ class Icons {
 
 		$class = 'provider-icon provider-icon--' . sanitize_html_class( $slug );
 
-		// Rewrite the opening <svg> tag: strip width/height/class, inject ours.
 		$svg = preg_replace_callback(
 			'/<svg\b([^>]*)>/i',
 			static function ( array $m ) use ( $class ): string {

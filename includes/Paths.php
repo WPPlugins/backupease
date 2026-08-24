@@ -27,8 +27,15 @@ final class Paths {
 	 * Returns an array with both the absolute path ('basedir') and the
 	 * public URL ('baseurl') of <uploads>/backupease/.
 	 *
+	 * The path is normalized to forward slashes. This is load-bearing on
+	 * Windows, where the uploads basedir inherits ABSPATH's backslashes: every
+	 * backup file path is built from this directory and ends up in post meta,
+	 * and update_post_meta() runs wp_unslash() on its value, which strips the
+	 * backslashes and silently corrupts every stored file reference. The URL is
+	 * left alone - it is a URL, not a path.
+	 *
 	 * @return array {
-	 *     @type string $basedir Absolute path, no trailing slash.
+	 *     @type string $basedir Absolute path, forward slashes, no trailing slash.
 	 *     @type string $baseurl Public URL, no trailing slash.
 	 * }
 	 */
@@ -36,7 +43,7 @@ final class Paths {
 		$uploads = wp_upload_dir( null, false );
 
 		return [
-			'basedir' => untrailingslashit( $uploads['basedir'] ) . '/backupease',
+			'basedir' => wp_normalize_path( untrailingslashit( $uploads['basedir'] ) . '/backupease' ),
 			'baseurl' => untrailingslashit( $uploads['baseurl'] ) . '/backupease',
 		];
 	}
@@ -61,21 +68,26 @@ final class Paths {
 	 * directly can trip open_basedir. Re-anchor any path that isn't already
 	 * inside the current staging directory, by filename.
 	 *
+	 * Both sides of the prefix check are normalized to forward slashes.
+	 * Normalizing only the stored path (as this did) made the check dead code on
+	 * Windows, where the staging dir carried backslashes and could never be a
+	 * prefix of anything - every path fell through to the basename re-anchor.
+	 *
 	 * @param string $stored_path Absolute path as read from post meta.
 	 *
-	 * @return string Absolute path usable in the current environment, or ''
-	 *                if $stored_path is empty.
+	 * @return string Absolute path usable in the current environment, forward
+	 *                slashes, or '' if $stored_path is empty.
 	 */
 	public static function resolve_backup_file_path( string $stored_path ): string {
 		if ( '' === $stored_path ) {
 			return '';
 		}
 
-		$staging_dir = trailingslashit( self::get_staging_dir() );
-		$normalized  = str_replace( '\\', '/', $stored_path );
+		$staging_dir = wp_normalize_path( trailingslashit( self::get_staging_dir() ) );
+		$normalized  = wp_normalize_path( $stored_path );
 
 		if ( 0 === strpos( $normalized, $staging_dir ) ) {
-			return $stored_path;
+			return $normalized;
 		}
 
 		return $staging_dir . wp_basename( $stored_path );
@@ -128,8 +140,6 @@ final class Paths {
 			}
 		}
 
-		// Fallback: ABSPATH is the only canonical reference to the WP root
-		// available outside of admin context (e.g. WP-CLI, REST, cron).
 		return ABSPATH; // phpcs:ignore WordPress.PHP.DiscouragedConstants
 	}
 
@@ -184,19 +194,12 @@ final class Paths {
 	 * @return string Path relative to the site root, without leading slash.
 	 */
 	public static function relative_to_site_root( string $absolute_path ): string {
-		// Force forward slashes and drop any trailing slash so prefix checks
-		// behave identically on every OS and regardless of how the path was
-		// produced (get_home_path() forces '/'; callers may pass mixed slashes).
 		$normalize = static function ( string $path ): string {
 			return rtrim( str_replace( '\\', '/', $path ), '/' );
 		};
 
 		$target = $normalize( $absolute_path );
 
-		// Test every known site-root reference and use the first that is an
-		// actual prefix of the target. A single reference is not reliable: the
-		// home path and the uploads basedir can resolve through different
-		// symlinks, so str_replace against one of them may strip nothing.
 		$candidates = [ self::get_site_root(), ABSPATH ]; // phpcs:ignore WordPress.PHP.DiscouragedConstants
 
 		foreach ( $candidates as $root ) {
@@ -215,17 +218,11 @@ final class Paths {
 			}
 		}
 
-		// Fallback: if no root matched but the path lives under wp-content
-		// (true for the uploads basedir and every exclusion candidate),
-		// collapse to a wp-content-relative path instead of returning an
-		// absolute one.
 		$pos = strpos( $target, '/wp-content/' );
 		if ( false !== $pos ) {
 			return ltrim( substr( $target, $pos + 1 ), '/' );
 		}
 
-		// Nothing matched - strip the leading slash rather than emit a
-		// half-mangled value.
 		return ltrim( $target, '/' );
 	}
 }

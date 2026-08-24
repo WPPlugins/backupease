@@ -10,6 +10,8 @@ defined( 'ABSPATH' ) || exit;
  * Lightweight implementation using WordPress HTTP API
  */
 class GoogleDriveAPI {
+	use HttpRetry;
+
 	private const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 	private const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 	private const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
@@ -84,7 +86,8 @@ class GoogleDriveAPI {
 			);
 		}
 
-		$response = wp_remote_post( self::TOKEN_URL, [
+		$response = $this->request_with_retry( self::TOKEN_URL, [
+			'method' => 'POST',
 			'body' => [
 				'refresh_token' => $this->refresh_token,
 				'client_id' => $this->client_id,
@@ -108,7 +111,6 @@ class GoogleDriveAPI {
 			);
 		}
 
-		// Update access token
 		$this->access_token = $data['access_token'];
 
 		return $data;
@@ -155,7 +157,8 @@ class GoogleDriveAPI {
 	 * @return array|WP_Error User info or error
 	 */
 	public function get_about() {
-		$response = wp_remote_get( self::ABOUT_URL . '?fields=user,storageQuota', [
+		$response = $this->request_with_retry( self::ABOUT_URL . '?fields=user,storageQuota', [
+			'method' => 'GET',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
 			],
@@ -167,6 +170,14 @@ class GoogleDriveAPI {
 
 	/**
 	 * Upload file (simple upload for files < 5MB)
+	 *
+	 * Deliberately does NOT use request_with_retry(). Every other call in this
+	 * class is safe to replay, but a multipart files.create is not: Drive has no
+	 * overwrite-by-name, so each call creates a brand new file. If a request
+	 * committed and then the response was lost, retrying would leave a duplicate
+	 * that this plugin never records and retention never deletes - a silent
+	 * storage leak. Failing loudly is the better trade here. Routing small files
+	 * through the resumable path instead would make retries safe for them too.
 	 *
 	 * @param string $file_path Local file path
 	 * @param string $file_name Remote file name
@@ -239,7 +250,6 @@ class GoogleDriveAPI {
 			$metadata['parents'] = [ $folder_id ];
 		}
 
-		// Get MIME type, fallback to application/octet-stream
 		if ( function_exists( 'mime_content_type' ) ) {
 			$mime_type = mime_content_type( $file_path );
 			if ( false === $mime_type ) {
@@ -249,7 +259,8 @@ class GoogleDriveAPI {
 			$mime_type = 'application/octet-stream';
 		}
 
-		$response = wp_remote_post( self::UPLOAD_URL . '?uploadType=resumable&fields=id,name,size,createdTime', [
+		$response = $this->request_with_retry( self::UPLOAD_URL . '?uploadType=resumable&fields=id,name,size,createdTime', [
+			'method' => 'POST',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
 				'Content-Type' => 'application/json; charset=UTF-8',
@@ -307,11 +318,10 @@ class GoogleDriveAPI {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $handle );
 
-		// Capture the length before freeing $chunk; it is needed again in the 308 fallback below.
 		$chunk_length = strlen( $chunk );
 		$chunk_end    = min( $offset + $chunk_size - 1, $file_size - 1 );
 
-		$response = wp_remote_request( $upload_url, [
+		$response = $this->request_with_retry( $upload_url, [
 			'method'  => 'PUT',
 			'headers' => [
 				'Content-Length' => $chunk_length,
@@ -321,7 +331,6 @@ class GoogleDriveAPI {
 			'timeout' => 300,
 		] );
 
-		// Free the chunk buffer immediately - wp_remote_request already has its own copy.
 		unset( $chunk );
 
 		if ( is_wp_error( $response ) ) {
@@ -330,7 +339,6 @@ class GoogleDriveAPI {
 
 		$status_code = wp_remote_retrieve_response_code( $response );
 
-		// 308 = Resume Incomplete
 		if ( 308 === $status_code ) {
 			$range = wp_remote_retrieve_header( $response, 'range' );
 			preg_match( '/bytes=0-(\d+)/', $range, $matches );
@@ -344,7 +352,6 @@ class GoogleDriveAPI {
 			];
 		}
 
-		// 200 or 201 = Complete
 		if ( 200 === $status_code || 201 === $status_code ) {
 			$body = wp_remote_retrieve_body( $response );
 			$data = json_decode( $body, true );
@@ -358,7 +365,6 @@ class GoogleDriveAPI {
 			];
 		}
 
-		// Error
 		$body = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
 
@@ -376,7 +382,8 @@ class GoogleDriveAPI {
 	 * @return string|WP_Error File content or error
 	 */
 	public function download_file( string $file_id ) {
-		$response = wp_remote_get( self::FILES_URL . '/' . $file_id . '?alt=media', [
+		$response = $this->request_with_retry( self::FILES_URL . '/' . $file_id . '?alt=media', [
+			'method' => 'GET',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
 			],
@@ -410,7 +417,7 @@ class GoogleDriveAPI {
 	 * @return bool|WP_Error True on success, error on failure
 	 */
 	public function delete_file( string $file_id ) {
-		$response = wp_remote_request( self::FILES_URL . '/' . $file_id, [
+		$response = $this->request_with_retry( self::FILES_URL . '/' . $file_id, [
 			'method' => 'DELETE',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
@@ -429,8 +436,6 @@ class GoogleDriveAPI {
 			$data    = json_decode( $body, true );
 			$message = $data['error']['message'] ?? __( 'Delete failed', 'backupease' );
 
-			// 404 Not Found / 410 Gone - file is already absent from Google Drive,
-			// callers can treat this as a successful deletion.
 			if ( 404 === $status_code || 410 === $status_code ) {
 				return new WP_Error( 'not_found', $message, [ 'status' => $status_code ] );
 			}
@@ -459,7 +464,8 @@ class GoogleDriveAPI {
 		$args = wp_parse_args( $args, $defaults );
 		$query = http_build_query( $args );
 
-		$response = wp_remote_get( self::FILES_URL . '?' . $query, [
+		$response = $this->request_with_retry( self::FILES_URL . '?' . $query, [
+			'method' => 'GET',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
 			],
@@ -477,7 +483,8 @@ class GoogleDriveAPI {
 	 * @return array|WP_Error File metadata or error
 	 */
 	public function get_file_metadata( string $file_id ) {
-		$response = wp_remote_get( self::FILES_URL . '/' . $file_id . '?fields=id,name,size,createdTime,modifiedTime,mimeType,md5Checksum', [
+		$response = $this->request_with_retry( self::FILES_URL . '/' . $file_id . '?fields=id,name,size,createdTime,modifiedTime,mimeType,md5Checksum', [
+			'method' => 'GET',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,
 			],

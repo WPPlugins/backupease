@@ -129,8 +129,6 @@ class ServerCapabilities {
 	public static function get_wp_cli_candidates(): array {
 		$candidates = [];
 
-		// `which` is POSIX-only, and the redirect syntax would create a stray "nul"
-		// file under cmd.exe.
 		$is_windows = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
 
 		if ( ! $is_windows && self::function_available( 'shell_exec' ) ) {
@@ -149,8 +147,6 @@ class ServerCapabilities {
 			'/usr/local/wp-cli/wp',
 		];
 
-		// getenv() returns false under some FPM pools; guard so we do not probe a
-		// bogus "/.local/bin/wp".
 		$home = untrailingslashit( (string) getenv( 'HOME' ) );
 		if ( '' !== $home ) {
 			$common_paths[] = $home . '/.local/bin/wp';
@@ -256,7 +252,6 @@ class ServerCapabilities {
 
 		return [
 			'functions'               => $functions,
-			// WP-CLI's `wp db export` uses exec() - it fails if exec() is disabled.
 			'wpcli_db_dump_supported' => $functions['exec'],
 			'detected_at'             => time(),
 		];

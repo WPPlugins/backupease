@@ -72,7 +72,6 @@ final class Logger {
 
 		$entry = sprintf( "[%s] [%s] %s\n", wp_date( 'Y-m-d H:i:s' ), $level, $message );
 
-		// Ensure staging dir exists
 		$dir = dirname( $this->log_file );
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
@@ -151,7 +150,6 @@ final class Logger {
 			return '';
 		}
 
-		// If we started mid-file, trim to the first complete line
 		if ( $offset > 0 ) {
 			$newline_pos = strpos( $content, "\n" );
 			if ( false !== $newline_pos ) {
