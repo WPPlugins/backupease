@@ -135,7 +135,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
     <div class="backupease-header pwp-header">
         <div class="backupease-header-content">
             <div class="backupease-logo pwp-brand">
-                <img src="<?php echo esc_url( BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png?ver=' . filemtime( BACKUPEASE_DIR . 'assets/img/backupease-logo.png' ) ); ?>" alt="<?php echo esc_attr( BACKUPEASE_NAME ); ?>"/>
+                <img src="<?php echo esc_url( BACKUPEASE_PLUGIN_URL . 'assets/img/backupease-logo.png?ver=' . \BackupEase\Plugin::asset_version( 'assets/img/backupease-logo.png' ) ); ?>" alt="<?php echo esc_attr( BACKUPEASE_NAME ); ?>"/>
                 <h1><?php echo esc_html( BACKUPEASE_NAME ); ?></h1>
                 <span class="backupease-version pwp-version">v<?php echo esc_html( BACKUPEASE_VERSION ); ?></span>
             </div>
@@ -347,7 +347,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                 </div>
 
                 <div class="backupease-section">
-                    <div class="backupease-card pwp-table-wrap">
+                    <div class="backupease-card">
                         <div class="pwp-table-header">
                             <div class="pwp-section-title">
 								<?php UiIcons::render( 'clock' ); ?>
@@ -394,8 +394,8 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <tr>
                                                 <td>
                                                     <div class="cell-datetime">
-                                                        <div class="date"><?php echo esc_html( date_i18n( get_option( 'date_format' ), strtotime( $backupease_backup['completed_at'] ) ) ); ?></div>
-                                                        <div class="time"><?php echo esc_html( date_i18n( get_option( 'time_format' ), strtotime( $backupease_backup['completed_at'] ) ) ); ?></div>
+                                                        <div class="date"><?php echo esc_html( ! empty( $backupease_backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backupease_backup['completed_at'] ) ) : '-' ); ?></div>
+                                                        <div class="time"><?php echo esc_html( ! empty( $backupease_backup['completed_at'] ) ? date_i18n( get_option( 'time_format' ), strtotime( $backupease_backup['completed_at'] ) ) : '' ); ?></div>
                                                     </div>
 													<?php if ( ! empty( $backupease_backup['label'] ) ) { ?>
                                                         <div class="backup-label-badge"><?php echo esc_html( $backupease_backup['label'] ); ?></div>
@@ -463,7 +463,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 														<?php } ?>
 														<?php if ( $backupease_backup['zip_exists'] ) { ?>
                                                             <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
-																<?php UiIcons::render( 'archive' ); ?>
+																<?php UiIcons::render( 'download' ); ?>
 																<?php esc_html_e( 'ZIP', 'backupease' ); ?>
                                                             </a>
 														<?php } ?>
@@ -879,7 +879,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                 <div class="summary-row">
                                     <span class="sk"><?php esc_html_e( 'Last backup', 'backupease' ); ?></span>
                                     <span class="sv">
-										<?php echo esc_html( date_i18n( get_option( 'date_format' ) . ', ' . get_option( 'time_format' ), strtotime( $backupease_last_backup_for_summary['completed_at'] ) ) ); ?>
+										<?php echo esc_html( ! empty( $backupease_last_backup_for_summary['completed_at'] ) ? date_i18n( get_option( 'date_format' ) . ', ' . get_option( 'time_format' ), strtotime( $backupease_last_backup_for_summary['completed_at'] ) ) : '-' ); ?>
 									</span>
                                 </div>
                                 <div class="summary-row">
@@ -1155,6 +1155,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 												<?php
 												$backupease_is_gd      = ( 'googledrive' === $backupease_storage_slug );
 												$backupease_disabled   = $backupease_is_gd && ! $backupease_google_drive_connected;
+												// Let add-ons (Pro) grey out their own destinations - e.g. OneDrive/Dropbox
+												// before they are connected, FTP/SFTP/S3 before their credentials validate -
+												// without this plugin having to know their slugs.
+												$backupease_disabled   = (bool) apply_filters( 'backupease_storage_destination_needs_setup', $backupease_disabled, $backupease_storage_slug, $backupease_settings );
 												$backupease_label_text = $backupease_storage_labels[ $backupease_storage_slug ] ?? ucfirst( $backupease_storage_slug );
 												$backupease_icon_slug  = ( 'googledrive' === $backupease_storage_slug ) ? 'google-drive' : $backupease_storage_slug;
 												$backupease_is_default = ( 'local' === $backupease_storage_slug );
@@ -1342,7 +1346,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 								
 								$backupease_cron_php  = \BackupEase\Plugin::resolve_php_cli_binary();
 								$backupease_cron_wp   = ! empty( $backupease_settings['wpcli_path'] ) ? (string) $backupease_settings['wpcli_path'] : 'wp';
-								$backupease_cron_path = untrailingslashit( ABSPATH );
+								$backupease_cron_path = untrailingslashit( \BackupEase\Paths::get_site_root() );
 								
 								$backupease_cron_command = ( '' !== $backupease_cron_php ? $backupease_cron_php . ' ' : '' )
 								                           . $backupease_cron_wp
@@ -1763,8 +1767,16 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                     <input type="checkbox" id="storage-googledrive" name="backupease[storage_googledrive]" value="1" data-show-section="#googledrive-retention-settings" style="display: none;" <?php checked( $backupease_settings['storage_googledrive'] ?? false, true ); ?> />
                                                 </div>
 												<?php do_action( 'backupease_settings_storage_destinations', $backupease_settings ); ?>
+												<?php
+												if ( ! Plugin::is_pro_active() ) {
+													Plugin::render_locked_storage_destinations();
+												}
+												?>
                                             </div>
                                             <p class="description"><?php esc_html_e( 'Select one or more storage destinations for your backups. You can store backups in multiple locations simultaneously.', 'backupease' ); ?></p>
+											<?php if ( ! Plugin::is_pro_active() ) { ?>
+                                                <p class="description"><?php esc_html_e( 'FTP, SFTP, OneDrive, Dropbox and S3-compatible destinations are part of BackupEase Pro.', 'backupease' ); ?></p>
+											<?php } ?>
                                         </div>
                                     </div>
                                 </div>
@@ -1831,7 +1843,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 												<?php echo wp_kses( \BackupEase\Icons::get( 'google-drive' ), Icons::get_allowed_svg_tags() ); ?>
                                                 <h3><?php esc_html_e( 'Google Drive Settings', 'backupease' ); ?></h3>
                                             </div>
-											<?php if ( ! $backupease_gd_connected ) : ?>
+											<?php if ( ! $backupease_gd_connected ) { ?>
                                                 <button type="button" class="gd-mode-toggle" data-target="advanced">
 													<?php \BackupEase\UiIcons::render( 'settings' ); ?>
 													<?php esc_html_e( 'Skip to advanced form', 'backupease' ); ?>
@@ -1840,7 +1852,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 													<?php \BackupEase\UiIcons::render( 'chevron-l' ); ?>
 													<?php esc_html_e( 'Return to guided setup', 'backupease' ); ?>
                                                 </button>
-											<?php endif; ?>
+											<?php } ?>
                                         </div>
                                         <div class="backupease-card-body pwp-form-card-body">
 
@@ -1857,6 +1869,14 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 												function ( array $status ) {
 													if ( 'connected' !== $status['state'] && 'error' !== $status['state'] ) {
 														return;
+													}
+													if ( 'connected' === $status['state'] ) {
+														?>
+                                                    <button type="button" class="pwp-btn-sm gd-settings-toggle" aria-expanded="false" aria-controls="googledrive-connected-settings-panel">
+														<?php \BackupEase\UiIcons::render( 'settings' ); ?>
+														<?php esc_html_e( 'Settings', 'backupease' ); ?>
+                                                    </button>
+														<?php
 													}
 													?>
                                                     <button type="button" id="disconnect-googledrive-btn" class="pwp-btn-sm">
@@ -1937,7 +1957,11 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 															<?php esc_html_e( 'Open Consent Screen Config', 'backupease' ); ?>
                                                         </a>
 
-                                                        <p class="gd-step-tip"><?php esc_html_e( 'You do not need to publish your app. Keeping it in "Testing" mode is perfectly fine - just add your Google account email as a test user when prompted.', 'backupease' ); ?></p>
+                                                        <p class="gd-step-tip gd-step-tip--warn"><strong><?php esc_html_e( 'Important: publish your app.', 'backupease' ); ?></strong> <?php esc_html_e( 'While the app is in "Testing" mode, Google disconnects it every 7 days and your backups stop uploading. On the consent screen page, open Audience and click "Publish app" so the status reads "In production". BackupEase only asks for permission to manage the files it creates, so Google does not require a review for this.', 'backupease' ); ?></p>
+                                                        <a class="pwp-btn-sm gd-step-cta" href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">
+															<?php \BackupEase\UiIcons::render( 'upload' ); ?>
+															<?php esc_html_e( 'Open Audience Page', 'backupease' ); ?>
+                                                        </a>
 
                                                         <div class="gd-copy-list">
                                                             <div class="gd-copy-row">
@@ -2098,13 +2122,31 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </div>
 
 												<?php
+											} else {
+												?>
+
+                                                <div id="googledrive-connected-settings-panel" class="gd-settings-panel" hidden>
+                                                    <div class="pwp-field-group gd-folder-id-group">
+                                                        <div class="pwp-field-label">
+															<?php esc_html_e( 'Folder ID (Optional)', 'backupease' ); ?>
+                                                            <button type="button" class="gd-help-tooltip" aria-label="<?php esc_attr_e( 'What is a folder ID?', 'backupease' ); ?>">
+																<?php \BackupEase\UiIcons::render( 'help' ); ?>
+                                                                <span class="gd-tooltip" role="tooltip"><?php esc_html_e( 'Open the target folder in Google Drive and copy the ID from the URL after /folders/. Leave empty to store backups in the Drive root.', 'backupease' ); ?></span>
+                                                            </button>
+                                                        </div>
+                                                        <input type="text" name="backupease[google_drive_folder_id]" id="google-drive-folder-id-connected" value="<?php echo esc_attr( $backupease_gd_folder_id_val ); ?>" class="pwp-field-input" placeholder="1a2B3c4D5e6F7g8H9i0J" autocomplete="off" spellcheck="false"/>
+                                                        <p class="description"><?php esc_html_e( 'Backups will be uploaded here instead of the Drive root. Save Settings after changing this.', 'backupease' ); ?></p>
+                                                    </div>
+                                                </div>
+
+												<?php
 											}
 											?>
 
                                         </div>
                                     </div>
                                 </div>
-								
+
 								<?php do_action( 'backupease_settings_storage_sections', $backupease_settings ); ?>
                             </div>
 

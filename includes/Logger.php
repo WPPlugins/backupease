@@ -13,11 +13,6 @@ final class Logger {
 	const LEVEL_WARNING = 'WARNING';
 	const LEVEL_ERROR   = 'ERROR';
 
-	/**
-	 * Max log file size in bytes before rotation (2MB)
-	 */
-	const MAX_LOG_SIZE = 2097152;
-
 	private static ?Logger $instance = null;
 	private string $log_file;
 
@@ -72,6 +67,7 @@ final class Logger {
 
 		$entry = sprintf( "[%s] [%s] %s\n", wp_date( 'Y-m-d H:i:s' ), $level, $message );
 
+		// Ensure staging dir exists
 		$dir = dirname( $this->log_file );
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
@@ -150,6 +146,7 @@ final class Logger {
 			return '';
 		}
 
+		// If we started mid-file, trim to the first complete line
 		if ( $offset > 0 ) {
 			$newline_pos = strpos( $content, "\n" );
 			if ( false !== $newline_pos ) {

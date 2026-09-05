@@ -35,13 +35,13 @@ class ReviewRequest {
 	 * @return void
 	 */
 	public function maybe_record_install_time(): void {
-		if( false !== get_option( self::OPTION_KEY ) ) {
+		if ( false !== get_option( self::OPTION_KEY ) ) {
 			return;
 		}
 
 		add_option( self::OPTION_KEY, [
 			'installed_at'  => time(),
-			'status'        => 'pending',
+			'status'        => 'pending', // pending | snoozed | dismissed.
 			'snoozed_until' => 0,
 		] );
 	}
@@ -55,17 +55,20 @@ class ReviewRequest {
 	 * @return void
 	 */
 	public static function maybe_show_notice(): void {
-		if( ! current_user_can( 'manage_options' ) ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
 
+		// Only show on BackupEase's own dashboard screen - not on every admin page.
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
 
-		if( ! $screen || 'toplevel_page_backupease' !== $screen->id ) {
+		if ( ! $screen || 'toplevel_page_backupease' !== $screen->id ) {
 			return;
 		}
 
-		if( isset( $_GET[ self::PREVIEW_QUERY_ARG ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view toggle, already gated by manage_options above; nothing is written or changed.
+		// Manual preview: ?backupease_preview_review_notice=1, for admins to check the notice
+		// renders correctly without waiting out DELAY_DAYS or touching stored state.
+		if ( isset( $_GET[ self::PREVIEW_QUERY_ARG ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view toggle, already gated by manage_options above; nothing is written or changed.
 			self::render_notice();
 			return;
 		}
@@ -73,16 +76,16 @@ class ReviewRequest {
 		$state  = get_option( self::OPTION_KEY );
 		$status = is_array( $state ) ? ( $state['status'] ?? '' ) : '';
 
-		if( 'pending' !== $status && 'snoozed' !== $status ) {
-			return;
+		if ( 'pending' !== $status && 'snoozed' !== $status ) {
+			return; // Already dismissed - never show again.
 		}
 
 		$ready_at = 'snoozed' === $status
 			? (int) ( $state['snoozed_until'] ?? PHP_INT_MAX )
 			: (int) ( $state['installed_at'] ?? time() ) + ( self::DELAY_DAYS * DAY_IN_SECONDS );
 
-		if( time() < $ready_at ) {
-			return;
+		if ( time() < $ready_at ) {
+			return; // Not time yet.
 		}
 
 		self::render_notice();
@@ -125,7 +128,7 @@ class ReviewRequest {
 	 * @return string
 	 */
 	private static function dismiss_url( string $review_action ): string {
-		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
 		$referer     = $request_uri ? esc_url_raw( remove_query_arg( self::PREVIEW_QUERY_ARG, $request_uri ) ) : '';
 
 		$url = add_query_arg(
@@ -147,17 +150,24 @@ class ReviewRequest {
 	 * @return void
 	 */
 	public function handle_dismiss(): void {
-		if( ! current_user_can( 'manage_options' ) || ! check_admin_referer( 'backupease_review_request' ) ) {
+		if ( ! current_user_can( 'manage_options' ) || ! check_admin_referer( 'backupease_review_request' ) ) {
 			wp_die( esc_html__( 'Invalid request.', 'backupease' ) );
 		}
 
 		$action = isset( $_GET['backupease_review_action'] ) ? sanitize_key( wp_unslash( $_GET['backupease_review_action'] ) ) : '';
 		$state  = get_option( self::OPTION_KEY, [] );
 
-		if( 'snooze' === $action ) {
+		// A stored option that is not an array (corrupted, or written by an older
+		// build) would fatal on the offset writes below, taking down admin-post.php
+		// for the whole request instead of just failing to dismiss the notice.
+		if ( ! is_array( $state ) ) {
+			$state = [];
+		}
+
+		if ( 'snooze' === $action ) {
 			$state['status']        = 'snoozed';
 			$state['snoozed_until'] = time() + ( self::SNOOZE_DAYS * DAY_IN_SECONDS );
-		} elseif( 'dismiss' === $action ) {
+		} elseif ( 'dismiss' === $action ) {
 			$state['status'] = 'dismissed';
 		}
 

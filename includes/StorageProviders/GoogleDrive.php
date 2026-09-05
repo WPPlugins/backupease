@@ -24,6 +24,7 @@ class GoogleDrive implements StorageInterface {
 	public function __construct() {
 		$this->api = new GoogleDriveAPI();
 
+		// Set chunk size based on aggressiveness
 		$config           = \BackupEase\BackupEngine::get_instance()->get_aggressiveness_config();
 		$this->chunk_size = $config['upload_chunk_size'] ?? 5242880;
 	}
@@ -36,6 +37,7 @@ class GoogleDrive implements StorageInterface {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	public function authenticate( array $credentials ) {
+		// Validate credentials
 		if ( empty( $credentials['client_id'] ) || empty( $credentials['client_secret'] ) ) {
 			return new WP_Error(
 				'missing_credentials',
@@ -43,6 +45,7 @@ class GoogleDrive implements StorageInterface {
 			);
 		}
 
+		// Set credentials in API
 		$this->api->set_credentials( [
 			'client_id'     => $credentials['client_id'],
 			'client_secret' => $credentials['client_secret'],
@@ -50,12 +53,66 @@ class GoogleDrive implements StorageInterface {
 			'refresh_token' => $credentials['refresh_token'] ?? '',
 		] );
 
+		// Set folder ID if provided
 		$this->folder_id = $credentials['folder_id'] ?? '';
 
+		// Google's access tokens last an hour, and every stored one older than that is
+		// certain to be rejected. Refreshing on the recorded expiry saves the wasted API
+		// call, and the round trip it costs, on every backup that runs more than an hour
+		// after the last one. A minute of slack covers a slow upload starting just before
+		// the token lapses. The reactive refresh below still stands, for a token revoked
+		// before its expiry.
+		$stored_expiry = (int) ( Plugin::get_settings()['google_drive_expires'] ?? 0 );
+
+		if ( ! empty( $credentials['access_token'] ) && ! empty( $credentials['refresh_token'] ) && $stored_expiry > 0 && time() >= ( $stored_expiry - MINUTE_IN_SECONDS ) ) {
+			$refresh_result = $this->api->refresh_access_token();
+
+			if ( is_wp_error( $refresh_result ) ) {
+				return $refresh_result;
+			}
+
+			$this->save_access_token( [
+				'access_token'  => $refresh_result['access_token'],
+				'expires_in'    => $refresh_result['expires_in'],
+				'refresh_token' => $credentials['refresh_token'],
+			] );
+
+			$credentials['access_token'] = $refresh_result['access_token'];
+		}
+
+		// Having no access token is not an authenticated state. Falling through to
+		// the success return below left is_authenticated() true with an empty bearer
+		// token, so every later call failed against Google with an opaque 401
+		// instead of reporting here that the connection was never established.
+		if ( empty( $credentials['access_token'] ) ) {
+			if ( empty( $credentials['refresh_token'] ) ) {
+				return new WP_Error(
+					'not_connected',
+					__( 'Google Drive is not connected. Authorize access in Settings first.', 'backupease' )
+				);
+			}
+
+			$refresh_result = $this->api->refresh_access_token();
+
+			if ( is_wp_error( $refresh_result ) ) {
+				return $refresh_result;
+			}
+
+			$this->save_access_token( [
+				'access_token'  => $refresh_result['access_token'],
+				'expires_in'    => $refresh_result['expires_in'],
+				'refresh_token' => $credentials['refresh_token'],
+			] );
+
+			$credentials['access_token'] = $refresh_result['access_token'];
+		}
+
+		// If we have an access token, try to verify it
 		if ( ! empty( $credentials['access_token'] ) ) {
 			$result = $this->api->get_about();
 
 			if ( is_wp_error( $result ) ) {
+				// Try refreshing the token
 				if ( ! empty( $credentials['refresh_token'] ) ) {
 					$refresh_result = $this->api->refresh_access_token();
 
@@ -63,12 +120,14 @@ class GoogleDrive implements StorageInterface {
 						return $refresh_result;
 					}
 
+					// Save new access token
 					$this->save_access_token( [
 						'access_token'  => $refresh_result['access_token'],
 						'expires_in'    => $refresh_result['expires_in'],
 						'refresh_token' => $credentials['refresh_token'],
 					] );
 
+					// Verify again
 					$result = $this->api->get_about();
 
 					if ( is_wp_error( $result ) ) {
@@ -127,6 +186,7 @@ class GoogleDrive implements StorageInterface {
 			);
 		}
 
+		// Validate path
 		if ( empty( $local_file_path ) ) {
 			\BackupEase\Logger::error( 'GoogleDrive::upload_file called with empty file path' );
 			return new WP_Error(
@@ -150,21 +210,12 @@ class GoogleDrive implements StorageInterface {
 		$file_size = filesize( $local_file_path );
 		\BackupEase\Logger::info( sprintf( 'GoogleDrive: Uploading %s (%s)', basename( $local_file_path ), size_format( $file_size ) ) );
 
-		if ( $file_size < $this->chunk_size ) {
-			$result = $this->api->upload_simple( $local_file_path, $remote_destination, $this->folder_id );
-
-			if ( is_wp_error( $result ) ) {
-				return $result;
-			}
-
-			return [
-				'id'         => $result['id'],
-				'name'       => $result['name'],
-				'size'       => $result['size'],
-				'created_at' => $result['createdTime'],
-			];
-		}
-
+		// Every file goes through the resumable path, including small ones. A simple upload
+		// posts the whole file in one request, so a connection dropped part way through
+		// loses all of it and there is no session to resume from; the resumable path can
+		// pick up where it stopped, and for a file below the chunk size it is still a
+		// single chunk on the wire. It also gets cancellation support, which the simple
+		// upload never had.
 		return $this->resumable_upload( $local_file_path, $remote_destination, $options );
 	}
 
@@ -178,6 +229,7 @@ class GoogleDrive implements StorageInterface {
 	 * @return array|WP_Error Upload result or error
 	 */
 	private function resumable_upload( string $local_file_path, string $remote_destination, array $options = [] ) {
+		// Start upload session
 		$upload_url = $this->api->start_resumable_upload( $local_file_path, $remote_destination, $this->folder_id );
 
 		if ( is_wp_error( $upload_url ) ) {
@@ -189,7 +241,12 @@ class GoogleDrive implements StorageInterface {
 		$iterations = 0;
 		$backup_id  = (int) ( $options['backup_id'] ?? 0 );
 
+		// Upload in chunks
 		while ( $offset < $file_size ) {
+			// Honour a cancel request before spending another chunk on the wire.
+			// Drive only materialises the file when the final chunk closes the
+			// resumable session, so walking away here leaves nothing behind; the
+			// abandoned session expires on Google's side.
 			if ( Plugin::is_upload_cancelled( $backup_id, 'googledrive' ) ) {
 				\BackupEase\Logger::info( 'GoogleDrive: upload cancelled by user; abandoning resumable session' );
 
@@ -217,6 +274,7 @@ class GoogleDrive implements StorageInterface {
 			$offset = $result['uploaded'];
 			unset( $result );
 
+			// Update progress for state file, using the slot range supplied by the caller.
 			$this->update_upload_progress(
 				$offset,
 				$file_size,
@@ -225,6 +283,7 @@ class GoogleDrive implements StorageInterface {
 				(int)   ( $options['backup_id']     ?? 0 )
 			);
 
+			// Force garbage collection every 10 chunks to reclaim memory from large uploads.
 			$iterations++;
 			if ( 0 === $iterations % 10 ) {
 				// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- prevent OOM during large file uploads
@@ -261,6 +320,7 @@ class GoogleDrive implements StorageInterface {
 			return $upload_url;
 		}
 
+		// Store session data
 		$session_id = wp_generate_uuid4();
 		$this->save_upload_session( $session_id, [
 			'upload_url'         => $upload_url,
@@ -311,10 +371,12 @@ class GoogleDrive implements StorageInterface {
 			return $result;
 		}
 
+		// Update session
 		$session['uploaded_bytes'] = $result['uploaded'];
 		$this->save_upload_session( $session_id, $session );
 
 		if ( $result['complete'] ) {
+			// Upload complete
 			$this->delete_upload_session( $session_id );
 
 			return [
@@ -403,7 +465,7 @@ class GoogleDrive implements StorageInterface {
 		$query = "name contains 'backup' and trashed=false";
 
 		if ( $this->folder_id ) {
-			$query .= " and '" . $this->folder_id . "' in parents";
+			$query .= " and '" . $this->escape_query_value( $this->folder_id ) . "' in parents";
 		}
 
 		$result = $this->api->list_files( [
@@ -454,12 +516,10 @@ class GoogleDrive implements StorageInterface {
 			return null;
 		}
 
-		$escaped = str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $name );
-
-		$query = "name = '" . $escaped . "' and trashed = false";
+		$query = "name = '" . $this->escape_query_value( $name ) . "' and trashed = false";
 
 		if ( $this->folder_id ) {
-			$query .= " and '" . $this->folder_id . "' in parents";
+			$query .= " and '" . $this->escape_query_value( $this->folder_id ) . "' in parents";
 		}
 
 		$result = $this->api->list_files( [
@@ -627,9 +687,13 @@ class GoogleDrive implements StorageInterface {
 	private function update_upload_progress( int $uploaded_bytes, int $total_size, float $start_pct = 75.0, float $end_pct = 100.0, int $backup_id = 0 ): void {
 		$file_pct = $total_size > 0 ? ( $uploaded_bytes / $total_size ) * 100.0 : 0.0;
 
+		// Map this file's 0-100% into the slot's start_pct–end_pct band.
 		$upload_progress = $start_pct + ( $file_pct / 100.0 ) * ( $end_pct - $start_pct );
 
 		if ( $backup_id > 0 ) {
+			// Retry / on-demand upload: write only to this provider's own transient.
+			// Do NOT touch the BackupEngine state file (no active backup is running),
+			// and do NOT share a key with other providers uploading the same backup.
 			set_transient( Plugin::upload_progress_key( $backup_id, 'googledrive' ), [
 				'status'   => 'uploading',
 				'progress' => round( min( 100.0, $upload_progress ), 1 ),
@@ -646,9 +710,11 @@ class GoogleDrive implements StorageInterface {
 			return;
 		}
 
+		// Regular backup context: update the BackupEngine state file.
 		$engine = \BackupEase\BackupEngine::get_instance();
 		$state  = $engine->get_state();
 
+		// Never go backwards and never jump more than 20 points at once.
 		$current = (float) ( $state['progress'] ?? 0 );
 		if ( $upload_progress < $current ) {
 			$upload_progress = $current;
@@ -666,6 +732,7 @@ class GoogleDrive implements StorageInterface {
 
 		$engine->save_state( $state );
 
+		// Also store in transient for backward compatibility
 		set_transient( 'backupease_upload_progress', [
 			'uploaded' => $uploaded_bytes,
 			'total'    => $total_size,
@@ -708,17 +775,13 @@ class GoogleDrive implements StorageInterface {
 	}
 
 	/**
-	 * Check if path is absolute
+	 * Escape a value for interpolation into a Google Drive API query string.
 	 *
-	 * @param string $path File path
+	 * @param string $value Raw value.
 	 *
-	 * @return bool True if path is absolute
+	 * @return string Value safe to place between single quotes in a query.
 	 */
-	private function is_absolute_path( string $path ): bool {
-		if ( '\\' === DIRECTORY_SEPARATOR ) {
-			return (bool) preg_match( '/^[a-zA-Z]:\\\\|^\\\\\\\\/', $path );
-		}
-
-		return '/' === $path[0];
+	private function escape_query_value( string $value ): string {
+		return str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $value );
 	}
 }

@@ -69,6 +69,7 @@ class BackupHistory {
 			return false;
 		}
 
+		// Save metadata
 		if ( isset( $data['started_at'] ) ) {
 			update_post_meta( $post_id, '_backupease_started_at', $data['started_at'] );
 		}
@@ -89,10 +90,18 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_label', sanitize_text_field( $data['label'] ) );
 		}
 
+		// Paths are normalized before they are stored. update_post_meta() runs
+		// wp_unslash() on its value, so a Windows path reaching it with
+		// backslashes is stored mangled - which corrupts the reference the
+		// orphan scanner and every download link read back, and makes the
+		// file_exists() below fail so the size is never recorded. Paths::
+		// generates normalized paths already; this guards callers that do not
+		// (WP-CLI, filters, third-party integrations).
 		if ( isset( $data['db_file'] ) ) {
 			$db_file = wp_normalize_path( $data['db_file'] );
 			update_post_meta( $post_id, '_backupease_db_file', $db_file );
 
+			// Calculate DB file size
 			if ( file_exists( $db_file ) ) {
 				update_post_meta( $post_id, '_backupease_db_size', filesize( $db_file ) );
 			}
@@ -102,9 +111,21 @@ class BackupHistory {
 			$zip_file = wp_normalize_path( $data['zip_file'] );
 			update_post_meta( $post_id, '_backupease_zip_file', $zip_file );
 
+			// Calculate ZIP file size
 			if ( file_exists( $zip_file ) ) {
 				update_post_meta( $post_id, '_backupease_zip_size', filesize( $zip_file ) );
 			}
+		}
+
+		// What the run was asked to include. Recorded so a failed run - which may have
+		// produced no artefacts at all - can still be labelled Full / Database / Files in
+		// the Backup Log, instead of being inferred from files that do not exist.
+		if ( isset( $data['include_db'] ) ) {
+			update_post_meta( $post_id, '_backupease_include_db', $data['include_db'] ? '1' : '0' );
+		}
+
+		if ( isset( $data['include_files'] ) ) {
+			update_post_meta( $post_id, '_backupease_include_files', $data['include_files'] ? '1' : '0' );
 		}
 
 		if ( isset( $data['status'] ) ) {
@@ -115,10 +136,12 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_error', $data['error'] );
 		}
 
+		// Save storage locations (for multi-storage support)
 		if ( isset( $data['storage_locations'] ) && is_array( $data['storage_locations'] ) ) {
 			update_post_meta( $post_id, '_backupease_storage_locations', $data['storage_locations'] );
 		}
 
+		// Save Google Drive file IDs (for deletion)
 		if ( isset( $data['googledrive_db_file_id'] ) && ! empty( $data['googledrive_db_file_id'] ) ) {
 			update_post_meta( $post_id, '_backupease_googledrive_db_file_id', $data['googledrive_db_file_id'] );
 		}
@@ -127,6 +150,7 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_googledrive_zip_file_id', $data['googledrive_zip_file_id'] );
 		}
 
+		// Save failed destinations (for retry UI)
 		if ( isset( $data['failed_destinations'] ) && is_array( $data['failed_destinations'] ) && ! empty( $data['failed_destinations'] ) ) {
 			update_post_meta( $post_id, '_backupease_failed_destinations', $data['failed_destinations'] );
 		}
@@ -162,14 +186,15 @@ class BackupHistory {
 				'orderby'                 => 'date',
 				'order'                   => 'DESC',
 				'post_status'             => 'publish',
-				'update_post_meta_cache'  => true,
-				'update_post_term_cache'  => false,
+				'update_post_meta_cache'  => true, // Prime meta cache in one query
+				'update_post_term_cache'  => false, // No taxonomy needed
 			]
 		);
 
 		$backups = [];
 
 		foreach ( $posts as $post ) {
+			// Fetch all meta for this post at once (served from cache after priming above)
 			$meta     = get_post_meta( $post->ID );
 			$db_file  = isset( $meta['_backupease_db_file'][0] ) ? Paths::resolve_backup_file_path( $meta['_backupease_db_file'][0] ) : '';
 			$zip_file = isset( $meta['_backupease_zip_file'][0] ) ? Paths::resolve_backup_file_path( $meta['_backupease_zip_file'][0] ) : '';
@@ -264,13 +289,31 @@ class BackupHistory {
 			$kept_ids    = array_merge( $kept_ids, $results['kept_ids'] );
 		}
 
+		// Counted by distinct backup, not by provider copy. Summing the
+		// per-provider counts reports a backup held at three destinations three
+		// times, which was already wrong for local + Google Drive and got
+		// noticeably worse once Pro added five more providers.
+		//
+		// A backup counts as deleted if any copy of it was removed, so the two
+		// buckets never overlap and always add up to the number of distinct
+		// backups cleanup looked at.
 		$deleted_ids   = array_unique( $deleted_ids );
 		$total_deleted = count( $deleted_ids );
 		$total_kept    = count( array_diff( array_unique( $kept_ids ), $deleted_ids ) );
 
+		// Also purge any orphaned non-json/non-log files left in the staging directory.
 		$orphaned = self::cleanup_orphaned_files();
 
+		// Delete WP posts for backups whose files are gone and have no successful storage location.
+		// This handles backups that only ever had a failed destination (e.g. a Dropbox upload that
+		// never succeeded) - they are never touched by provider-specific cleanup above.
 		$orphaned_posts_deleted = self::cleanup_orphaned_posts();
+
+		// Failure records are skipped by every step above: they hold no files for the
+		// orphaned-file scan, no storage locations for per-provider retention, and are
+		// deliberately excluded from cleanup_orphaned_posts(). Without their own pass they
+		// would build up in the Backup Log for ever.
+		$failed_deleted = self::cleanup_failed_records();
 
 		$message = sprintf(
 			/* translators: 1: number of deleted backups, 2: number of kept backups */
@@ -288,13 +331,74 @@ class BackupHistory {
 			);
 		}
 
+		if ( $failed_deleted > 0 ) {
+			$message .= ' ' . sprintf(
+				/* translators: %d: number of old failed backup records removed */
+				__( 'Also removed %d old failed backup record(s).', 'backupease' ),
+				$failed_deleted
+			);
+		}
+
 		return [
 			'deleted'        => $total_deleted,
 			'kept'           => $total_kept,
 			'orphaned_count' => $orphaned['count'],
 			'orphaned_size'  => $orphaned['size'],
+			'failed_deleted' => $failed_deleted,
 			'message'        => $message,
 		];
+	}
+
+	/**
+	 * Delete failure records once there are too many of them or they are old enough to be
+	 * of no use, keeping the most recent ones so a user can still see what went wrong.
+	 *
+	 * @return int Number of failure records deleted.
+	 */
+	private static function cleanup_failed_records(): int {
+		/**
+		 * How many failure records to keep in the Backup Log.
+		 *
+		 * @param int $keep Number of most recent failure records to keep.
+		 */
+		$keep = max( 0, (int) apply_filters( 'backupease_failed_history_limit', 20 ) );
+
+		$failed = get_posts(
+			[
+				'post_type'              => self::POST_TYPE,
+				'posts_per_page'         => -1,
+				'post_status'            => 'publish',
+				'orderby'                => 'date',
+				'order'                  => 'DESC',
+				'fields'                 => 'ids',
+				'meta_key'               => '_backupease_status', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_value'             => 'failed', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
+			]
+		);
+
+		$cutoff  = time() - ( 90 * DAY_IN_SECONDS );
+		$deleted = 0;
+
+		foreach ( $failed as $index => $post_id ) {
+			$post_id  = (int) $post_id;
+			$too_many = $index >= $keep;
+			$too_old  = (int) get_post_time( 'U', true, $post_id ) < $cutoff;
+
+			if ( ! $too_many && ! $too_old ) {
+				continue;
+			}
+
+			wp_delete_post( $post_id, true );
+			clean_post_cache( $post_id );
+
+			if ( ! ( get_post( $post_id ) instanceof \WP_Post ) ) {
+				$deleted++;
+			}
+		}
+
+		return $deleted;
 	}
 
 	/**
@@ -319,12 +423,25 @@ class BackupHistory {
 		$deleted = 0;
 
 		foreach ( $all_backups as $backup ) {
+			// A failed record is not an orphan. This scanner deletes any record left with no
+			// storage locations, on the assumption that it once held files which have since
+			// been removed - true only of a completed backup. A failure record never had
+			// files by definition, so without this guard every one written by
+			// BackupEngine::fail_backup() would be destroyed by the next successful backup
+			// (this runs on backupease_after_backup_complete), and the Backup Log would go
+			// back to showing successes only.
+			if ( 'complete' !== get_post_meta( $backup->ID, '_backupease_status', true ) ) {
+				continue;
+			}
+
 			$storage_locations = get_post_meta( $backup->ID, '_backupease_storage_locations', true );
 
 			if ( ! is_array( $storage_locations ) ) {
 				$storage_locations = [];
 			}
 
+			// If 'local' is still listed as a location, verify the files actually exist.
+			// If they are gone, treat the local location as no longer present.
 			if ( in_array( 'local', $storage_locations, true ) ) {
 				$db_file  = Paths::resolve_backup_file_path( get_post_meta( $backup->ID, '_backupease_db_file', true ) );
 				$zip_file = Paths::resolve_backup_file_path( get_post_meta( $backup->ID, '_backupease_zip_file', true ) );
@@ -337,6 +454,8 @@ class BackupHistory {
 				}
 			}
 
+			// Only remove the post when there are truly no remaining storage locations.
+			// Posts that still have cloud locations (Google Drive, etc.) must not be touched here.
 			if ( ! empty( $storage_locations ) ) {
 				continue;
 			}
@@ -408,6 +527,13 @@ class BackupHistory {
 	 * @return array { count: int, size: int }
 	 */
 	private static function scan_orphaned_files( bool $delete ): array {
+		// A run in flight writes its dump and archive into this directory before any
+		// history record references them, so every in-progress file reads as orphaned.
+		// Without this guard, cleanup destroys the backup that is being taken.
+		if ( BackupEngine::is_backup_running() ) {
+			return [ 'count' => 0, 'size' => 0 ];
+		}
+
 		$staging_dir = Paths::get_staging_dir();
 		$count       = 0;
 		$total_size  = 0;
@@ -441,6 +567,9 @@ class BackupHistory {
 				continue;
 			}
 
+			// Skip files that belong to existing backup records. Both keys are
+			// checked: the full path is the precise match, the basename covers a
+			// stored path that no longer resolves to this staging directory.
 			if ( isset( $referenced_files[ $file_path ] ) || isset( $referenced_files[ $item ] ) ) {
 				continue;
 			}
@@ -519,6 +648,7 @@ class BackupHistory {
 			$provider
 		);
 
+		// Check if retention is enabled for this provider
 		if ( empty( $config['enabled'] ) ) {
 			return [
 				'deleted'     => 0,
@@ -532,6 +662,7 @@ class BackupHistory {
 		$policy = $config['policy'];
 		$backups_to_delete = [];
 
+		// Get all backups that were stored to this provider
 		$all_backups = get_posts(
 			[
 				'post_type'      => self::POST_TYPE,
@@ -542,14 +673,17 @@ class BackupHistory {
 			]
 		);
 
+		// Filter backups by storage location
 		$provider_backups = [];
 		foreach ( $all_backups as $backup ) {
 			$storage_locations = get_post_meta( $backup->ID, '_backupease_storage_locations', true );
 
+			// Handle old backups without storage_locations metadata (assume local)
 			if ( empty( $storage_locations ) ) {
 				$storage_locations = [ 'local' ];
 			}
 
+			// Include if this backup was stored to the provider
 			if ( in_array( $provider, $storage_locations, true ) ) {
 				$provider_backups[] = $backup;
 			}
@@ -557,13 +691,17 @@ class BackupHistory {
 
 		$total_backups = count( $provider_backups );
 
+		// Apply retention policy
 		if ( 'count' === $policy || 'both' === $policy ) {
 			$retention_count = intval( $config['count'] );
 
+			// Guard against a corrupted/zero value wiping out every backup. We never
+			// delete everything via a "keep N" rule; fall back to the default of 5.
 			if ( $retention_count < 1 ) {
 				$retention_count = 5;
 			}
 
+			// Keep only N most recent, mark rest for deletion
 			if ( $total_backups > $retention_count ) {
 				$excess_backups = array_slice( $provider_backups, $retention_count );
 				foreach ( $excess_backups as $backup ) {
@@ -575,6 +713,8 @@ class BackupHistory {
 		if ( 'days' === $policy || 'both' === $policy ) {
 			$retention_days = intval( $config['days'] );
 
+			// Guard against a corrupted/zero/negative value, which would push the cutoff
+			// to "now" (or the future) and mark every backup for deletion.
 			if ( $retention_days < 1 ) {
 				$retention_days = 30;
 			}
@@ -589,6 +729,7 @@ class BackupHistory {
 			}
 		}
 
+		// Delete marked backups from this storage provider
 		$deleted_ids = [];
 		foreach ( $backups_to_delete as $backup_id => $backup ) {
 			if ( self::delete_backup_from_provider( $backup_id, $provider ) ) {
@@ -600,6 +741,10 @@ class BackupHistory {
 		$kept_ids      = array_values( array_diff( wp_list_pluck( $provider_backups, 'ID' ), $deleted_ids ) );
 		$kept_count    = count( $kept_ids );
 
+		// The IDs are returned alongside the counts so cleanup_old_backups() can
+		// total them by distinct backup. Its per-provider counts cannot simply be
+		// summed: one backup stored to three destinations appears in three of
+		// these arrays.
 		return [
 			'deleted'     => $deleted_count,
 			'kept'        => $kept_count,
@@ -635,12 +780,17 @@ class BackupHistory {
 			$storage_locations = [ 'local' ];
 		}
 
+		// Remove provider from storage locations (persisted only on success below).
 		$storage_locations = array_diff( $storage_locations, [ $provider ] );
 
+		// Track failure state. If the remote delete fails, we still try to
+		// clean up the local record at the end - but only if no surviving
+		// copies of this backup remain anywhere.
 		$delete_failed = false;
-		$failure_error = null;
+		$failure_error = null; // WP_Error|null
 
 		if ( 'local' === $provider ) {
+			// Delete local files
 			$file_handler = \BackupEase\FileHandler::get_instance();
 			$db_file      = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
 			$zip_file     = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
@@ -653,6 +803,7 @@ class BackupHistory {
 				$file_handler->delete_file( $zip_file );
 			}
 		} elseif ( 'googledrive' === $provider ) {
+			// Delete from Google Drive using stored file IDs
 			$db_file_id  = get_post_meta( $post_id, '_backupease_googledrive_db_file_id', true );
 			$zip_file_id = get_post_meta( $post_id, '_backupease_googledrive_zip_file_id', true );
 
@@ -661,6 +812,7 @@ class BackupHistory {
 					$settings = Plugin::get_settings();
 					$drive    = new \BackupEase\StorageProviders\GoogleDrive();
 
+					// Authenticate with Google Drive
 					$auth_credentials = [
 						'client_id'     => $settings['google_drive_client_id'] ?? '',
 						'client_secret' => $settings['google_drive_client_secret'] ?? '',
@@ -676,10 +828,12 @@ class BackupHistory {
 						$delete_failed = true;
 						$failure_error = $auth_result;
 					} else {
+						// Delete database file from Google Drive
 						if ( ! empty( $db_file_id ) ) {
 							$result = $drive->delete_file( $db_file_id );
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
+									// File is already gone - desired end-state already holds.
 									Logger::info( sprintf(
 										'Database file already absent from Google Drive (post #%d): %s',
 										$post_id,
@@ -693,10 +847,12 @@ class BackupHistory {
 							}
 						}
 
+						// Delete zip file from Google Drive
 						if ( ! empty( $zip_file_id ) ) {
 							$result = $drive->delete_file( $zip_file_id );
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
+									// File is already gone - desired end-state already holds.
 									Logger::info( sprintf(
 										'Zip file already absent from Google Drive (post #%d): %s',
 										$post_id,
@@ -750,6 +906,11 @@ class BackupHistory {
 			}
 		}
 
+		// If the remote delete failed, fall back to checking whether the
+		// backup record is now an orphan (no usable copies anywhere). If it
+		// is, clean up the record so the user is not stuck with a dangling
+		// row that points at files which no longer exist; otherwise surface
+		// the original error so the user can retry.
 		if ( $delete_failed ) {
 			if ( self::has_surviving_copies( $post_id, $storage_locations ) ) {
 				return $failure_error instanceof \WP_Error ? $failure_error : false;
@@ -768,14 +929,21 @@ class BackupHistory {
 			return ! ( get_post( $post_id ) instanceof \WP_Post );
 		}
 
+		// If no storage locations left, delete the entire backup record.
 		if ( empty( $storage_locations ) ) {
+			// Clear the object cache before deleting so we always work with fresh DB data.
+			// Stale cache entries can cause get_post() to return a post that was already
+			// removed from the database, making wp_delete_post() silently fail.
 			clean_post_cache( $post_id );
 			wp_delete_post( $post_id, true );
 			clean_post_cache( $post_id );
 
+			// Return true if the post is now gone (deleted or was already absent), false
+			// only if it somehow still persists after a force-delete attempt.
 			return ! ( get_post( $post_id ) instanceof \WP_Post );
 		}
 
+		// Update storage locations metadata
 		update_post_meta( $post_id, '_backupease_storage_locations', $storage_locations );
 		return true;
 	}
@@ -795,6 +963,7 @@ class BackupHistory {
 	 */
 	private static function has_surviving_copies( int $post_id, array $remaining_storage_locations ): bool {
 		if ( ! empty( $remaining_storage_locations ) ) {
+			// Another remote provider still claims a copy.
 			return true;
 		}
 

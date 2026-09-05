@@ -66,7 +66,7 @@ class GoogleDriveAPI {
 		if ( isset( $data['error'] ) ) {
 			return new WP_Error(
 				$data['error'],
-				$this->translate_google_error( $data['error'], $data['error_description'] ?? '' )
+				$this->translate_google_error( $data['error'], $data['error_description'] ?? '', 'authorization_code' )
 			);
 		}
 
@@ -107,10 +107,21 @@ class GoogleDriveAPI {
 		if ( isset( $data['error'] ) ) {
 			return new WP_Error(
 				$data['error'],
-				$this->translate_google_error( $data['error'], $data['error_description'] ?? '' )
+				$this->translate_google_error( $data['error'], $data['error_description'] ?? '', 'refresh_token' )
 			);
 		}
 
+		// A non-JSON body (proxy error page, 5xx from Google) decodes to null, and
+		// the error branch above only catches well-formed OAuth errors. Assigning
+		// the missing offset to the typed string property would fatal here.
+		if ( ! is_array( $data ) || empty( $data['access_token'] ) ) {
+			return new WP_Error(
+				'invalid_token_response',
+				__( 'Google returned an unexpected response while refreshing the access token.', 'backupease' )
+			);
+		}
+
+		// Update access token
 		$this->access_token = $data['access_token'];
 
 		return $data;
@@ -129,10 +140,21 @@ class GoogleDriveAPI {
 	 *
 	 * @param string $error_code        Machine-readable code from Google's response body.
 	 * @param string $error_description Optional human description from Google (used as fallback).
+	 * @param string $grant_type        Which grant produced the error: 'authorization_code' or 'refresh_token'.
 	 *
 	 * @return string Translated, escaped message safe to display in admin UI.
 	 */
-	private function translate_google_error( string $error_code, string $error_description = '' ): string {
+	private function translate_google_error( string $error_code, string $error_description = '', string $grant_type = 'authorization_code' ): string {
+		// Google returns invalid_grant for both grant types, and the two mean completely
+		// different things. On the code exchange it is a stale authorization code, which the
+		// user fixes by clicking Connect again. On a refresh it means Google revoked the
+		// stored connection, and telling that user to "click Connect again" hides the real
+		// cause: an app left in Testing publishing status has its connection expired by
+		// Google every 7 days, so reconnecting only buys another week.
+		if ( 'invalid_grant' === $error_code && 'refresh_token' === $grant_type ) {
+			return esc_html__( 'Google has disconnected BackupEase from your Drive account. The usual cause is an OAuth app left in "Testing" mode, which Google disconnects every 7 days. In Google Cloud, open the OAuth consent screen, go to Audience and click "Publish app" so the status reads "In production". Then reconnect here. Other causes are revoking BackupEase\'s access in your Google Account, or changing your Google password.', 'backupease' );
+		}
+
 		$map = [
 			'invalid_client'        => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
 			'redirect_uri_mismatch' => esc_html__( 'The redirect URI in Google Cloud does not match this site. Copy the URI shown in Step 4 and paste it into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
@@ -250,6 +272,7 @@ class GoogleDriveAPI {
 			$metadata['parents'] = [ $folder_id ];
 		}
 
+		// Get MIME type, fallback to application/octet-stream
 		if ( function_exists( 'mime_content_type' ) ) {
 			$mime_type = mime_content_type( $file_path );
 			if ( false === $mime_type ) {
@@ -318,6 +341,7 @@ class GoogleDriveAPI {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $handle );
 
+		// Capture the length before freeing $chunk; it is needed again in the 308 fallback below.
 		$chunk_length = strlen( $chunk );
 		$chunk_end    = min( $offset + $chunk_size - 1, $file_size - 1 );
 
@@ -331,6 +355,7 @@ class GoogleDriveAPI {
 			'timeout' => 300,
 		] );
 
+		// Free the chunk buffer immediately - wp_remote_request already has its own copy.
 		unset( $chunk );
 
 		if ( is_wp_error( $response ) ) {
@@ -339,6 +364,7 @@ class GoogleDriveAPI {
 
 		$status_code = wp_remote_retrieve_response_code( $response );
 
+		// 308 = Resume Incomplete
 		if ( 308 === $status_code ) {
 			$range = wp_remote_retrieve_header( $response, 'range' );
 			preg_match( '/bytes=0-(\d+)/', $range, $matches );
@@ -352,6 +378,7 @@ class GoogleDriveAPI {
 			];
 		}
 
+		// 200 or 201 = Complete
 		if ( 200 === $status_code || 201 === $status_code ) {
 			$body = wp_remote_retrieve_body( $response );
 			$data = json_decode( $body, true );
@@ -365,6 +392,7 @@ class GoogleDriveAPI {
 			];
 		}
 
+		// Error
 		$body = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
 
@@ -436,6 +464,8 @@ class GoogleDriveAPI {
 			$data    = json_decode( $body, true );
 			$message = $data['error']['message'] ?? __( 'Delete failed', 'backupease' );
 
+			// 404 Not Found / 410 Gone - file is already absent from Google Drive,
+			// callers can treat this as a successful deletion.
 			if ( 404 === $status_code || 410 === $status_code ) {
 				return new WP_Error( 'not_found', $message, [ 'status' => $status_code ] );
 			}

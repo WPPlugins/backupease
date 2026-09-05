@@ -35,8 +35,8 @@ use BackupEase\UiIcons;
 			<tr>
 				<td>
 					<div class="cell-datetime">
-						<div class="date"><?php echo esc_html( date_i18n( get_option( 'date_format' ), strtotime( $backup['completed_at'] ) ) ); ?></div>
-						<div class="time"><?php echo esc_html( date_i18n( get_option( 'time_format' ), strtotime( $backup['completed_at'] ) ) ); ?></div>
+						<div class="date"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backup['completed_at'] ) ) : '-' ); ?></div>
+						<div class="time"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'time_format' ), strtotime( $backup['completed_at'] ) ) : '' ); ?></div>
 					</div>
 					<?php if ( ! empty( $backup['label'] ) ) { ?>
 						<div class="backup-label-badge"><?php echo esc_html( $backup['label'] ); ?></div>
@@ -104,7 +104,7 @@ use BackupEase\UiIcons;
 					<?php } ?>
 					<?php if ( $backup['zip_exists'] ) { ?>
 						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn backupease-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
-							<?php UiIcons::render( 'archive' ); ?>
+							<?php UiIcons::render( 'download' ); ?>
 							<?php esc_html_e( 'ZIP', 'backupease' ); ?>
 						</a>
 					<?php } ?>

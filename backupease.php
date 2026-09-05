@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.2.2
+ * Version: 2.2.3
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.2.2' );
+define( 'BACKUPEASE_VERSION', '2.2.3' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -45,7 +45,7 @@ spl_autoload_register( function( $class ) {
 
 if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 	add_action( 'admin_notices', 'backupease_fail_php_version' );
-} elseif ( ! version_compare( get_bloginfo( 'version' ), '5.0', '>=' ) ) {
+} elseif ( ! version_compare( get_bloginfo( 'version' ), '5.3', '>=' ) ) {
 	add_action( 'admin_notices', 'backupease_fail_wp_version' );
 } else {
 	// Plugin activation
@@ -60,9 +60,15 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 	
 	// Initialize plugin
 	add_action( 'plugins_loaded', function() {
+		// Runs before anything resolves a path, so the rest of the request sees
+		// one directory name. A no-op on every request after the first.
+		BackupEase\FileHandler::maybe_randomize_base_dir();
+
 		BackupEase\Plugin::get_instance();
 		BackupEase\BackupHistory::init();
 		
+		// Not a settings-tab feature - a one-off marketing touchpoint, so it's
+		// bootstrapped directly instead of going through Features.php.
 		if ( is_admin() ) {
 			new BackupEase\Features\ReviewRequest();
 		}
@@ -104,7 +110,7 @@ function backupease_fail_wp_version(): void {
 		sprintf(
 		/* translators: %s: WordPress version. */
 			esc_html__( 'Update to version %s and get back to creating!', 'backupease' ),
-			'5.0'
+			'5.3'
 		),
 	);
 	

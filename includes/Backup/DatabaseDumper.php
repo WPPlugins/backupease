@@ -87,14 +87,17 @@ class DatabaseDumper {
 			$result = $this->dump_with_wpcli();
 
 			if ( ! is_wp_error( $result ) ) {
+				// WP-CLI dump completed successfully (atomic, no chunking needed).
 				return $result;
 			}
 
+			// WP-CLI dump failed - log the reason and fall back to PHP.
 			\BackupEase\Logger::warning(
 				'WP-CLI database dump failed, switching to PHP fallback: ' . $result->get_error_message()
 			);
 		}
 
+		// Use PHP chunked fallback.
 		\BackupEase\Logger::info( 'Using PHP chunked mode for database dump' );
 		$this->used_php_fallback = true;
 		return $this->initialize_php_dump();
@@ -127,6 +130,9 @@ class DatabaseDumper {
 			);
 		}
 
+		// WP-CLI's `wp db export` calls PHP's exec() function internally
+		// (see DB_Command.php). If exec() is disabled via disable_functions,
+		// the WP-CLI subprocess will crash with a fatal error.
 		$wpcli_supported = \BackupEase\ServerCapabilities::wpcli_db_dump_supported();
 		\BackupEase\Logger::info(
 			sprintf(
@@ -146,6 +152,9 @@ class DatabaseDumper {
 		$settings   = \BackupEase\Plugin::get_settings();
 		$wpcli_path = ! empty( $settings['wpcli_path'] ) ? $settings['wpcli_path'] : '';
 
+		// Fall back to discovery rather than a bare 'wp'. The webserver's shell often
+		// has a stripped PATH, so an unqualified 'wp' fails with a confusing
+		// "command not found" instead of cleanly dropping to the PHP dump.
 		if ( empty( $wpcli_path ) || 'wp' === $wpcli_path ) {
 			$wpcli_path = \BackupEase\ServerCapabilities::find_wp_cli();
 		}
@@ -158,6 +167,10 @@ class DatabaseDumper {
 			);
 		}
 
+		// Build the included/excluded table lists in-process (one SHOW TABLES, no extra
+		// WP-CLI bootstrap) and persist a manifest to state so the live log can show
+		// "Exporting database: N tables" up front and name the excluded tables. The
+		// $excluded_tables list (configured exclusions) drives the --exclude_tables flag.
 		$this->compute_table_lists();
 		$excluded_tables = $this->get_excluded_tables();
 
@@ -170,6 +183,9 @@ class DatabaseDumper {
 			$manifest_engine->save_state( $manifest_state );
 		}
 
+		// Resolve the PHP CLI binary. On CGI/FastCGI servers the default PHP binary
+		// uses the wrong SAPI, so WP-CLI (and its internal `wp db export`) must be
+		// invoked via an explicit CLI PHP binary.
 		$php_cli = ! empty( $settings['php_cli_path'] ) ? $settings['php_cli_path'] : '';
 		if ( empty( $php_cli ) ) {
 			$php_cli = \BackupEase\Plugin::resolve_php_cli_binary();
@@ -191,9 +207,17 @@ class DatabaseDumper {
 			)
 		);
 
+		// Detect the best available dump binary. MariaDB deprecates the `mysqldump`
+		// symlink in favour of `mariadb-dump`. For standard `mysqldump` binaries we
+		// pass `--mysqldump=<path>` to WP-CLI directly. For `mariadb-dump` we cannot
+		// use that flag because WP-CLI forwards it verbatim to the binary, which does
+		// not recognise it and exits with an error. Instead we create a temporary
+		// `mysqldump` symlink and prepend its directory to PATH so WP-CLI resolves
+		// the correct binary transparently.
 		$dump_binary  = self::resolve_dump_binary();
 		$temp_bin_dir = '';
 
+		// Build WP-CLI command - prefix with PHP CLI binary to avoid CGI/FastCGI SAPI rejection
 		$command = sprintf(
 			'%s %s db export %s --allow-root --path=%s',
 			escapeshellarg( $php_cli ),
@@ -204,12 +228,21 @@ class DatabaseDumper {
 
 		if ( ! empty( $dump_binary ) ) {
 			if ( 'mysqldump' === basename( $dump_binary ) ) {
+				// Standard binary: WP-CLI accepts --mysqldump= without forwarding it to the binary.
 				$command .= ' --mysqldump=' . escapeshellarg( $dump_binary );
 			} else {
+				// mariadb-dump (or other non-mysqldump binary): WP-CLI forwards --mysqldump to the
+				// binary, which rejects it as an unknown variable (exit code 7). Create a temp
+				// 'mysqldump' symlink and prepend its directory to PATH instead.
 				$temp_bin_dir = self::create_mysqldump_symlink( $dump_binary );
 				if ( ! empty( $temp_bin_dir ) ) {
-					$current_path = (string) getenv( 'PATH' ) ?: '/usr/bin:/bin';
-					$command      = 'env PATH=' . escapeshellarg( $temp_bin_dir . ':' . $current_path ) . ' ' . $command;
+					$current_path = getenv( 'PATH' );
+
+					if ( ! is_string( $current_path ) || '' === $current_path ) {
+						$current_path = '/usr/bin:/bin';
+					}
+
+					$command = 'env PATH=' . escapeshellarg( $temp_bin_dir . ':' . $current_path ) . ' ' . $command;
 					\BackupEase\Logger::info( '[WP-CLI] Using PATH-based mysqldump symlink: ' . $temp_bin_dir );
 				}
 			}
@@ -221,6 +254,7 @@ class DatabaseDumper {
 
 		\BackupEase\Logger::info( '[WP-CLI] Executing command: ' . $command );
 
+		// Check current backup state for cancellation
 		$engine = BackupEngine::get_instance();
 		$state = $engine->get_state();
 		\BackupEase\Logger::info(
@@ -230,6 +264,7 @@ class DatabaseDumper {
 			)
 		);
 
+		// Use proc_open for asynchronous execution with progress monitoring
 		if ( $can_proc_open ) {
 			\BackupEase\Logger::info( '[WP-CLI] Using proc_open (async mode with progress tracking)' );
 			$result = $this->dump_with_wpcli_async( $command );
@@ -237,6 +272,7 @@ class DatabaseDumper {
 			return $result;
 		}
 
+		// Fallback to synchronous shell_exec (no progress tracking)
 		if ( $can_shell_exec ) {
 			\BackupEase\Logger::info( '[WP-CLI] Using shell_exec (sync mode, no progress tracking)' );
 			$result = $this->dump_with_wpcli_sync( $command );
@@ -261,6 +297,10 @@ class DatabaseDumper {
 	private function dump_with_wpcli_sync( string $command ) {
 		\BackupEase\Logger::info( '[WP-CLI] Executing synchronous WP-CLI dump with shell_exec' );
 
+		// Run from the WordPress root: WP-CLI eval()s wp-config.php, so a relative
+		// `require` in it (e.g. Cloudways' `require 'wp-salt.php';`) resolves against
+		// the working directory, which in a web request is the running script's
+		// directory rather than the docroot. See BackupEngine::start_wpcli_backup().
 		$command = 'cd ' . escapeshellarg( untrailingslashit( ABSPATH ) ) . ' && ' . $command;
 
 		$output = (string) shell_exec( $command . ' 2>&1' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
@@ -271,6 +311,7 @@ class DatabaseDumper {
 			\BackupEase\Logger::info( '[WP-CLI] Command output: ' . trim( $output ) );
 		}
 
+		// Check if file was created and is non-empty
 		$file_exists = file_exists( $this->output_file );
 		$file_size = $file_exists ? filesize( $this->output_file ) : 0;
 
@@ -319,6 +360,7 @@ class DatabaseDumper {
 			2 => [ 'pipe', 'w' ],
 		];
 
+		// Run from the WordPress root - see dump_with_wpcli_sync() for why.
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open,Generic.PHP.ForbiddenFunctions.Found
 		$proc = proc_open( $command, $descriptors, $pipes, untrailingslashit( ABSPATH ) );
 
@@ -335,9 +377,11 @@ class DatabaseDumper {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[0] );
 
+		// Set streams to non-blocking for progress monitoring
 		stream_set_blocking( $pipes[1], false );
 		stream_set_blocking( $pipes[2], false );
 
+		// Get estimated database size for progress calculation
 		$estimated_size = $this->file_handler->get_database_size();
 		if ( is_wp_error( $estimated_size ) ) {
 			$estimated_size = 0;
@@ -350,6 +394,7 @@ class DatabaseDumper {
 			)
 		);
 
+		// Monitor dump progress
 		$output = '';
 		$error_output = '';
 		$last_update = 0;
@@ -358,10 +403,12 @@ class DatabaseDumper {
 		while ( true ) {
 			$loop_count++;
 
+			// Check if backup has been cancelled
 			$engine = BackupEngine::get_instance();
 			$state = $engine->get_state();
 			$is_cancelled = $state && ( $state['cancelled'] ?? false );
 
+			// Log cancellation check every 50 loops (to avoid log spam)
 			if ( 0 === $loop_count % 50 ) {
 				\BackupEase\Logger::info(
 					sprintf(
@@ -380,11 +427,12 @@ class DatabaseDumper {
 					)
 				);
 
-				proc_terminate( $proc, 15 );
-				usleep( 500000 );
+				// Terminate the WP-CLI process
+				proc_terminate( $proc, 15 ); // SIGTERM
+				usleep( 500000 ); // Wait 500ms for graceful termination
 				if ( proc_get_status( $proc )['running'] ) {
 					\BackupEase\Logger::info( '[WP-CLI] Process still running after SIGTERM, sending SIGKILL' );
-					proc_terminate( $proc, 9 );
+					proc_terminate( $proc, 9 ); // SIGKILL if still running
 				}
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 				fclose( $pipes[1] );
@@ -402,6 +450,9 @@ class DatabaseDumper {
 
 			$status = proc_get_status( $proc );
 
+			// Update progress roughly once per second. Prefer per-table progress parsed
+			// from the dump file's own mysqldump markers; fall back to an honest
+			// indeterminate label (with a byte-based estimate when available) otherwise.
 			$current_time = time();
 			if ( $current_time - $last_update >= 1 ) {
 				$current_table = $this->detect_current_table();
@@ -415,9 +466,11 @@ class DatabaseDumper {
 				$last_update = $current_time;
 			}
 
+			// Read output
 			$output .= (string) stream_get_contents( $pipes[1] );
 			$error_output .= (string) stream_get_contents( $pipes[2] );
 
+			// Check if process has finished
 			if ( ! $status['running'] ) {
 				\BackupEase\Logger::info(
 					sprintf(
@@ -429,9 +482,11 @@ class DatabaseDumper {
 				break;
 			}
 
-			usleep( 100000 );
+			// Small sleep to prevent CPU spinning
+			usleep( 100000 ); // 0.1 seconds
 		}
 
+		// Read any remaining output
 		$output .= (string) stream_get_contents( $pipes[1] );
 		$error_output .= (string) stream_get_contents( $pipes[2] );
 
@@ -458,6 +513,7 @@ class DatabaseDumper {
 			\BackupEase\Logger::info( '[WP-CLI] STDERR: ' . trim( $error_output ) );
 		}
 
+		// Check if file was created and is non-empty
 		$file_exists = file_exists( $this->output_file );
 		$file_size = $file_exists ? filesize( $this->output_file ) : 0;
 
@@ -509,6 +565,7 @@ class DatabaseDumper {
 			)
 		);
 		
+		// If dump file is less than 10% of expected database size, it's likely incomplete
 		if ( ! is_wp_error( $expected_size ) && $file_size < ( $expected_size * 0.1 ) ) {
 			\BackupEase\Logger::warning(
 				sprintf(
@@ -573,9 +630,18 @@ class DatabaseDumper {
 	 * @return string Temp dir path on success, empty string on failure.
 	 */
 	private static function create_mysqldump_symlink( string $dump_binary ): string {
-		$temp_bin_dir = sys_get_temp_dir() . '/backupease-bin-' . time();
+		if ( ! function_exists( 'symlink' ) ) {
+			\BackupEase\Logger::warning( '[WP-CLI] symlink() is disabled on this host, cannot alias the dump binary' );
+			return '';
+		}
 
-		if ( ! wp_mkdir_p( $temp_bin_dir ) ) {
+		$temp_bin_dir = sys_get_temp_dir() . '/backupease-bin-' . wp_generate_password( 32, false );
+
+		// mkdir() rather than wp_mkdir_p(), because it fails when the directory
+		// already exists and that is what proves this process created it. The name
+		// used to come from time(), so any local user on a shared host could
+		// pre-create the path and get their own directory onto the dump's PATH.
+		if ( ! mkdir( $temp_bin_dir, 0700 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
 			\BackupEase\Logger::warning( '[WP-CLI] Could not create temp bin dir for mysqldump symlink' );
 			return '';
 		}
@@ -629,6 +695,8 @@ class DatabaseDumper {
 			return;
 		}
 
+		// Estimate progress within the database range (5-35%) when a size is known,
+		// without letting it jump more than 20% at once.
 		if ( $estimated_size > 0 && $current_size > 0 ) {
 			$db_progress = 5 + ( min( 100, ( $current_size / $estimated_size ) * 100 ) * 0.30 );
 			if ( ! empty( $state['progress'] ) && $db_progress > (float) $state['progress'] + 20 ) {
@@ -637,6 +705,7 @@ class DatabaseDumper {
 			$state['progress'] = round( $db_progress, 2 );
 		}
 
+		// Honest indeterminate label - no fake byte counter.
 		$state['phase'] = __( 'Exporting database…', 'backupease' );
 
 		$engine->save_state( $state );
@@ -667,6 +736,7 @@ class DatabaseDumper {
 		$index = array_search( $table, $this->included_tables, true );
 		$done  = ( false !== $index ) ? ( (int) $index + 1 ) : (int) ( $state['db_tables_done'] ?? 0 );
 
+		// Never let the counter regress (the dump footer has no table marker).
 		$done = max( $done, (int) ( $state['db_tables_done'] ?? 0 ) );
 
 		$state['db_tables_done'] = $done;
@@ -699,7 +769,7 @@ class DatabaseDumper {
 			return '';
 		}
 
-		$read   = 32768;
+		$read   = 32768; // Last 32 KB is plenty to contain the latest table marker.
 		$offset = max( 0, $size - $read );
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
@@ -792,6 +862,8 @@ class DatabaseDumper {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	private function initialize_php_dump() {
+		// Build the included/excluded table lists (single SHOW TABLES, shared with the
+		// WP-CLI path). $this->tables drives the chunked dump below.
 		$this->compute_table_lists();
 		$this->tables = $this->included_tables;
 
@@ -802,13 +874,16 @@ class DatabaseDumper {
 			);
 		}
 
+		// Initialize table tracking (sizes calculated on-the-fly for performance)
 		$this->table_sizes     = [];
 		$this->total_db_size   = 0;
 		$this->bytes_processed = 0;
 
+		// Reset state
 		$this->current_table  = '';
 		$this->current_offset = 0;
 
+		// Write SQL header
 		$header = $this->generate_sql_header();
 		$result = $this->file_handler->write_file( $this->output_file, $header, false );
 
@@ -843,14 +918,16 @@ class DatabaseDumper {
 
 		$last_state_update = microtime( true );
 		$total_tables      = count( $this->tables );
-		$large_batch_size  = 5000;
+		$large_batch_size  = 5000; // Bigger batches since we have no time limit
 
+		// Persist the table manifest so the live log can show the table list and counts.
 		$state['db_tables_total']    = $total_tables;
 		$state['db_tables_excluded'] = $this->excluded_applied;
 		$state['db_tables_done']     = 0;
 		$engine->save_state( $state );
 
 		while ( true ) {
+			// Check cancellation between tables
 			$fresh_state = $engine->get_state();
 			if ( $fresh_state && ( $fresh_state['cancelled'] ?? false ) ) {
 				return new WP_Error(
@@ -866,6 +943,7 @@ class DatabaseDumper {
 				return true;
 			}
 
+			// Dump current table chunk using larger batch size
 			$result = $this->dump_table_chunk_with_batch( $this->current_table, $large_batch_size );
 
 			if ( is_wp_error( $result ) ) {
@@ -883,12 +961,13 @@ class DatabaseDumper {
 				}
 			}
 
+			// Update state every 3 seconds for progress polling
 			$now = microtime( true );
 			if ( $now - $last_state_update >= 3 ) {
 				$current_index           = array_search( $this->current_table, $this->tables, true );
 				$progress                = false !== $current_index ? ( $current_index / $total_tables ) * 100 : 0;
 				$done                    = ( false !== $current_index ? (int) $current_index : 0 ) + 1;
-				$state['progress']       = 5 + (int) ( $progress * 0.3 );
+				$state['progress']       = 5 + (int) ( $progress * 0.3 ); // 5-35% range
 				$state['db_tables_done'] = $done;
 				$state['phase']          = sprintf(
 					/* translators: 1: table name, 2: current table number, 3: total tables */
@@ -914,6 +993,7 @@ class DatabaseDumper {
 	private function dump_table_chunk_with_batch( string $table, int $batch_size ) {
 		global $wpdb;
 
+		// If offset is 0, write table structure
 		if ( 0 === $this->current_offset ) {
 			$result = $this->dump_table_structure( $table );
 			if ( is_wp_error( $result ) ) {
@@ -921,6 +1001,7 @@ class DatabaseDumper {
 			}
 		}
 
+		// Query table rows in chunks
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -935,8 +1016,10 @@ class DatabaseDumper {
 			return [ 'table_complete' => true ];
 		}
 
+		// Generate INSERT statements
 		$sql = $this->generate_insert_statements( $table, $rows );
 
+		// Append to file
 		$result = $this->file_handler->write_file( $this->output_file, $sql, true );
 
 		if ( is_wp_error( $result ) ) {
@@ -959,8 +1042,10 @@ class DatabaseDumper {
 	public function process_chunk() {
 		global $wpdb;
 
+		// Suspend cache to save memory
 		wp_suspend_cache_addition( true );
 
+		// If no current table, start with first table
 		if ( empty( $this->current_table ) ) {
 			$this->current_table  = $this->tables[0];
 			$this->current_offset = 0;
@@ -970,9 +1055,11 @@ class DatabaseDumper {
 		$max_time   = $this->config['max_execution_time'];
 
 		while ( microtime( true ) - $start_time < $max_time ) {
+			// Get current table index
 			$table_index = array_search( $this->current_table, $this->tables, true );
 
 			if ( false === $table_index ) {
+				// All tables processed
 				$this->write_sql_footer();
 				return [
 					'complete' => true,
@@ -981,6 +1068,7 @@ class DatabaseDumper {
 				];
 			}
 
+			// Dump current table chunk
 			$result = $this->dump_table_chunk( $this->current_table );
 
 			if ( is_wp_error( $result ) ) {
@@ -988,11 +1076,13 @@ class DatabaseDumper {
 			}
 
 			if ( $result['table_complete'] ) {
+				// Move to next table
 				$table_index++;
 				if ( $table_index < count( $this->tables ) ) {
 					$this->current_table  = $this->tables[ $table_index ];
 					$this->current_offset = 0;
 				} else {
+					// All tables processed
 					$this->write_sql_footer();
 					return [
 						'complete' => true,
@@ -1003,8 +1093,9 @@ class DatabaseDumper {
 			}
 		}
 
+		// Calculate progress based on table count (faster than byte-based)
 		$table_index = array_search( $this->current_table, $this->tables, true );
-		$progress = $table_index !== false ? ( $table_index / count( $this->tables ) ) * 100 : 0;
+		$progress = false !== $table_index ? ( $table_index / count( $this->tables ) ) * 100 : 0;
 
 		return [
 			'complete'      => false,
@@ -1032,6 +1123,7 @@ class DatabaseDumper {
 	private function dump_table_chunk( string $table ) {
 		global $wpdb;
 
+		// If offset is 0, write table structure
 		if ( 0 === $this->current_offset ) {
 			$result = $this->dump_table_structure( $table );
 			if ( is_wp_error( $result ) ) {
@@ -1039,8 +1131,10 @@ class DatabaseDumper {
 			}
 		}
 
+		// Get batch size from config
 		$batch_size = $this->config['db_batch_size'];
 
+		// Query table rows in chunks
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -1052,19 +1146,24 @@ class DatabaseDumper {
 		);
 
 		if ( empty( $rows ) ) {
+			// Table complete
 			return [ 'table_complete' => true ];
 		}
 
+		// Generate INSERT statements
 		$sql = $this->generate_insert_statements( $table, $rows );
 
+		// Append to file
 		$result = $this->file_handler->write_file( $this->output_file, $sql, true );
 
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 
+		// Update offset
 		$this->current_offset += $batch_size;
 
+		// Free memory
 		unset( $rows );
 		unset( $sql );
 
@@ -1081,6 +1180,7 @@ class DatabaseDumper {
 	private function dump_table_structure( string $table ) {
 		global $wpdb;
 
+		// Get CREATE TABLE statement
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name sanitized via esc_sql()
 		$create_table = $wpdb->get_row( 'SHOW CREATE TABLE `' . esc_sql( $table ) . '`', ARRAY_N );
 
@@ -1124,9 +1224,11 @@ class DatabaseDumper {
 
 		$sql = '';
 
+		// Get column names from first row
 		$columns = array_keys( $rows[0] );
 		$columns_sql = '`' . implode( '`, `', $columns ) . '`';
 
+		// Generate extended INSERT (more efficient)
 		$values_array = [];
 
 		foreach ( $rows as $row ) {
@@ -1135,6 +1237,15 @@ class DatabaseDumper {
 				if ( null === $value ) {
 					$values[] = 'NULL';
 				} else {
+					/*
+					 * wpdb::_real_escape() runs its result through add_placeholder_escape(),
+					 * which replaces every "%" with a 66-character {sha256} token. WordPress
+					 * strips that token again only inside wpdb::query(), via the "query" filter
+					 * registered in wpdb::placeholder_escape(). A dump written to a file never
+					 * passes through wpdb::query(), so the token must be removed here or it is
+					 * written verbatim into the .sql - breaking URL encoding (%D7%90 and the
+					 * like) and the byte counts of every serialized value.
+					 */
 					$values[] = "'" . $wpdb->remove_placeholder_escape( $wpdb->_real_escape( $value ) ) . "'";
 				}
 			}
@@ -1178,9 +1289,16 @@ class DatabaseDumper {
 	/**
 	 * Write SQL file footer
 	 *
+	 * Also lifts the cache suspension that process_all() and process_chunk() put
+	 * in place for the row loops. This is the one point every completed dump
+	 * passes through, and the rest of the run - archiving, upload, writing the
+	 * history record - should get a working object cache back.
+	 *
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	private function write_sql_footer() {
+		wp_suspend_cache_addition( false );
+
 		$footer = "\n/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n";
 		$footer .= "/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;\n";
 		$footer .= "/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;\n";
@@ -1225,43 +1343,4 @@ class DatabaseDumper {
 		return $this->file_handler->get_database_size();
 	}
 
-	/**
-	 * Get individual table sizes for progress weighting
-	 *
-	 * @param array $tables Table names
-	 *
-	 * @return array Associative array of table => size in bytes
-	 */
-	private function get_table_sizes( array $tables ): array {
-		global $wpdb;
-
-		$table_sizes = [];
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$results = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT table_name, data_length + index_length AS size 
-				FROM information_schema.TABLES 
-				WHERE table_schema = %s",
-				DB_NAME
-			),
-			ARRAY_A
-		);
-
-		if ( ! empty( $results ) ) {
-			foreach ( $results as $row ) {
-				if ( in_array( $row['table_name'], $tables, true ) ) {
-					$table_sizes[ $row['table_name'] ] = (int) $row['size'];
-				}
-			}
-		}
-
-		foreach ( $tables as $table ) {
-			if ( ! isset( $table_sizes[ $table ] ) ) {
-				$table_sizes[ $table ] = 1024;
-			}
-		}
-
-		return $table_sizes;
-	}
 }

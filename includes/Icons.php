@@ -49,6 +49,10 @@ class Icons {
 	 * - class="provider-icon provider-icon--{slug}"
 	 * - aria-hidden="true" focusable="false" role="img"
 	 *
+	 * The result is filtered through {@see wp_kses()} with {@see self::get_allowed_svg_tags()},
+	 * so the returned markup is safe to print directly and matches what get_icons()
+	 * documents its values to be.
+	 *
 	 * @param string $file_path Absolute path to the SVG file.
 	 * @param string $slug      Provider slug for the icon class.
 	 *
@@ -67,6 +71,7 @@ class Icons {
 
 		$class = 'provider-icon provider-icon--' . sanitize_html_class( $slug );
 
+		// Rewrite the opening <svg> tag: strip width/height/class, inject ours.
 		$svg = preg_replace_callback(
 			'/<svg\b([^>]*)>/i',
 			static function ( array $m ) use ( $class ): string {
@@ -79,7 +84,11 @@ class Icons {
 			1
 		);
 
-		return ( null === $svg ) ? '' : $svg;
+		if ( null === $svg ) {
+			return '';
+		}
+
+		return wp_kses( $svg, self::get_allowed_svg_tags() );
 	}
 
 	/**
@@ -98,10 +107,19 @@ class Icons {
 			return self::$icons;
 		}
 
+		// The five Pro provider icons are bundled here as well as in Pro, because
+		// the Storage tab renders a locked card for each of them when Pro is
+		// inactive. Pro re-registers the same slugs from its own copies, so an
+		// active Pro install is unchanged.
 		$icons = [
 			'local'        => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-local-server.svg', 'local' ),
 			'google-drive' => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-google-drive.svg', 'google-drive' ),
 			'googledrive'  => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-google-drive.svg', 'google-drive' ),
+			'ftp'          => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-ftp.svg', 'ftp' ),
+			'sftp'         => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-sftp.svg', 'sftp' ),
+			'onedrive'     => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-microsoft-onedrive.svg', 'onedrive' ),
+			'dropbox'      => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-dropbox.svg', 'dropbox' ),
+			's3compatible' => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-s3.svg', 's3compatible' ),
 		];
 
 		/**

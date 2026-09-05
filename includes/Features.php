@@ -57,8 +57,10 @@ final class Features {
 	 * @return void
 	 */
 	private function load_features(): void {
+		// Initialize Exclusions feature
 		$this->exclusions = Features\Exclusions::get_instance();
 
+		// Initialize Scheduler feature
 		$this->scheduler = Features\Scheduler::get_instance();
 	}
 
