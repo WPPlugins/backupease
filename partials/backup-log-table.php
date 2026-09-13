@@ -15,6 +15,7 @@
 defined( 'ABSPATH' ) || exit;
 
 use BackupEase\Icons;
+use BackupEase\UiIcons;
 
 // ── Static SVG icons ─────────────────────────────────────────────────────────
 $backupease_svg_download = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>';
@@ -127,22 +128,35 @@ if ( empty( $backups ) ) {
 			</td>
 			<td>
 				<div class="pwp-action-group">
-					<?php if ( $backupease_download_db_url ) { ?>
-						<a href="<?php echo esc_url( $backupease_download_db_url ); ?>" class="pwp-act-btn backupease-log-download-db" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
-							<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
-							<?php esc_html_e( 'SQL', 'backupease' ); ?>
-						</a>
-					<?php } ?>
-					<?php if ( $backupease_download_zip_url ) { ?>
-						<a href="<?php echo esc_url( $backupease_download_zip_url ); ?>" class="pwp-act-btn backupease-log-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
-							<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
-							<?php esc_html_e( 'ZIP', 'backupease' ); ?>
-						</a>
+					<?php if ( $backupease_download_db_url || $backupease_download_zip_url ) { ?>
+						<div class="pwp-menu">
+							<button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
+								<?php echo wp_kses( $backupease_svg_download, Icons::get_allowed_svg_tags() ); ?>
+								<?php esc_html_e( 'Download', 'backupease' ); ?>
+								<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
+							</button>
+							<div class="pwp-menu-panel" role="menu" hidden>
+								<?php if ( $backupease_download_db_url ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-log-download-db" href="<?php echo esc_url( $backupease_download_db_url ); ?>" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
+										<?php UiIcons::render( 'database' ); ?>
+										<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
+									</a>
+								<?php } ?>
+								<?php if ( $backupease_download_zip_url ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-log-download-zip" href="<?php echo esc_url( $backupease_download_zip_url ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+										<?php UiIcons::render( 'files' ); ?>
+										<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+									</a>
+								<?php } ?>
+							</div>
+						</div>
 					<?php } ?>
 					<button
 						type="button"
-						class="pwp-act-btn danger backupease-log-delete"
+						class="pwp-act-btn pwp-act-btn-icon danger backupease-log-delete"
 						data-backup-id="<?php echo esc_attr( (string) $backupease_backup['id'] ); ?>"
+						title="<?php esc_attr_e( 'Delete this log entry and its files', 'backupease' ); ?>"
+						aria-label="<?php esc_attr_e( 'Delete this log entry and its files', 'backupease' ); ?>"
 					><?php echo wp_kses( $backupease_svg_trash, Icons::get_allowed_svg_tags() ); ?></button>
 				</div>
 			</td>

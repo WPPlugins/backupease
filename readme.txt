@@ -1,16 +1,16 @@
-=== BackupEase ===
+=== BackupEase - Scheduled Backup, Restore & Site Migration ===
 Contributors: precisionwp
-Tags: backup, restore, database, migration, scheduled backups
+Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.2.3
+Stable tag: 2.3.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: backupease
 Domain Path: /languages
 
-WordPress backups that finish on any host - WP-CLI or chunked PHP, scheduled runs, Google Drive sync, and one-click site migration.
+WordPress backups that finish on any host, shared hosting included - WP-CLI or chunked PHP, scheduled runs, Google Drive sync, one-click migration.
 
 == Description ==
 
@@ -42,6 +42,12 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Scheduled Backup**: Set it and forget it - daily, weekly, or monthly.
 - **Works on Any Host**: Automatically uses WP-CLI when available for speed, or pure PHP when it isn't - no shell access needed, no timeouts.
 - **Full Site Backup**: Complete database and file backups, so nothing gets left behind.
+
+= Restore =
+- **One-Click Restore**: Put your site back from any backup, database, files, or both, without phpMyAdmin or FTP.
+- **Safe by Default**: Your old database is set aside instead of deleted, and replaced files are kept, so a restore that fails partway through undoes itself.
+- **Undo**: Changed your mind after a restore finished? One click gives you your site back exactly as it was, for up to 24 hours.
+- **Test a Backup**: Check that a backup is complete and readable without touching your live site.
 
 = Easy to Manage =
 - **Backup History**: See every backup, with status, size, and method, from one dashboard.
@@ -167,7 +173,16 @@ If a scheduled backup fails, you'll receive an email notification (if enabled). 
 Yes, you can cancel a backup in progress using the Cancel button on the progress bar. This will stop the backup process and clean up temporary files.
 
 = How do I restore a backup? =
-Currently, BackupEase focuses on creating backups. You can download the database (.sql) and files (.zip) separately and restore them manually or use your hosting control panel's restore tools. Automated restoration is planned for a future release.
+Open the Restore tab, pick a backup and press Restore. You can restore the database, the files, or both. No phpMyAdmin and no FTP needed.
+
+Your current database is kept aside while the restore runs, so if the result is not what you expected you can press Undo and get your site back exactly as it was. If the restore fails partway through, BackupEase puts everything back on its own.
+
+Restoring a backup onto a different web address (moving a site to a new domain) needs BackupEase Pro 2.1 or newer, because every address saved inside the database has to be rewritten, including the ones buried inside theme and plugin settings. With Pro installed, BackupEase does that rewriting for you as part of the restore. The free plugin restores a site onto the address it was taken from.
+
+Pro looks for your old address written every way it is likely to appear: with or without https, with or without www at the front, the form page builders such as Elementor save it in, the form used when one address is stored inside another such as a saved redirect, and the coded form some plugins keep their settings in. So links written before you moved to a secure certificate are caught too. If a handful of images or links still point at the old site after a move, it will be a plugin that stores its settings in an unusual format, and you can fix those by hand.
+
+= Can I check a backup without restoring it? =
+Yes. Press Test next to any backup. BackupEase reads the whole database file into a temporary copy, checks it is complete and readable, then throws the copy away. Nothing on your site is changed.
 
 = Does BackupEase work on WordPress Multisite? =
 Basic compatibility exists.
@@ -235,6 +250,16 @@ Unlock all Pro features with BackupEase Pro.
 7. Settings
 
 == Changelog ==
+
+= 2.3.0 =
+
+* Added: Restore. There is now a Restore tab where you pick a backup, the database, the files, or both, and put your site back the way it was, without phpMyAdmin and without FTP. Backups kept on Google Drive can be restored straight from the same tab; BackupEase downloads them for you a piece at a time, so even a very large backup comes down without running your server out of memory or timing out. Your old database tables are set aside instead of deleted and any replaced file is kept, so a restore that fails partway through returns your site to how it was before you pressed Restore, and if the restore finished but the result is not what you wanted, the Undo button gives you your site back exactly as it was for up to 24 hours. There is also a Test button next to every backup: BackupEase reads the whole database file into a temporary copy to make sure it is complete and readable, then throws the copy away, so you can find out a backup is broken before the day you need it. Nothing on your site changes when you test. Restoring a backup onto a different web address needs BackupEase Pro 2.1 or newer, because every address saved inside the database has to be rewritten.
+* Fixed: Emoji, and a handful of other characters that take up more room than usual, could be written into your database backup as a question mark and were then gone for good. Sites set up a few years ago were the ones affected. Backups made from now on keep them. Hebrew, Arabic, Greek, Russian and Chinese text was never affected.
+* Fixed: In Recent Backups, the button that removes a backup still kept on your own server disappeared from the list as soon as the list refreshed after a delete, an upload, or a change of page. It only came back when you reloaded the whole page.
+* Fixed: The page buttons under Recent Backups were too large. They now match the rest of the plugin.
+* Fixed: The folder used while a backup is being built is now protected on Windows servers running IIS as well.
+* Fixed: In Recent Backups, the Storage names lost their rounded background whenever the list refreshed on its own, after a backup finished or a delete, an upload, or a change of page. They came back when you reloaded the page.
+* Tweak: The Actions column in Recent Backups was getting crowded, with a separate button for every place a backup was stored. The database and files downloads are now under one Download menu, everything you can upload to is under one Upload to menu, and removing a backup from one place is now the small x on that place's name in the Storage column. Restoring and testing a backup have moved out of this list entirely, to the Restore tab, where they belong. The Backup Log tab got the same Download menu, and its delete button is no longer shorter than the buttons beside it.
 
 = 2.2.3 =
 
@@ -339,3 +364,8 @@ Unlock all Pro features with BackupEase Pro.
 = 1.0.0 =
 
 - Initial release of BackupEase
+
+== Upgrade Notice ==
+
+= 2.3.0 =
+Adds Restore. Put your site back from any backup, database, files, or both, without phpMyAdmin or FTP. Includes a 24-hour Undo and a Test button that checks a backup is readable before you need it.

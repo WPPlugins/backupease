@@ -1519,6 +1519,51 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     flex-wrap: wrap;
 }
 
+.backupease-admin-page .backupease-storage-badge {
+    padding-right: 4px;
+}
+
+.backupease-admin-page .backupease-storage-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin-left: 1px;
+    background: none;
+    border: none;
+    border-radius: 999px;
+    color: inherit;
+    opacity: 0.45;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.backupease-admin-page .backupease-storage-remove svg {
+    width: 10px;
+    height: 10px;
+}
+
+.backupease-admin-page .backupease-storage-remove:hover,
+.backupease-admin-page .backupease-storage-remove:focus {
+    background: rgba(var(--be-rust-rgb), 0.15);
+    color: var(--be-rust);
+    opacity: 1;
+}
+
+.backupease-admin-page .backupease-storage-remove:disabled {
+    cursor: default;
+    opacity: 0.3;
+}
+
+.backupease-admin-page .backupease-storage-remove .dashicons {
+    width: 12px;
+    height: 12px;
+    font-size: 12px;
+    line-height: 12px;
+}
+
 .backupease-admin-page .pill {
     display: inline-flex;
     align-items: center;
@@ -1598,10 +1643,33 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
    .pwp-page-btn (see PrecisionWP.css) - markup updated in Plugin.php's
    render_pagination_html() and backup-log-table.php. */
 
+/* The page buttons carry no core `button` class, so the disabled and ellipsis
+   states core used to supply are defined here. */
+.backupease-admin-page .pwp-pagination {
+    flex-wrap: wrap;
+}
+
+.backupease-admin-page .backupease-page-ellipsis {
+    padding: 0 2px;
+    color: var(--pwp-muted);
+}
+
+/* The current page is disabled too, so it is excluded here to keep its active styling */
+.backupease-admin-page .pwp-page-btn:disabled:not(.active) {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.backupease-admin-page .pwp-page-btn:disabled:not(.active):hover {
+    background: transparent;
+    color: var(--pwp-muted);
+}
+
 /* Loading overlay used by recent-backups table refresh */
 .backupease-admin-page .backupease-table-loading-overlay {
     position: absolute;
     inset: 0;
+    height: 100%;
     background: rgba(var(--be-paper-rgb), 0.7);
     backdrop-filter: blur(2px);
     display: grid;
@@ -1763,6 +1831,15 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     font-family: var(--be-font-mono), monospace;
     font-size: 11px;
     color: var(--be-ink-2);
+}
+
+@media (max-width: 768px) {
+    .backupease-admin-page .log-filter-bar #backuplog-filter-storage,
+    .backupease-admin-page .log-filter-bar #backuplog-filter-status,
+    .backupease-admin-page .log-filter-bar #backuplog-filter-type {
+        width: 100%;
+        max-width: 100%;
+    }
 }
 
 
@@ -3725,6 +3802,17 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     text-decoration: underline;
 }
 
+@media (max-width: 768px) {
+    .backupease-admin-page .field-status-err {
+        display: initial;
+    }
+
+    .backupease-admin-page .field-status-err svg {
+        position: relative;
+        top: 1px;
+        margin-right: 5px;
+    }
+}
 
 /* ==========================================================================
    Google Drive setup wizard
@@ -4674,4 +4762,37 @@ body.backupease-theme-light .backupease-review-notice .be-rr-btn-text {
 body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:hover,
 body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
     color: #dc2626;
+}
+
+/* Restore */
+
+.backupease-restore-note {
+    color: var(--be-amber);
+    margin: 0;
+}
+
+.backupease-restore-detail {
+    color: var(--pwp-text-muted, #9aa5a0);
+    font-size: 13px;
+    margin: 8px 0 16px;
+}
+
+#backupease-restore-confirm .pwp-field-label {
+    align-items: center;
+    display: flex;
+    font-weight: 400;
+    gap: 8px;
+}
+
+#backupease-restore-list .pwp-data-table {
+    width: 100%;
+}
+
+#backupease-restore-list .backup-label-badge {
+    margin-top: 4px;
+}
+
+#backupease-restore-dismiss,
+#backupease-restore-cancel {
+    align-self: flex-start;
 }

@@ -109,9 +109,6 @@ trait HttpRetry {
 	 */
 	private function retry_delay( $response, int $attempt ): int {
 		if ( ! is_wp_error( $response ) ) {
-			// wp_remote_retrieve_header() hands back an array when the header is
-			// sent more than once; casting that straight to int would silently
-			// yield 1 and defeat the point of honouring it.
 			$retry_after = wp_remote_retrieve_header( $response, 'retry-after' );
 			$retry_after = is_array( $retry_after ) ? (int) reset( $retry_after ) : (int) $retry_after;
 

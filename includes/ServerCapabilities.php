@@ -66,13 +66,38 @@ class ServerCapabilities {
 	/**
 	 * Check whether a specific PHP function is available on this server.
 	 *
+	 * Answers from the live PHP configuration rather than the stored snapshot.
+	 * The option is written once and never re-checked, so it outlives the truth
+	 * whenever it was captured under a different SAPI, a different PHP version
+	 * or a since-changed disable_functions - the CLI SAPI in particular usually
+	 * allows exec() where the web pool does not. Acting on a stale "available"
+	 * throws "Call to undefined function" under PHP 8, which is an \Error, not
+	 * an \Exception, so it kills the request instead of falling back. Testing
+	 * live costs nothing.
+	 *
 	 * @param string $function Function name to check (e.g. 'exec').
 	 *
 	 * @return bool True if the function exists and is not in disable_functions.
 	 */
 	public static function function_available( string $function ): bool {
-		$capabilities = self::get();
-		return ! empty( $capabilities['functions'][ $function ] );
+		return self::is_function_live( $function );
+	}
+
+	/**
+	 * Test one function against the live PHP configuration.
+	 *
+	 * @param string $function Function name to test.
+	 *
+	 * @return bool True if the function exists and is not in disable_functions.
+	 */
+	private static function is_function_live( string $function ): bool {
+		if ( ! function_exists( $function ) ) {
+			return false;
+		}
+
+		$disabled = array_map( 'trim', explode( ',', strtolower( (string) ini_get( 'disable_functions' ) ) ) );
+
+		return ! in_array( strtolower( $function ), $disabled, true );
 	}
 
 	/**
@@ -82,11 +107,13 @@ class ServerCapabilities {
 	 * disabled via php.ini disable_functions, the WP-CLI process will throw a
 	 * fatal error even though the WP-CLI binary itself is present.
 	 *
+	 * Answers live for the same reason function_available() does: a stored "yes"
+	 * that no longer holds turns this from a capability check into a fatal.
+	 *
 	 * @return bool True if exec() is available and WP-CLI DB dump is supported.
 	 */
 	public static function wpcli_db_dump_supported(): bool {
-		$capabilities = self::get();
-		return ! empty( $capabilities['wpcli_db_dump_supported'] );
+		return self::is_function_live( 'exec' );
 	}
 
 	/**
@@ -117,44 +144,77 @@ class ServerCapabilities {
 	 * user, best match first.
 	 *
 	 * Cascade:
-	 * 1. `which wp` - only when shell_exec() is genuinely callable (function_available()
-	 *    covers both function_exists() and php.ini disable_functions).
+	 * 1. `which wp` (`where wp` under cmd.exe) - only when shell_exec() is genuinely
+	 *    callable (function_available() covers both function_exists() and php.ini
+	 *    disable_functions).
 	 * 2. Common install locations - the fallback that matters on shared hosting, where
 	 *    shell_exec() is routinely disabled and step 1 can never run.
 	 * 3. is_executable() on every candidate, so a path that exists but that the
 	 *    web-server user cannot run is discarded rather than reported as "found".
+	 *    Windows judges that by file extension, so it uses a readable-file check and
+	 *    an extension filter instead - see below.
 	 *
 	 * @return array List of absolute paths, best match first. Empty if none found.
 	 */
 	public static function get_wp_cli_candidates(): array {
 		$candidates = [];
 
-		// `which` is POSIX-only, and the redirect syntax would create a stray "nul"
-		// file under cmd.exe.
 		$is_windows = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
 
-		if ( ! $is_windows && self::function_available( 'shell_exec' ) ) {
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
-			$resolved = trim( (string) @shell_exec( 'which wp 2>/dev/null' ) );
+		if ( self::function_available( 'shell_exec' ) ) {
+			$lookup = $is_windows ? 'where wp 2>nul' : 'which wp 2>/dev/null';
 
-			if ( '' !== $resolved ) {
-				$candidates[] = $resolved;
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+			$resolved = (string) @shell_exec( $lookup );
+
+			foreach ( preg_split( '/\R/', $resolved ) as $line ) {
+				$line = trim( (string) $line );
+
+				if ( '' !== $line ) {
+					$candidates[] = $is_windows ? wp_normalize_path( $line ) : $line;
+				}
 			}
 		}
 
-		$common_paths = [
-			'/usr/local/bin/wp',
-			'/usr/bin/wp',
-			'/opt/wp-cli/bin/wp',
-			'/usr/local/wp-cli/wp',
-		];
+		if ( $is_windows ) {
+			$shim_dirs = [];
+			foreach ( $candidates as $found ) {
+				$shim_dirs[] = untrailingslashit( wp_normalize_path( dirname( $found ) ) );
+			}
 
-		// getenv() returns false under some FPM pools; guard so we do not probe a
-		// bogus "/.local/bin/wp".
-		$home = untrailingslashit( (string) getenv( 'HOME' ) );
-		if ( '' !== $home ) {
-			$common_paths[] = $home . '/.local/bin/wp';
-			$common_paths[] = $home . '/bin/wp';
+			$common_paths = [ 'C:/wp-cli/wp-cli.phar' ];
+
+			foreach ( self::get_localwp_roots() as $root ) {
+				$common_paths[] = $root . '/resources/extraResources/bin/wp-cli/wp-cli.phar';
+			}
+
+			foreach ( $shim_dirs as $dir ) {
+				$common_paths[] = $dir . '/wp-cli.phar';
+			}
+
+			$common_paths[] = 'C:/wp-cli/wp';
+
+			$appdata = untrailingslashit( wp_normalize_path( (string) getenv( 'APPDATA' ) ) );
+			if ( '' !== $appdata ) {
+				$common_paths[] = $appdata . '/Composer/vendor/bin/wp';
+			}
+
+			foreach ( $shim_dirs as $dir ) {
+				$common_paths[] = $dir . '/wp';
+			}
+		} else {
+			$common_paths = [
+				'/usr/local/bin/wp',
+				'/usr/bin/wp',
+				'/opt/wp-cli/bin/wp',
+				'/usr/local/wp-cli/wp',
+			];
+
+			$home = untrailingslashit( (string) getenv( 'HOME' ) );
+			if ( '' !== $home ) {
+				$common_paths[] = $home . '/.local/bin/wp';
+				$common_paths[] = $home . '/bin/wp';
+			}
 		}
 
 		/**
@@ -176,6 +236,21 @@ class ServerCapabilities {
 				continue;
 			}
 
+			if ( $is_windows ) {
+				$extension = strtolower( (string) pathinfo( $path, PATHINFO_EXTENSION ) );
+
+				if ( in_array( $extension, [ 'bat', 'cmd', 'com', 'exe' ], true ) ) {
+					continue;
+				}
+
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( @is_file( $path ) && @is_readable( $path ) ) {
+					$executable[] = $path;
+				}
+
+				continue;
+			}
+
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors
 			if ( @is_executable( $path ) ) {
 				$executable[] = $path;
@@ -183,6 +258,43 @@ class ServerCapabilities {
 		}
 
 		return $executable;
+	}
+
+	/**
+	 * Locate LocalWP's application root(s) on Windows.
+	 *
+	 * The first route is the reliable one and needs nothing from the environment:
+	 * when Local is serving the request, PHP_BINARY is Local's own bundled
+	 * interpreter under <AppData>/Roaming/Local/lightning-services/<php-version>/
+	 * bin/win64/, which pins <AppData> directly. That matters because Local spawns
+	 * php-cgi itself and there is no guarantee the user environment reaches it -
+	 * the shipped php.ini template sets variables_order without "E".
+	 *
+	 * The environment variables are the fallback, and ProgramFiles additionally
+	 * covers a machine-wide install.
+	 *
+	 * @return array Candidate LocalWP install roots, best match first.
+	 */
+	private static function get_localwp_roots(): array {
+		$roots  = [];
+		$binary = wp_normalize_path( (string) PHP_BINARY );
+		$offset = strpos( $binary, '/lightning-services/' );
+
+		if ( false !== $offset ) {
+			$roots[] = dirname( substr( $binary, 0, $offset ), 2 ) . '/Local/Programs/Local';
+		}
+
+		$localappdata = untrailingslashit( wp_normalize_path( (string) getenv( 'LOCALAPPDATA' ) ) );
+		if ( '' !== $localappdata ) {
+			$roots[] = $localappdata . '/Programs/Local';
+		}
+
+		$program_files = untrailingslashit( wp_normalize_path( (string) getenv( 'ProgramFiles' ) ) );
+		if ( '' !== $program_files ) {
+			$roots[] = $program_files . '/Local';
+		}
+
+		return array_unique( $roots );
 	}
 
 	/**
@@ -246,17 +358,13 @@ class ServerCapabilities {
 	 * @return array Capabilities array.
 	 */
 	private static function detect(): array {
-		$disabled_raw = (string) ini_get( 'disable_functions' );
-		$disabled     = array_map( 'trim', explode( ',', strtolower( $disabled_raw ) ) );
-
 		$functions = [];
 		foreach ( self::EXEC_FUNCTIONS as $func ) {
-			$functions[ $func ] = function_exists( $func ) && ! in_array( strtolower( $func ), $disabled, true );
+			$functions[ $func ] = self::is_function_live( $func );
 		}
 
 		return [
 			'functions'               => $functions,
-			// WP-CLI's `wp db export` uses exec() - it fails if exec() is disabled.
 			'wpcli_db_dump_supported' => $functions['exec'],
 			'detected_at'             => time(),
 		];

@@ -71,7 +71,6 @@ class Icons {
 
 		$class = 'provider-icon provider-icon--' . sanitize_html_class( $slug );
 
-		// Rewrite the opening <svg> tag: strip width/height/class, inject ours.
 		$svg = preg_replace_callback(
 			'/<svg\b([^>]*)>/i',
 			static function ( array $m ) use ( $class ): string {
@@ -107,10 +106,6 @@ class Icons {
 			return self::$icons;
 		}
 
-		// The five Pro provider icons are bundled here as well as in Pro, because
-		// the Storage tab renders a locked card for each of them when Pro is
-		// inactive. Pro re-registers the same slugs from its own copies, so an
-		// active Pro install is unchanged.
 		$icons = [
 			'local'        => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-local-server.svg', 'local' ),
 			'google-drive' => self::get_svg( BACKUPEASE_DIR . 'assets/img/icon-google-drive.svg', 'google-drive' ),

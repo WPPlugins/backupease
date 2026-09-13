@@ -15,6 +15,11 @@ $backupease_settings        = BackupEase\Plugin::get_settings();
 $backupease_aggressiveness  = $backupease_settings['aggressiveness'] ?? 'medium';
 $backupease_wpcli_available = $backupease_settings['wpcli_enabled'] ?? false;
 
+// A /usr/local/bin/wp hint is meaningless on Windows, where WP-CLI is a .phar run
+// through PHP and there is no conventional install directory to point at.
+$backupease_is_windows      = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
+$backupease_wpcli_path_hint = $backupease_is_windows ? 'C:\\wp-cli\\wp-cli.phar' : '/usr/local/bin/wp';
+
 global $wpdb;
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 $backupease_all_db_tables   = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $wpdb->prefix ) . '%' ) );
@@ -187,6 +192,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
             <a href="#scheduled-backups" class="backupease-tab-link pwp-tab" data-tab="scheduled-backups">
 				<?php echo wp_kses( (string) file_get_contents( BACKUPEASE_DIR . 'assets/img/icon-scheduled-backups.svg' ), Icons::get_allowed_svg_tags() ); ?>
 				<?php esc_html_e( 'Scheduled Backups', 'backupease' ); ?>
+            </a>
+            <a href="#restore" class="backupease-tab-link pwp-tab" data-tab="restore">
+				<?php UiIcons::render( 'restore' ); ?>
+				<?php esc_html_e( 'Restore', 'backupease' ); ?>
             </a>
             <a href="#backup-log" class="backupease-tab-link pwp-tab" data-tab="backup-log">
 				<?php echo wp_kses( (string) file_get_contents( BACKUPEASE_DIR . 'assets/img/icon-backup-log.svg' ), Icons::get_allowed_svg_tags() ); ?>
@@ -390,7 +399,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                         </tr>
                                         </thead>
                                         <tbody>
-										<?php foreach ( $backupease_backups as $backupease_backup ) { ?>
+										<?php
+										foreach ( $backupease_backups as $backupease_backup ) {
+											$backupease_storage_locations = $backupease_backup['storage_locations'] ?? [ 'local' ];
+											?>
                                             <tr>
                                                 <td>
                                                     <div class="cell-datetime">
@@ -439,15 +451,24 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </td>
                                                 <td>
                                                     <div class="backupease-storage-locations">
-														<?php foreach ( $backupease_backup['storage_locations'] as $backupease_location ) { ?>
+														<?php foreach ( $backupease_storage_locations as $backupease_location ) { ?>
 															<?php
 															$backupease_loc_label     = $backupease_storage_labels[ $backupease_location ] ?? ucfirst( $backupease_location );
 															$backupease_loc_slug      = sanitize_html_class( $backupease_location );
 															$backupease_loc_icon      = \BackupEase\Icons::get( $backupease_location );
 															$backupease_loc_icon_html = '' !== $backupease_loc_icon ? $backupease_loc_icon : UiIcons::get( 'cloud' );
+															/* translators: %s: storage location label (e.g. "Local Server", "Google Drive") */
+															$backupease_loc_delete = sprintf( __( 'Delete this backup from %s', 'backupease' ), $backupease_loc_label );
 															echo '<span class="pwp-pill pwp-pill-muted backupease-storage-badge backupease-storage-' . esc_attr( $backupease_loc_slug ) . '">';
 															echo wp_kses( $backupease_loc_icon_html, Icons::get_allowed_svg_tags() );
 															echo esc_html( $backupease_loc_label );
+															echo '<button type="button" class="backupease-storage-remove backupease-delete-from-provider"';
+															echo ' data-backup-id="' . esc_attr( $backupease_backup['id'] ) . '"';
+															echo ' data-provider="' . esc_attr( $backupease_location ) . '"';
+															echo ' title="' . esc_attr( $backupease_loc_delete ) . '"';
+															echo ' aria-label="' . esc_attr( $backupease_loc_delete ) . '">';
+															UiIcons::render( 'x' );
+															echo '</button>';
 															echo '</span>';
 															?>
 														<?php } ?>
@@ -455,19 +476,65 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </td>
                                                 <td class="backupease-backup-actions">
                                                     <div class="pwp-action-group">
-														<?php if ( $backupease_backup['db_exists'] ) { ?>
-                                                            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
-																<?php UiIcons::render( 'download' ); ?>
-																<?php esc_html_e( 'SQL', 'backupease' ); ?>
-                                                            </a>
+														<?php if ( $backupease_backup['db_exists'] || $backupease_backup['zip_exists'] ) { ?>
+                                                            <div class="pwp-menu">
+                                                                <button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
+																	<?php UiIcons::render( 'download' ); ?>
+																	<?php esc_html_e( 'Download', 'backupease' ); ?>
+																	<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
+                                                                </button>
+                                                                <div class="pwp-menu-panel" role="menu" hidden>
+																	<?php if ( $backupease_backup['db_exists'] ) { ?>
+                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
+																			<?php UiIcons::render( 'database' ); ?>
+																			<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
+                                                                        </a>
+																	<?php } ?>
+																	<?php if ( $backupease_backup['zip_exists'] ) { ?>
+                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+																			<?php UiIcons::render( 'files' ); ?>
+																			<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+                                                                        </a>
+																	<?php } ?>
+                                                                </div>
+                                                            </div>
 														<?php } ?>
-														<?php if ( $backupease_backup['zip_exists'] ) { ?>
-                                                            <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
-																<?php UiIcons::render( 'download' ); ?>
-																<?php esc_html_e( 'ZIP', 'backupease' ); ?>
-                                                            </a>
+														<?php
+														$backupease_failed_destinations  = $backupease_backup['failed_destinations'] ?? [];
+														$backupease_uploadable_providers = array_diff(
+															$backupease_available_remote_providers,
+															$backupease_storage_locations,
+															$backupease_failed_destinations
+														);
+														$backupease_upload_targets   = array_values( array_unique( array_merge( $backupease_failed_destinations, $backupease_uploadable_providers ) ) );
+														$backupease_has_orphan_local = ( $backupease_backup['db_exists'] || $backupease_backup['zip_exists'] ) && ! in_array( 'local', $backupease_storage_locations, true );
+														?>
+														<?php if ( ! empty( $backupease_upload_targets ) ) { ?>
+                                                            <div class="pwp-menu">
+                                                                <button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
+																	<?php UiIcons::render( 'upload' ); ?>
+																	<?php esc_html_e( 'Upload to', 'backupease' ); ?>
+																	<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
+                                                                </button>
+                                                                <div class="pwp-menu-panel" role="menu" hidden>
+																	<?php
+																	foreach ( $backupease_upload_targets as $backupease_location ) {
+																		$backupease_location_label = $backupease_storage_labels[ $backupease_location ] ?? ucfirst( $backupease_location );
+																		/* translators: %s: storage location label (e.g. "Google Drive") */
+																		$backupease_label = sprintf( __( 'Upload to %s', 'backupease' ), $backupease_location_label );
+																		?>
+                                                                        <button type="button" role="menuitem" class="pwp-menu-item backupease-retry-upload"
+                                                                                data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>"
+                                                                                data-provider="<?php echo esc_attr( $backupease_location ); ?>"
+                                                                                title="<?php echo esc_attr( $backupease_label ); ?>">
+																			<?php UiIcons::render( 'upload' ); ?>
+																			<?php echo esc_html( $backupease_location_label ); ?>
+                                                                        </button>
+																	<?php } ?>
+                                                                </div>
+                                                            </div>
 														<?php } ?>
-														<?php if ( $backupease_backup['zip_exists'] || $backupease_backup['db_exists'] ) { ?>
+														<?php if ( $backupease_backup['db_exists'] || $backupease_backup['zip_exists'] ) { ?>
                                                             <button type="button" class="pwp-act-btn backupease-copy-path"
                                                                     data-db-path="<?php echo esc_attr( $backupease_backup['db_file'] ); ?>"
                                                                     data-zip-path="<?php echo esc_attr( $backupease_backup['zip_file'] ); ?>"
@@ -476,63 +543,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 																<?php esc_html_e( 'Copy Path', 'backupease' ); ?>
                                                             </button>
 														<?php } ?>
-														<?php
-														$backupease_storage_locations   = $backupease_backup['storage_locations'] ?? [];
-														$backupease_failed_destinations = $backupease_backup['failed_destinations'] ?? [];
-														foreach ( $backupease_storage_locations as $backupease_location ) {
-															$backupease_location_label = $backupease_storage_labels[ $backupease_location ] ?? ucfirst( $backupease_location );
-															/* translators: %s: storage location label (e.g. "Local Server", "Google Drive") */
-															$backupease_label = sprintf( __( 'Delete %s', 'backupease' ), $backupease_location_label );
-															?>
-                                                            <button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
-                                                                    data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>"
-                                                                    data-provider="<?php echo esc_attr( $backupease_location ); ?>"
-                                                                    title="<?php echo esc_attr( $backupease_label ); ?>">
-																<?php UiIcons::render( 'trash' ); ?>
-																<?php echo esc_html( $backupease_label ); ?>
-                                                            </button>
-														<?php } ?>
-														<?php foreach ( $backupease_failed_destinations as $backupease_location ) { ?>
-															<?php
-															$backupease_location_label = $backupease_storage_labels[ $backupease_location ] ?? ucfirst( $backupease_location );
-															/* translators: %s: storage location label (e.g. "Google Drive") */
-															$backupease_label = sprintf( __( 'Upload to %s', 'backupease' ), $backupease_location_label );
-															?>
-                                                            <button type="button" class="pwp-act-btn backupease-retry-upload"
-                                                                    data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>"
-                                                                    data-provider="<?php echo esc_attr( $backupease_location ); ?>"
-                                                                    title="<?php echo esc_attr( $backupease_label ); ?>">
-																<?php UiIcons::render( 'upload' ); ?>
-																<?php echo esc_html( $backupease_label ); ?>
-                                                            </button>
-														<?php } ?>
-														<?php
-														$backupease_uploadable_providers = array_diff(
-															$backupease_available_remote_providers,
-															$backupease_storage_locations,
-															$backupease_failed_destinations
-														);
-														foreach ( $backupease_uploadable_providers as $backupease_location ) {
-															$backupease_location_label = $backupease_storage_labels[ $backupease_location ] ?? ucfirst( $backupease_location );
-															/* translators: %s: storage location label (e.g. "Google Drive") */
-															$backupease_label = sprintf( __( 'Upload to %s', 'backupease' ), $backupease_location_label );
-															?>
-                                                            <button type="button" class="pwp-act-btn backupease-retry-upload"
-                                                                    data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>"
-                                                                    data-provider="<?php echo esc_attr( $backupease_location ); ?>"
-                                                                    title="<?php echo esc_attr( $backupease_label ); ?>">
-																<?php UiIcons::render( 'upload' ); ?>
-																<?php echo esc_html( $backupease_label ); ?>
-                                                            </button>
-														<?php } ?>
-														<?php if ( ( $backupease_backup['db_exists'] || $backupease_backup['zip_exists'] ) && ! in_array( 'local', $backupease_storage_locations, true ) ) { ?>
-															<?php $backupease_label = __( 'Delete Local Server', 'backupease' ); ?>
+														<?php if ( $backupease_has_orphan_local ) { ?>
                                                             <button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
                                                                     data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>"
                                                                     data-provider="local"
-                                                                    title="<?php echo esc_attr( $backupease_label ); ?>">
+                                                                    title="<?php esc_attr_e( 'Delete the copy still on this server', 'backupease' ); ?>">
 																<?php UiIcons::render( 'trash' ); ?>
-																<?php echo esc_html( $backupease_label ); ?>
+																<?php esc_html_e( 'Delete Local Server', 'backupease' ); ?>
                                                             </button>
 														<?php } ?>
                                                     </div>
@@ -1492,6 +1509,113 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 
             </div>
 
+            <!-- Restore Tab -->
+            <div id="restore" class="pwp-tab-content">
+                <div class="backupease-section">
+
+                    <div class="pwp-form-card">
+                        <div class="pwp-form-card-head">
+							<?php UiIcons::render( 'restore' ); ?>
+                            <h3><?php esc_html_e( 'Restore Your Site', 'backupease' ); ?></h3>
+                        </div>
+                        <div class="pwp-form-card-body">
+                            <p><?php esc_html_e( 'Put your site back to how it was when a backup was taken. Your current database is kept aside during the restore, so you can undo it afterwards if the result is not what you expected.', 'backupease' ); ?></p>
+                            <p class="backupease-restore-note"><?php esc_html_e( 'Restoring replaces your files and database. Nothing is changed until the restore is ready to swap everything over, and if it fails halfway your site is put back the way it was.', 'backupease' ); ?></p>
+                        </div>
+                    </div>
+
+                    <div id="backupease-restore-progress" class="pwp-form-card" style="display: none;">
+                        <div class="pwp-form-card-head">
+							<?php UiIcons::render( 'refresh' ); ?>
+                            <h3><?php esc_html_e( 'Restore In Progress', 'backupease' ); ?></h3>
+                        </div>
+                        <div class="pwp-form-card-body">
+                            <div class="progress-wrap">
+                                <div class="progress-label">
+                                    <span id="backupease-restore-phase"><?php esc_html_e( 'Getting ready', 'backupease' ); ?></span>
+                                    <span id="backupease-restore-percent">0%</span>
+                                </div>
+                                <div class="progress-bar-track">
+                                    <div class="progress-bar-fill" id="backupease-restore-bar" style="width: 0%;"></div>
+                                </div>
+                            </div>
+                            <p id="backupease-restore-detail" class="backupease-restore-detail"></p>
+                            <button type="button" class="pwp-btn pwp-btn-secondary button" id="backupease-restore-cancel">
+								<?php UiIcons::render( 'stop' ); ?>
+								<?php esc_html_e( 'Stop and put my site back', 'backupease' ); ?>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="backupease-restore-result" class="pwp-form-card" style="display: none;">
+                        <div class="pwp-form-card-head">
+							<?php UiIcons::render( 'check' ); ?>
+                            <h3 id="backupease-restore-result-title"><?php esc_html_e( 'Restore Finished', 'backupease' ); ?></h3>
+                        </div>
+                        <div class="pwp-form-card-body">
+                            <p id="backupease-restore-result-message"></p>
+                            <div id="backupease-restore-result-actions" class="pwp-action-group" style="display: none;">
+                                <button type="button" class="pwp-btn pwp-btn-primary button button-primary" id="backupease-restore-keep">
+									<?php UiIcons::render( 'check' ); ?>
+									<?php esc_html_e( 'Keep this restore', 'backupease' ); ?>
+                                </button>
+                                <button type="button" class="pwp-btn pwp-btn-secondary button" id="backupease-restore-undo">
+									<?php UiIcons::render( 'refresh' ); ?>
+									<?php esc_html_e( 'Undo the restore', 'backupease' ); ?>
+                                </button>
+                            </div>
+                            <button type="button" class="pwp-btn pwp-btn-secondary button" id="backupease-restore-dismiss" style="display: none;">
+								<?php esc_html_e( 'Close', 'backupease' ); ?>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="backupease-restore-confirm" class="pwp-form-card" style="display: none;">
+                        <div class="pwp-form-card-head">
+							<?php UiIcons::render( 'warning' ); ?>
+                            <h3><?php esc_html_e( 'Confirm Restore', 'backupease' ); ?></h3>
+                        </div>
+                        <div class="pwp-form-card-body">
+                            <p id="backupease-restore-confirm-target"></p>
+                            <div class="pwp-field-group">
+                                <label class="pwp-field-label">
+                                    <input type="checkbox" id="backupease-restore-include-db" checked />
+									<?php esc_html_e( 'Restore the database', 'backupease' ); ?>
+                                </label>
+                            </div>
+                            <div class="pwp-field-group">
+                                <label class="pwp-field-label">
+                                    <input type="checkbox" id="backupease-restore-include-files" checked />
+									<?php esc_html_e( 'Restore the files', 'backupease' ); ?>
+                                </label>
+                            </div>
+                            <div class="pwp-action-group">
+                                <button type="button" class="pwp-btn pwp-btn-primary button button-primary" id="backupease-restore-go">
+									<?php UiIcons::render( 'restore' ); ?>
+									<?php esc_html_e( 'Start the restore', 'backupease' ); ?>
+                                </button>
+                                <button type="button" class="pwp-btn pwp-btn-secondary button" id="backupease-restore-abort">
+									<?php esc_html_e( 'Cancel', 'backupease' ); ?>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pwp-form-card">
+                        <div class="pwp-form-card-head">
+							<?php UiIcons::render( 'archive' ); ?>
+                            <h3><?php esc_html_e( 'Available Backups', 'backupease' ); ?></h3>
+                        </div>
+                        <div class="pwp-form-card-body">
+                            <div class="pwp-table-wrap" id="backupease-restore-list">
+                                <span class="spinner is-active" style="float: none; margin: 0;"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
             <!-- Backup Log Tab -->
             <div id="backup-log" class="pwp-tab-content">
 
@@ -1689,7 +1813,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                         <div class="pwp-field-group">
                                             <div class="pwp-field-label"><?php esc_html_e( 'WP-CLI Path', 'backupease' ); ?></div>
                                             <div class="field-input-row">
-                                                <input type="text" name="backupease[wpcli_path]" id="wpcli-path" value="<?php echo esc_attr( $backupease_settings['wpcli_path'] ?? '' ); ?>" class="pwp-field-input field-input--mono" placeholder="/usr/local/bin/wp"/>
+                                                <input type="text" name="backupease[wpcli_path]" id="wpcli-path" value="<?php echo esc_attr( $backupease_settings['wpcli_path'] ?? '' ); ?>" class="pwp-field-input field-input--mono" placeholder="<?php echo esc_attr( $backupease_wpcli_path_hint ); ?>"/>
                                                 <button type="button" class="pwp-btn-sm backupease-wpcli-browse" style="white-space: nowrap; flex-shrink: 0;">
                                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                                                         <path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35"/>
@@ -1698,7 +1822,15 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </button>
                                             </div>
                                             <div id="backupease-wpcli-browser"></div>
-                                            <p class="description"><?php esc_html_e( 'Absolute path to the WP-CLI executable on this server (e.g. /usr/local/bin/wp).', 'backupease' ); ?></p>
+                                            <p class="description">
+												<?php
+												echo esc_html( sprintf(
+												/* translators: %s: example WP-CLI path for this server's platform */
+													__( 'Absolute path to the WP-CLI executable on this server (e.g. %s).', 'backupease' ),
+													$backupease_wpcli_path_hint
+												) );
+												?>
+                                            </p>
 											<?php if ( $backupease_wpcli_available ) { ?>
                                                 <div class="field-status-ok">
                                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

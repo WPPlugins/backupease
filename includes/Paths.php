@@ -184,8 +184,6 @@ final class Paths {
 			}
 		}
 
-		// Fallback: ABSPATH is the only canonical reference to the WP root
-		// available outside of admin context (e.g. WP-CLI, REST, cron).
 		return ABSPATH; // phpcs:ignore WordPress.PHP.DiscouragedConstants
 	}
 
@@ -240,19 +238,12 @@ final class Paths {
 	 * @return string Path relative to the site root, without leading slash.
 	 */
 	public static function relative_to_site_root( string $absolute_path ): string {
-		// Force forward slashes and drop any trailing slash so prefix checks
-		// behave identically on every OS and regardless of how the path was
-		// produced (get_home_path() forces '/'; callers may pass mixed slashes).
 		$normalize = static function ( string $path ): string {
 			return rtrim( str_replace( '\\', '/', $path ), '/' );
 		};
 
 		$target = $normalize( $absolute_path );
 
-		// Test every known site-root reference and use the first that is an
-		// actual prefix of the target. A single reference is not reliable: the
-		// home path and the uploads basedir can resolve through different
-		// symlinks, so str_replace against one of them may strip nothing.
 		$candidates = [ self::get_site_root(), ABSPATH ]; // phpcs:ignore WordPress.PHP.DiscouragedConstants
 
 		foreach ( $candidates as $root ) {
@@ -271,17 +262,11 @@ final class Paths {
 			}
 		}
 
-		// Fallback: if no root matched but the path lives under wp-content
-		// (true for the uploads basedir and every exclusion candidate),
-		// collapse to a wp-content-relative path instead of returning an
-		// absolute one.
 		$pos = strpos( $target, '/wp-content/' );
 		if ( false !== $pos ) {
 			return ltrim( substr( $target, $pos + 1 ), '/' );
 		}
 
-		// Nothing matched - strip the leading slash rather than emit a
-		// half-mangled value.
 		return ltrim( $target, '/' );
 	}
 }

@@ -31,7 +31,10 @@ use BackupEase\UiIcons;
 		</tr>
 		</thead>
 		<tbody>
-		<?php foreach ( $backups as $backup ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound ?>
+		<?php
+		foreach ( $backups as $backup ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$storage_locations = $backup['storage_locations'] ?? [ 'local' ]; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			?>
 			<tr>
 				<td>
 					<div class="cell-datetime">
@@ -80,15 +83,24 @@ use BackupEase\UiIcons;
 				</td>
 				<td>
 					<div class="backupease-storage-locations">
-						<?php foreach ( $backup['storage_locations'] as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound ?>
+						<?php foreach ( $storage_locations as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound ?>
 							<?php
 							$loc_label     = $storage_labels[ $location ] ?? ucfirst( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 							$loc_slug      = sanitize_html_class( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 							$loc_icon      = Icons::get( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 							$loc_icon_html = '' !== $loc_icon ? $loc_icon : UiIcons::get( 'cloud' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-							echo '<span class="backupease-storage-badge pwp-pill backupease-storage-' . esc_attr( $loc_slug ) . '">';
+							/* translators: %s: storage location label (e.g. "Local Server", "Google Drive") */
+							$loc_delete = sprintf( __( 'Delete this backup from %s', 'backupease' ), $loc_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+							echo '<span class="pwp-pill pwp-pill-muted backupease-storage-badge backupease-storage-' . esc_attr( $loc_slug ) . '">';
 							echo wp_kses( $loc_icon_html, Icons::get_allowed_svg_tags() );
 							echo esc_html( $loc_label );
+							echo '<button type="button" class="backupease-storage-remove backupease-delete-from-provider"';
+							echo ' data-backup-id="' . esc_attr( $backup['id'] ) . '"';
+							echo ' data-provider="' . esc_attr( $location ) . '"';
+							echo ' title="' . esc_attr( $loc_delete ) . '"';
+							echo ' aria-label="' . esc_attr( $loc_delete ) . '">';
+							UiIcons::render( 'x' );
+							echo '</button>';
 							echo '</span>';
 							?>
 						<?php } ?>
@@ -96,19 +108,61 @@ use BackupEase\UiIcons;
 				</td>
 				<td class="backupease-backup-actions">
 					<div class="pwp-action-group">
-					<?php if ( $backup['db_exists'] ) { ?>
-						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn backupease-download-db" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
-							<?php UiIcons::render( 'download' ); ?>
-							<?php esc_html_e( 'SQL', 'backupease' ); ?>
-						</a>
+					<?php if ( $backup['db_exists'] || $backup['zip_exists'] ) { ?>
+						<div class="pwp-menu">
+							<button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
+								<?php UiIcons::render( 'download' ); ?>
+								<?php esc_html_e( 'Download', 'backupease' ); ?>
+								<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
+							</button>
+							<div class="pwp-menu-panel" role="menu" hidden>
+								<?php if ( $backup['db_exists'] ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
+										<?php UiIcons::render( 'database' ); ?>
+										<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
+									</a>
+								<?php } ?>
+								<?php if ( $backup['zip_exists'] ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+										<?php UiIcons::render( 'files' ); ?>
+										<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+									</a>
+								<?php } ?>
+							</div>
+						</div>
 					<?php } ?>
-					<?php if ( $backup['zip_exists'] ) { ?>
-						<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" class="pwp-act-btn backupease-download-zip" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
-							<?php UiIcons::render( 'download' ); ?>
-							<?php esc_html_e( 'ZIP', 'backupease' ); ?>
-						</a>
+					<?php
+					$failed_destinations  = $backup['failed_destinations'] ?? []; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					$uploadable_providers = array_diff( $available_remote_providers ?? [], $storage_locations, $failed_destinations ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					$upload_targets       = array_values( array_unique( array_merge( $failed_destinations, $uploadable_providers ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					$has_orphan_local     = ( $backup['db_exists'] || $backup['zip_exists'] ) && ! in_array( 'local', $storage_locations, true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					?>
+					<?php if ( ! empty( $upload_targets ) ) { ?>
+						<div class="pwp-menu">
+							<button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
+								<?php UiIcons::render( 'upload' ); ?>
+								<?php esc_html_e( 'Upload to', 'backupease' ); ?>
+								<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
+							</button>
+							<div class="pwp-menu-panel" role="menu" hidden>
+								<?php
+								foreach ( $upload_targets as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+									$location_label = $storage_labels[ $location ] ?? ucfirst( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+									/* translators: %s: storage location label (e.g. "Google Drive") */
+									$upload_label = sprintf( __( 'Upload to %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+									?>
+									<button type="button" role="menuitem" class="pwp-menu-item backupease-retry-upload"
+											data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
+											data-provider="<?php echo esc_attr( $location ); ?>"
+											title="<?php echo esc_attr( $upload_label ); ?>">
+										<?php UiIcons::render( 'upload' ); ?>
+										<?php echo esc_html( $location_label ); ?>
+									</button>
+								<?php } ?>
+							</div>
+						</div>
 					<?php } ?>
-					<?php if ( $backup['zip_exists'] || $backup['db_exists'] ) { ?>
+					<?php if ( $backup['db_exists'] || $backup['zip_exists'] ) { ?>
 						<button type="button" class="pwp-act-btn backupease-copy-path"
 								data-db-path="<?php echo esc_attr( $backup['db_file'] ?? '' ); ?>"
 								data-zip-path="<?php echo esc_attr( $backup['zip_file'] ?? '' ); ?>"
@@ -117,49 +171,13 @@ use BackupEase\UiIcons;
 							<?php esc_html_e( 'Copy Path', 'backupease' ); ?>
 						</button>
 					<?php } ?>
-					<?php
-					$storage_locations = $backup['storage_locations'] ?? [ 'local' ]; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-					foreach ( $storage_locations as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						$location_label = $storage_labels[ $location ] ?? ucfirst( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						/* translators: %s: storage location label (e.g. "Local Server", "Google Drive") */
-						$label = sprintf( __( 'Delete %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						?>
+					<?php if ( $has_orphan_local ) { ?>
 						<button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
 								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
-								data-provider="<?php echo esc_attr( $location ); ?>"
-								title="<?php echo esc_attr( $label ); ?>">
+								data-provider="local"
+								title="<?php esc_attr_e( 'Delete the copy still on this server', 'backupease' ); ?>">
 							<?php UiIcons::render( 'trash' ); ?>
-							<?php echo esc_html( $label ); ?>
-						</button>
-					<?php } ?>
-					<?php
-					$failed_destinations = $backup['failed_destinations'] ?? []; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-					foreach ( $failed_destinations as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						$location_label = $storage_labels[ $location ] ?? ucfirst( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						/* translators: %s: storage location label (e.g. "Google Drive") */
-						$retry_label = sprintf( __( 'Upload to %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						?>
-						<button type="button" class="pwp-act-btn backupease-retry-upload"
-								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
-								data-provider="<?php echo esc_attr( $location ); ?>"
-								title="<?php echo esc_attr( $retry_label ); ?>">
-							<?php UiIcons::render( 'upload' ); ?>
-							<?php echo esc_html( $retry_label ); ?>
-						</button>
-					<?php } ?>
-					<?php
-					$uploadable_providers = array_diff( $available_remote_providers ?? [], $storage_locations, $failed_destinations ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-					foreach ( $uploadable_providers as $location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						$location_label = $storage_labels[ $location ] ?? ucfirst( $location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						/* translators: %s: storage location label (e.g. "Google Drive") */
-						$upload_label = sprintf( __( 'Upload to %s', 'backupease' ), $location_label ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-						?>
-						<button type="button" class="pwp-act-btn backupease-retry-upload"
-								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
-								data-provider="<?php echo esc_attr( $location ); ?>"
-								title="<?php echo esc_attr( $upload_label ); ?>">
-							<?php UiIcons::render( 'upload' ); ?>
-							<?php echo esc_html( $upload_label ); ?>
+							<?php esc_html_e( 'Delete Local Server', 'backupease' ); ?>
 						</button>
 					<?php } ?>
 					</div>

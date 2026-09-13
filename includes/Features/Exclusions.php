@@ -61,7 +61,6 @@ final class Exclusions {
 	 * Private constructor to enforce singleton pattern
 	 */
 	private function __construct() {
-		// No hooks needed - this is a utility class
 	}
 
 	/**
@@ -88,12 +87,10 @@ final class Exclusions {
 		$settings   = Plugin::get_settings();
 		$exclusions = $settings['exclusions'] ?? [];
 
-		// Ensure exclusions is an array
 		if ( ! is_array( $exclusions ) ) {
 			$exclusions = [];
 		}
 
-		// Add defaults if requested
 		if ( $include_defaults ) {
 			$exclusions = array_unique( array_merge( self::get_default_exclusions(), $exclusions ) );
 		}
@@ -109,28 +106,21 @@ final class Exclusions {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	public function add_exclusion( string $path ) {
-		// Validate path
 		$validated = $this->validate_exclusion( $path );
 		if ( is_wp_error( $validated ) ) {
 			return $validated;
 		}
 
-		// Normalize to the same slash-trimmed form validation checks, so stored
-		// values match the relative-path comparisons used at backup time.
 		$path = trim( $path, '/\\' );
 
-		// Get current exclusions
 		$exclusions = $this->get_exclusions( false );
 
-		// Check if already excluded
 		if ( in_array( $path, $exclusions, true ) ) {
 			return new WP_Error( 'duplicate', esc_html__( 'Path is already excluded', 'backupease' ) );
 		}
 
-		// Add to exclusions
 		$exclusions[] = $path;
 
-		// Save settings
 		return $this->save_exclusions( $exclusions );
 	}
 
@@ -142,10 +132,8 @@ final class Exclusions {
 	 * @return bool True on success, false on failure
 	 */
 	public function remove_exclusion( string $path ): bool {
-		// Get current exclusions
 		$exclusions = $this->get_exclusions( false );
 
-		// Find and remove the path
 		$key = array_search( $path, $exclusions, true );
 		if ( false === $key ) {
 			return false;
@@ -153,7 +141,6 @@ final class Exclusions {
 
 		unset( $exclusions[ $key ] );
 
-		// Save settings
 		return $this->save_exclusions( $exclusions );
 	}
 
@@ -165,18 +152,14 @@ final class Exclusions {
 	 * @return bool True if excluded, false otherwise
 	 */
 	public function is_excluded( string $path ): bool {
-		// Normalize path to relative
 		$relative_path = Paths::relative_to_site_root( $path );
 
-		// Get exclusions
 		$exclusions = $this->get_exclusions();
 
-		// Check exact match
 		if ( in_array( $relative_path, $exclusions, true ) ) {
 			return true;
 		}
 
-		// Check if path is within an excluded directory
 		foreach ( $exclusions as $exclusion ) {
 			if ( 0 === strpos( $relative_path, trailingslashit( $exclusion ) ) ) {
 				return true;
@@ -194,20 +177,16 @@ final class Exclusions {
 	 * @return bool|WP_Error True if valid, WP_Error if invalid
 	 */
 	public function validate_exclusion( string $path ) {
-		// Remove leading/trailing slashes
 		$path = trim( $path, '/\\' );
 
-		// Check if empty
 		if ( empty( $path ) ) {
 			return new WP_Error( 'empty', esc_html__( 'Exclusion path cannot be empty', 'backupease' ) );
 		}
 
-		// Check for directory traversal attempts
 		if ( false !== strpos( $path, '..' ) ) {
 			return new WP_Error( 'traversal', esc_html__( 'Invalid path: directory traversal not allowed', 'backupease' ) );
 		}
 
-		// Check if path is absolute (should be relative)
 		if ( 0 === strpos( $path, '/' ) || 1 === strpos( $path, ':' ) ) {
 			return new WP_Error( 'absolute', esc_html__( 'Path must be relative to WordPress root', 'backupease' ) );
 		}
@@ -223,7 +202,6 @@ final class Exclusions {
 	 * @return bool True on success, false on failure
 	 */
 	public function set_exclusions( array $exclusions ): bool {
-		// Validate all paths and normalize to the slash-trimmed storage form.
 		$normalized = [];
 		foreach ( $exclusions as $path ) {
 			$validated = $this->validate_exclusion( $path );
@@ -329,10 +307,6 @@ final class Exclusions {
 			return;
 		}
 
-		// Throttle the wp-content scan to once per hour. This hook fires on every
-		// admin_init; without the guard it would scandir() wp-content on every
-		// admin page load. Set before scanning so an early return (no dirs found)
-		// still suppresses re-scanning for the hour.
 		if ( false !== get_transient( 'backupease_auto_exclusions_checked' ) ) {
 			return;
 		}
@@ -402,13 +376,11 @@ final class Exclusions {
 			return;
 		}
 		
-		// Dirs previously auto-detected (used to respect user removals).
 		$tracked = get_option( self::AUTO_EXCLUDED_DIRS_OPTION, [] );
 		if ( ! is_array( $tracked ) ) {
 			$tracked = [];
 		}
 		
-		// Current user-saved exclusions (not merged with hard-coded defaults).
 		$settings   = Plugin::get_settings();
 		$exclusions = $settings['exclusions'] ?? [];
 		if ( ! is_array( $exclusions ) ) {
@@ -420,7 +392,6 @@ final class Exclusions {
 		
 		foreach ( $detected as $dir ) {
 			if ( in_array( $dir, $exclusions, true ) ) {
-				// Already excluded - ensure it is recorded in the tracking list.
 				if ( ! in_array( $dir, $tracked, true ) ) {
 					$tracked[]        = $dir;
 					$tracking_changed = true;
@@ -428,12 +399,10 @@ final class Exclusions {
 				continue;
 			}
 			
-			// Previously tracked but no longer in exclusions: user removed it - respect that.
 			if ( in_array( $dir, $tracked, true ) ) {
 				continue;
 			}
 			
-			// First time seeing this dir: add it to exclusions and tracking.
 			$exclusions[]       = $dir;
 			$tracked[]          = $dir;
 			$exclusions_changed = true;

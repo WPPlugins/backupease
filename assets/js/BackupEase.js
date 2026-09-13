@@ -57,6 +57,7 @@
 			this.initSettingsSidebar();
 			this.initThemeToggle();
 			this.initTabs();
+			this.initRestore();
 		},
 
 		/**
@@ -239,6 +240,12 @@
 				BackupEase.switchTab( $( this ).data( 'tab' ) );
 			} );
 			
+			// Drop-down menus (.pwp-menu). Delegated, so a table refresh keeps working.
+			$( document ).on( 'click', '.pwp-menu-toggle', this.toggleMenu.bind( this ) );
+			$( document ).on( 'click', this.onDocumentClick.bind( this ) );
+			$( document ).on( 'keydown', this.onMenuKeydown.bind( this ) );
+			$( window ).on( 'scroll resize', this.closeMenus.bind( this ) );
+
 			// Delete from specific provider
 			$( document ).on( 'click', '.backupease-delete-from-provider', this.deleteFromProvider.bind( this ) );
 			
@@ -250,6 +257,20 @@
 			
 			// Copy file path for FTP/File Manager download
 			$( document ).on( 'click', '.backupease-copy-path', this.copyPath.bind( this ) );
+
+			// Restore
+			$( document ).on( 'click', '.backupease-restore-backup', this.showRestoreConfirm.bind( this ) );
+			$( document ).on( 'click', '.backupease-verify-backup', this.verifyBackup.bind( this ) );
+			$( '#backupease-restore-go' ).on( 'click', this.startRestore.bind( this ) );
+			$( '#backupease-restore-abort' ).on( 'click', function() {
+				$( '#backupease-restore-confirm' ).hide();
+			} );
+			$( '#backupease-restore-cancel' ).on( 'click', this.cancelRestore.bind( this ) );
+			$( '#backupease-restore-keep' ).on( 'click', this.keepRestore.bind( this ) );
+			$( '#backupease-restore-undo' ).on( 'click', this.undoRestore.bind( this ) );
+			$( '#backupease-restore-dismiss' ).on( 'click', function() {
+				$( '#backupease-restore-result' ).hide();
+			} );
 
 			// Copy per-schedule crontab snippet
 			$( document ).on( 'click', '.backupease-copy-cron', this.copyCronSnippet.bind( this ) );
@@ -430,7 +451,13 @@
 			e.preventDefault();
 			const tab = $( e.currentTarget ).data( 'tab' );
 			this.switchTab( tab );
-			
+
+			// Redraw the restorable-backup list on the way in, so a backup made since the
+			// page loaded shows up.
+			if ( 'restore' === tab && $( '#backupease-restore-list' ).length ) {
+				this.loadRestorePoints( true );
+			}
+
 			// Update URL hash without scrolling
 			if ( history.pushState ) {
 				history.pushState( null, null, '#' + tab );
@@ -466,6 +493,7 @@
 			if ( 'manual-backup' === tabName && $( '#file-tree-browser ul' ).length === 0 ) {
 				BackupEase.loadFileTree();
 			}
+
 		},
 		
 		/**
@@ -1077,6 +1105,11 @@
 					$section.html( response.data.html );
 					// Re-bind handlers on the freshly inserted rows
 					BackupEase.bindRecentBackupsEvents( $section );
+
+					// The set of backups just changed, so keep the restore tab in step.
+					if ( $( '#backupease-restore-list' ).length ) {
+						BackupEase.loadRestorePoints( true );
+					}
 				},
 				error: function() {
 					$loadingOverlay.remove();
@@ -2507,20 +2540,24 @@
 		 */
 		handleWpcliPathBrowse: function() {
 			var val = $( '#wpcli-path' ).val();
+			var last = val ? val.slice( -1 ) : '';
 			var path;
-			
+
 			if ( ! val || '/' === val ) {
-				// Empty or bare root - start from a common WP-CLI install location.
-				// Sending '/' will fail on servers with open_basedir restrictions.
-				path = '/usr/local/bin';
+				// Send nothing and let the server pick the starting directory. It knows
+				// the platform and where WP-CLI actually turned up; the client cannot,
+				// and a hard-coded '/usr/local/bin' is wrong on Windows and fails on
+				// servers with open_basedir restrictions.
+				path = '';
 			}
-			else if ( '/' === val.slice( -1 ) ) {
+			else if ( '/' === last || '\\' === last ) {
 				// Already a directory path (e.g. set via "Use This Path") - browse from it directly
 				path = val;
 			}
 			else {
-				// Looks like a file path - browse its parent directory
-				path = val.replace( /\/[^/]+$/, '' ) || '/usr/local/bin';
+				// Looks like a file path - browse its parent directory. Windows paths
+				// typed by hand use backslashes, so both separators have to be matched.
+				path = val.replace( /[\\/][^\\/]+$/, '' );
 			}
 			this.loadLocalPathBrowser( path );
 		},
@@ -2819,6 +2856,545 @@
 			} );
 		},
 		
+		restorePollTimer: null,
+		restoreLastProgress: -1,
+		restoreStallCount: 0,
+		restoreUndoing: false,
+
+		/**
+		 * Set the Restore tab up and pick up a run that is already going.
+		 */
+		initRestore: function() {
+			if ( ! $( '#backupease-restore-list' ).length ) {
+				return;
+			}
+
+			this.loadRestorePoints();
+		},
+
+		/**
+		 * Load the list of backups that can be restored.
+		 *
+		 * @param {boolean} listOnly Redraw the list only, leaving any restore run on screen alone.
+		 */
+		loadRestorePoints: function( listOnly ) {
+			const $list = $( '#backupease-restore-list' );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_get_restore_points',
+					security: BackupEaseAjaxObj.security.getRestorePoints
+				},
+				success: function( response ) {
+					if ( ! response.success ) {
+						if ( ! listOnly ) {
+							$list.text( 'The list of backups could not be loaded.' );
+						}
+						return;
+					}
+
+					BackupEase.renderRestorePoints( response.data.points || [] );
+
+					if ( listOnly === true ) {
+						return;
+					}
+
+					const state = response.data.state;
+					if ( state && state.status !== 'idle' ) {
+						BackupEase.applyRestoreState( state );
+
+						if ( state.status !== 'complete' && state.status !== 'error' ) {
+							BackupEase.startRestorePolling();
+						}
+					}
+				},
+				error: function() {
+					if ( ! listOnly ) {
+						$list.text( 'The list of backups could not be loaded.' );
+					}
+				}
+			} );
+		},
+
+		/**
+		 * Draw the list of restore points.
+		 *
+		 * @param {Array} points Restore points from the server.
+		 */
+		renderRestorePoints: function( points ) {
+			const $list = $( '#backupease-restore-list' ).empty();
+
+			if ( ! points.length ) {
+				$list.append( $( '<p></p>' ).text( 'There are no backups to restore yet. Create one from the Manual Backup tab.' ) );
+				return;
+			}
+
+			const $table = $( '<table class="pwp-data-table"></table>' );
+			const $head  = $( '<thead><tr></tr></thead>' );
+
+			$head.find( 'tr' )
+				.append( $( '<th></th>' ).text( 'Backup' ) )
+				.append( $( '<th></th>' ).text( 'Contains' ) )
+				.append( $( '<th></th>' ).text( 'Stored' ) )
+				.append( $( '<th></th>' ).text( 'Actions' ) );
+
+			const $body = $( '<tbody></tbody>' );
+
+			points.forEach( function( point ) {
+				const $row = $( '<tr></tr>' );
+				const $name = $( '<td></td>' );
+
+				$name.append( $( '<div></div>' ).text( point.date || '' ) );
+
+				if ( point.label ) {
+					$name.append( $( '<div class="backup-label-badge"></div>' ).text( point.label ) );
+				}
+
+				const contains = [];
+				if ( point.has_db ) {
+					contains.push( 'Database (' + point.db_size + ')' );
+				}
+				if ( point.has_zip ) {
+					contains.push( 'Files (' + point.zip_size + ')' );
+				}
+
+				const $restore = $( '<button type="button" class="pwp-act-btn backupease-restore-backup"></button>' )
+					.attr( 'data-backup-id', point.id )
+					.attr( 'data-has-db', point.has_db ? '1' : '0' )
+					.attr( 'data-has-zip', point.has_zip ? '1' : '0' )
+					.attr( 'data-label', point.label || point.date || '' )
+					.text( 'Restore' );
+
+				const $actions = $( '<td></td>' ).append( $( '<div class="pwp-action-group"></div>' ).append( $restore ) );
+
+				if ( point.has_db ) {
+					$actions.find( '.pwp-action-group' ).append(
+						$( '<button type="button" class="pwp-act-btn backupease-verify-backup"></button>' )
+							.attr( 'data-backup-id', point.id )
+							.text( 'Test' )
+					);
+				}
+
+				const locations = $.map( point.locations || [], function( location ) {
+					return location;
+				} );
+
+				$row.append( $name )
+					.append( $( '<td></td>' ).text( contains.join( ', ' ) ) )
+					.append( $( '<td></td>' ).text( locations.join( ', ' ) ) )
+					.append( $actions );
+
+				$body.append( $row );
+			} );
+
+			$list.append( $table.append( $head ).append( $body ) );
+		},
+
+		/**
+		 * Show the confirmation panel for a backup the user wants to restore.
+		 */
+		showRestoreConfirm: function( e ) {
+			e.preventDefault();
+
+			const $button = $( e.currentTarget );
+			const hasDb   = $button.data( 'has-db' ) === 1 || $button.data( 'has-db' ) === '1';
+			const hasZip  = $button.data( 'has-zip' ) === 1 || $button.data( 'has-zip' ) === '1';
+
+			this.switchTab( 'restore' );
+
+			$( '#backupease-restore-result' ).hide();
+			$( '#backupease-restore-go' ).data( 'backup-id', $button.data( 'backup-id' ) );
+			$( '#backupease-restore-confirm-target' ).text(
+				'You are about to restore the backup from ' + ( $button.data( 'label' ) || 'this backup' ) + '. Your current site will be replaced.'
+			);
+
+			$( '#backupease-restore-include-db' ).prop( 'checked', hasDb ).prop( 'disabled', ! hasDb );
+			$( '#backupease-restore-include-files' ).prop( 'checked', hasZip ).prop( 'disabled', ! hasZip );
+			$( '#backupease-restore-confirm' ).show();
+		},
+
+		/**
+		 * Kick off a restore.
+		 */
+		startRestore: function( e ) {
+			e.preventDefault();
+
+			const backupId = $( '#backupease-restore-go' ).data( 'backup-id' );
+
+			if ( ! backupId ) {
+				return;
+			}
+
+			if ( ! confirm( 'This replaces your site with the contents of this backup. Continue?' ) ) {
+				return;
+			}
+
+			const $button = $( e.currentTarget );
+			$button.prop( 'disabled', true );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_start_restore',
+					security: BackupEaseAjaxObj.security.startRestore,
+					backup_id: backupId,
+					include_db: $( '#backupease-restore-include-db' ).is( ':checked' ) ? 'true' : 'false',
+					include_files: $( '#backupease-restore-include-files' ).is( ':checked' ) ? 'true' : 'false'
+				},
+				success: function( response ) {
+					if ( ! response.success ) {
+						BackupEase.showNotice( 'error', response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError );
+						return;
+					}
+
+					$( '#backupease-restore-confirm' ).hide();
+					BackupEase.applyRestoreState( response.data.state );
+					BackupEase.startRestorePolling();
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+				},
+				complete: function() {
+					$button.prop( 'disabled', false );
+				}
+			} );
+		},
+
+		/**
+		 * Check a backup without changing anything.
+		 */
+		verifyBackup: function( e ) {
+			e.preventDefault();
+
+			const $button = $( e.currentTarget );
+			const idleHtml = $button.html();
+
+			this.switchTab( 'restore' );
+			$( '#backupease-restore-result' ).hide();
+			$button.prop( 'disabled', true ).addClass( 'pwp-loading' ).text( 'Testing…' );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_verify_backup',
+					security: BackupEaseAjaxObj.security.verifyBackup,
+					backup_id: $button.data( 'backup-id' )
+				},
+				success: function( response ) {
+					if ( ! response.success ) {
+						BackupEase.showNotice( 'error', response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError );
+						return;
+					}
+
+					BackupEase.applyRestoreState( response.data.state );
+					BackupEase.startRestorePolling();
+				},
+				error: function() {
+					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+				},
+				complete: function() {
+					$button.prop( 'disabled', false ).removeClass( 'pwp-loading' ).html( idleHtml );
+				}
+			} );
+		},
+
+		/**
+		 * Watch a running restore.
+		 */
+		startRestorePolling: function() {
+			this.stopRestorePolling();
+			this.restoreLastProgress = -1;
+			this.restoreStallCount   = 0;
+
+			this.restorePollTimer = setInterval( function() {
+				BackupEase.pollRestore();
+			}, 2500 );
+		},
+
+		/**
+		 * Stop watching a restore.
+		 */
+		stopRestorePolling: function() {
+			if ( this.restorePollTimer ) {
+				clearInterval( this.restorePollTimer );
+				this.restorePollTimer = null;
+			}
+		},
+
+		/**
+		 * Ask the server how the restore is getting on.
+		 *
+		 * If the run has not moved for several polls, neither the loopback request nor
+		 * WP-Cron is getting through, so the browser advances it a step itself. The
+		 * server side takes a lock, so this can never collide with a driver that is
+		 * running after all.
+		 *
+		 * Polling continues through a failed request rather than giving up, because a
+		 * restore that is rewriting plugin files can knock out an unrelated plugin for a
+		 * request or two. The stall counter is reset instead of advanced so a run of
+		 * failures cannot trigger a nudge on its own.
+		 */
+		pollRestore: function() {
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_restore_status',
+					security: BackupEaseAjaxObj.security.restoreStatus
+				},
+				success: function( response ) {
+					if ( ! response.success ) {
+						return;
+					}
+
+					const state = response.data;
+					BackupEase.applyRestoreState( state );
+
+					if ( state.status === 'complete' || state.status === 'error' || state.status === 'idle' ) {
+						BackupEase.stopRestorePolling();
+						BackupEase.finishUndo( state );
+						return;
+					}
+
+					if ( state.progress === BackupEase.restoreLastProgress ) {
+						BackupEase.restoreStallCount++;
+					}
+					else {
+						BackupEase.restoreStallCount   = 0;
+						BackupEase.restoreLastProgress = state.progress;
+					}
+
+					if ( BackupEase.restoreStallCount >= 4 ) {
+						BackupEase.restoreStallCount = 0;
+						BackupEase.nudgeRestore();
+					}
+				},
+				error: function() {
+					BackupEase.restoreStallCount = 0;
+				}
+			} );
+		},
+
+		/**
+		 * Advance the restore by one step from the browser.
+		 */
+		nudgeRestore: function() {
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_process_restore_step',
+					security: BackupEaseAjaxObj.security.processRestoreStep
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.applyRestoreState( response.data );
+					}
+				}
+			} );
+		},
+
+		/**
+		 * Show the current restore state on screen.
+		 *
+		 * @param {Object} state Public restore state from the server.
+		 */
+		applyRestoreState: function( state ) {
+			if ( ! state ) {
+				return;
+			}
+
+			const running = state.status !== 'complete' && state.status !== 'error' && state.status !== 'idle';
+
+			if ( state.status === 'undoing' ) {
+				BackupEase.restoreUndoing = true;
+				$( '#backupease-restore-result' ).hide();
+			}
+
+			$( '#backupease-restore-progress' ).toggle( running );
+			$( '#backupease-restore-cancel' ).toggle( running && state.status !== 'undoing' );
+			$( '#backupease-restore-phase' ).text( state.phase || '' );
+			$( '#backupease-restore-percent' ).text( ( state.progress || 0 ) + '%' );
+			$( '#backupease-restore-bar' ).css( 'width', ( state.progress || 0 ) + '%' );
+
+			if ( state.files_total ) {
+				$( '#backupease-restore-detail' ).text( state.files_done + ' of ' + state.files_total + ' files' );
+			}
+			else {
+				$( '#backupease-restore-detail' ).text( '' );
+			}
+
+			if ( running ) {
+				return;
+			}
+
+			if ( state.status === 'idle' ) {
+				$( '#backupease-restore-result' ).hide();
+				return;
+			}
+
+			this.showRestoreResult( state );
+		},
+
+		/**
+		 * Show what happened once a restore or a check has finished.
+		 *
+		 * @param {Object} state Public restore state from the server.
+		 */
+		showRestoreResult: function( state ) {
+			const $result = $( '#backupease-restore-result' );
+
+			if ( state.status === 'error' ) {
+				$( '#backupease-restore-result-title' ).text( 'Restore stopped' );
+				$( '#backupease-restore-result-message' ).text( state.error || 'The restore could not be completed.' );
+				$( '#backupease-restore-result-actions' ).hide();
+				$( '#backupease-restore-dismiss' ).show();
+				$result.show();
+				return;
+			}
+
+			if ( state.mode === 'verify' ) {
+				const report = state.report || {};
+				$( '#backupease-restore-result-title' ).text( 'This backup can be restored' );
+				$( '#backupease-restore-result-message' ).text(
+					report.partial
+						? 'Checked ' + ( report.tables || 0 ) + ' database tables. This backup holds part of a database rather than a whole site, so restoring it replaces those tables and leaves the rest of your database alone.'
+						: 'Checked ' + ( report.tables || 0 ) + ' database tables and ' + ( report.options || 0 ) + ' settings. The backup is readable and complete.'
+				);
+				$( '#backupease-restore-result-actions' ).hide();
+				$( '#backupease-restore-dismiss' ).show();
+				$result.show();
+				return;
+			}
+
+			const restored = state.report || {};
+			let message    = 'Your site has been restored. Check that everything looks right, then keep the restore. The old copy is cleared away automatically after a day.';
+
+			if ( restored.urls_changed ) {
+				message += ' This backup came from a different web address, so ' + restored.urls_changed + ' saved addresses were updated to this one.';
+			}
+
+			$( '#backupease-restore-result-title' ).text( 'Restore finished' );
+			$( '#backupease-restore-result-message' ).text( message );
+			$( '#backupease-restore-result-actions' ).toggle( !! state.can_undo );
+			$( '#backupease-restore-dismiss' ).toggle( ! state.can_undo );
+			$result.show();
+		},
+
+		/**
+		 * Stop a running restore and put the site back.
+		 */
+		cancelRestore: function( e ) {
+			e.preventDefault();
+
+			if ( ! confirm( 'Stop the restore and put your site back the way it was?' ) ) {
+				return;
+			}
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_cancel_restore',
+					security: BackupEaseAjaxObj.security.cancelRestore
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.showNotice( 'warning', response.data.message );
+					}
+				}
+			} );
+		},
+
+		/**
+		 * Keep a finished restore and clear the undo copy.
+		 */
+		keepRestore: function( e ) {
+			e.preventDefault();
+
+			const $button = $( e.currentTarget ).prop( 'disabled', true );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_confirm_restore',
+					security: BackupEaseAjaxObj.security.confirmRestore
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.showNotice( 'success', response.data.message );
+						$( '#backupease-restore-result' ).hide();
+					}
+				},
+				complete: function() {
+					$button.prop( 'disabled', false );
+				}
+			} );
+		},
+
+		/**
+		 * Start putting the site back to how it was before the restore.
+		 *
+		 * The undo runs in the background the same way a restore does, so this only
+		 * kicks it off and then follows it with the restore progress poll.
+		 */
+		undoRestore: function( e ) {
+			e.preventDefault();
+
+			if ( ! confirm( 'Undo the restore and go back to how your site was before it?' ) ) {
+				return;
+			}
+
+			const $button = $( e.currentTarget ).prop( 'disabled', true );
+
+			$.ajax( {
+				url: BackupEaseAjaxObj.ajaxUrl,
+				type: 'POST',
+				data: {
+					action: 'backupease_undo_restore',
+					security: BackupEaseAjaxObj.security.undoRestore
+				},
+				success: function( response ) {
+					if ( response.success ) {
+						BackupEase.showNotice( 'warning', response.data.message );
+						BackupEase.applyRestoreState( response.data.state );
+						BackupEase.startRestorePolling();
+					}
+					else {
+						BackupEase.showNotice( 'error', response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError );
+					}
+				},
+				complete: function() {
+					$button.prop( 'disabled', false );
+				}
+			} );
+		},
+
+		/**
+		 * Report the outcome of an undo once the run it was driven by has ended.
+		 *
+		 * @param {Object} state Public restore state from the server.
+		 */
+		finishUndo: function( state ) {
+			if ( ! BackupEase.restoreUndoing ) {
+				return;
+			}
+
+			BackupEase.restoreUndoing = false;
+
+			if ( state.undo_error ) {
+				BackupEase.showNotice( 'error', state.undo_error );
+				return;
+			}
+
+			window.location.reload();
+		},
+
 		/**
 		 * Start timer
 		 *
@@ -2853,6 +3429,134 @@
 			}
 		},
 		
+		/**
+		 * Open or close the menu belonging to the clicked .pwp-menu-toggle.
+		 *
+		 * Propagation stops here so the document-level closer does not undo the
+		 * open in the same click.
+		 */
+		toggleMenu: function( e ) {
+			e.preventDefault();
+			e.stopPropagation();
+
+			const $toggle = $( e.currentTarget );
+			const $menu   = $toggle.closest( '.pwp-menu' );
+			const $panel  = $menu.children( '.pwp-menu-panel' );
+			const wasOpen = 'true' === $toggle.attr( 'aria-expanded' );
+
+			BackupEase.closeMenus();
+
+			if ( wasOpen || 0 === $panel.length ) {
+				return;
+			}
+
+			$toggle.attr( 'aria-expanded', 'true' );
+			$panel
+				.data( 'pwpHome', $menu[ 0 ] )
+				.appendTo( $toggle.closest( '.pwp-app' ) )
+				.prop( 'hidden', false );
+			BackupEase.positionMenu( $toggle, $panel );
+		},
+
+		/**
+		 * Place an open menu panel under its toggle, flipping it up or pulling
+		 * it inwards when it would fall outside the viewport.
+		 *
+		 * The panel is position:fixed and moved to the app root while open,
+		 * precisely so it can escape the Recent Backups table's horizontally
+		 * scrolling wrapper, which would otherwise clip it. That means it does
+		 * not travel with the page, so it is measured and placed on every open
+		 * and closed on scroll. When there is not enough room on the chosen
+		 * side its height is capped, never its position - a clamped top would
+		 * leave the panel floating hundreds of pixels away from its button.
+		 *
+		 * @param {jQuery} $toggle The toggle button.
+		 * @param {jQuery} $panel  The panel, already visible so it can be measured.
+		 */
+		positionMenu: function( $toggle, $panel ) {
+			const rect   = $toggle[ 0 ].getBoundingClientRect();
+			const margin = 8;
+			const gap    = 4;
+			const width  = $panel.outerWidth();
+			const height = $panel.outerHeight();
+			const below  = window.innerHeight - rect.bottom - gap - margin;
+			const above  = rect.top - gap - margin;
+
+			let left = rect.left;
+			let top  = rect.bottom + gap;
+
+			if ( left + width > window.innerWidth - margin ) {
+				left = Math.max( margin, window.innerWidth - width - margin );
+			}
+
+			if ( height > below && above > below ) {
+				$panel.css( 'max-height', above + 'px' );
+				top = rect.top - Math.min( height, above ) - gap;
+			} else if ( height > below ) {
+				$panel.css( 'max-height', below + 'px' );
+			}
+
+			$panel.css( { top: top + 'px', left: left + 'px' } );
+		},
+
+		/**
+		 * Close the open menu and return its panel to the .pwp-menu it came
+		 * from, so the next open finds it as a child again.
+		 */
+		closeMenus: function() {
+			const $panels = $( '.pwp-app > .pwp-menu-panel' );
+
+			if ( 0 === $panels.length ) {
+				return;
+			}
+
+			$( '.pwp-menu-toggle[aria-expanded="true"]' ).attr( 'aria-expanded', 'false' );
+
+			$panels.each( function() {
+				const $panel = $( this );
+
+				$panel.prop( 'hidden', true ).css( { top: '', left: '', 'max-height': '' } );
+				$panel.appendTo( $panel.data( 'pwpHome' ) ).removeData( 'pwpHome' );
+			} );
+		},
+
+		/**
+		 * Close open menus on any click outside them, and on a menu item, but
+		 * not on a click inside a panel that missed an item - scrolling a long
+		 * provider list must not dismiss it.
+		 *
+		 * The close is deferred because closing moves the panel back into its
+		 * .pwp-menu, and relocating a download link mid-click can cancel the
+		 * navigation it was about to start.
+		 */
+		onDocumentClick: function( e ) {
+			const $target = $( e.target );
+
+			if ( $target.closest( '.pwp-menu-panel' ).length && ! $target.closest( '.pwp-menu-item' ).length ) {
+				return;
+			}
+
+			window.setTimeout( BackupEase.closeMenus, 0 );
+		},
+
+		/**
+		 * Close the open menu on Escape and hand focus back to its toggle.
+		 */
+		onMenuKeydown: function( e ) {
+			if ( 'Escape' !== e.key ) {
+				return;
+			}
+
+			const $open = $( '.pwp-menu-toggle[aria-expanded="true"]' );
+
+			if ( 0 === $open.length ) {
+				return;
+			}
+
+			BackupEase.closeMenus();
+			$open.first().trigger( 'focus' );
+		},
+
 		/**
 		 * Delete from specific provider
 		 */

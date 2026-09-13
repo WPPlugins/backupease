@@ -93,31 +93,22 @@ final class Scheduler {
 	 * @return void
 	 */
 	private function register_hooks(): void {
-		// Register custom cron schedules
 		add_filter( 'cron_schedules', [ $this, 'register_schedules' ] );
 
-		// Register a cron callback for each saved schedule.
 		$this->register_cron_callbacks();
 
-		// Legacy hook still listens (only fires if a stale event survived migration).
 		add_action( 'backupease_scheduled_backup', [ $this, 'handle_legacy_scheduled_backup' ] );
 
-		// Send notification + run cleanup after the backup actually completes
 		add_action( 'backupease_after_backup_complete', [ $this, 'handle_backup_complete_notification' ], 20, 2 );
 
-		// Send notification for fatal backup failures
 		add_action( 'backupease_backup_failed', [ $this, 'handle_backup_failed_notification' ], 20, 2 );
 
-		// Cleanup expired temporary download links
 		add_action( 'backupease_cleanup_downloads', [ \BackupEase\FileHandler::get_instance(), 'cleanup_download_links' ] );
 
 		if ( ! wp_next_scheduled( 'backupease_cleanup_downloads' ) ) {
 			wp_schedule_event( time(), 'twicedaily', 'backupease_cleanup_downloads' );
 		}
 
-		// Daily health check on the storage connections the schedules rely on. Without it a
-		// dead connection is only discovered when a backup tries to use it, which on a weekly
-		// schedule can be six days after it broke.
 		add_action( self::CONNECTION_CHECK_HOOK, [ $this, 'check_storage_connections' ] );
 
 		if ( ! wp_next_scheduled( self::CONNECTION_CHECK_HOOK ) ) {
@@ -257,7 +248,6 @@ final class Scheduler {
 	 * @return array Modified schedules
 	 */
 	public function register_schedules( array $schedules ): array {
-		// Add weekly schedule if not exists
 		if ( ! isset( $schedules['weekly'] ) ) {
 			$schedules['weekly'] = [
 				'interval' => WEEK_IN_SECONDS,
@@ -265,7 +255,6 @@ final class Scheduler {
 			];
 		}
 
-		// Add monthly schedule (30 days)
 		if ( ! isset( $schedules['monthly'] ) ) {
 			$schedules['monthly'] = [
 				'interval' => 30 * DAY_IN_SECONDS,
@@ -351,7 +340,6 @@ final class Scheduler {
 		$schedules[ $id ] = $entry;
 		update_option( self::OPTION_KEY, $schedules );
 
-		// Make the cron action callable for this id from now on.
 		add_action(
 			self::HOOK_PREFIX . $id,
 			function () use ( $id ): void {
@@ -396,7 +384,6 @@ final class Scheduler {
 		$schedules[ $id ] = $entry;
 		update_option( self::OPTION_KEY, $schedules );
 
-		// Always re-schedule cron so frequency/time/day/enabled changes take effect.
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
 		if ( $entry['enabled'] ) {
 			$this->schedule_cron_event( $id, $entry );
@@ -499,7 +486,6 @@ final class Scheduler {
 		$include_db           = ! empty( $schedule['include_db'] );
 		$include_files        = ! empty( $schedule['include_files'] );
 
-		// Safety: never run a backup that excludes both content types.
 		if ( ! $include_db && ! $include_files ) {
 			\BackupEase\Logger::warning( sprintf( 'Schedule "%s" has no content selected - skipping run', $schedule['name'] ?? $id ) );
 
@@ -509,19 +495,6 @@ final class Scheduler {
 			);
 		}
 
-		// Pre-flight the destinations before the engine starts. Remote credentials are
-		// otherwise only exercised in the upload phase, so a schedule whose only
-		// destination has expired dumps the database and builds the whole archive
-		// before discovering it has nowhere to put them. Checking here rather than in
-		// the AJAX handler puts it on the WP-Cron path too, which is where a dead
-		// token is most likely to go unnoticed.
-		//
-		// Only a run with *no* usable destination left is abandoned. One dead remote used to
-		// cancel the whole backup, which meant an expired Google Drive token also threw away
-		// the local copy the site would otherwise still have. A backup stored somewhere beats
-		// no backup, so a partly usable run continues with the destinations that work and the
-		// skipped ones are carried into the state as failures, which puts them in the Backup
-		// Log entry, the completion warning and the failure email.
 		$preflight            = \BackupEase\Plugin::preflight_destinations( $storage_destinations );
 		$usable_destinations  = $preflight['usable'];
 		$blocked_destinations = $preflight['blocked'];
@@ -539,10 +512,6 @@ final class Scheduler {
 				)
 			);
 
-			// No backup ever started, so no state file exists and BackupEngine::fail_backup()
-			// never runs - the Backup Log table would show nothing at all for this night.
-			// Record the failure directly so the run is visible there, not only in the
-			// Activity Log.
 			$this->record_blocked_run( $schedule, $id, $storage_destinations, $include_db, $include_files, $blocked_message );
 
 			$this->send_failure_notification( $blocked_message, 'scheduled', $id );
@@ -564,10 +533,6 @@ final class Scheduler {
 
 		$engine = BackupEngine::get_instance();
 
-		// Forward per-schedule exclusions (file paths and DB tables) so this run uses
-		// the schedule's own exclusion set instead of the global Manual-Backup settings.
-		// Always pass the keys so BackupEngine knows to use per-run mode (an empty list
-		// still combines with DEFAULT_EXCLUSIONS for safety).
 		$options = [
 			'exclusions'           => isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [],
 			'excluded_tables'      => isset( $schedule['excluded_tables'] ) ? (array) $schedule['excluded_tables'] : [],
@@ -580,7 +545,6 @@ final class Scheduler {
 		if ( is_wp_error( $result ) ) {
 			\BackupEase\Logger::error( 'Scheduled backup failed to start: ' . $result->get_error_message() );
 
-			// Send failure notification immediately since the backup never started.
 			$this->send_failure_notification( $result->get_error_message(), 'scheduled', $id );
 
 			return $result;
@@ -730,9 +694,6 @@ final class Scheduler {
 		$retention_count = isset( $data['retention_count'] ) ? (int) $data['retention_count'] : 7;
 		$retention_count = max( 0, min( 365, $retention_count ) );
 
-		// Per-schedule file exclusions (relative paths). Drop empties and traversal attempts
-		// (`..`) and absolute paths. The dump phase ignores unknown / non-existent paths,
-		// so we deliberately do NOT verify each path exists at save time.
 		$raw_excluded_files = isset( $data['excluded_files'] ) ? (array) $data['excluded_files'] : [];
 		$excluded_files     = [];
 		foreach ( $raw_excluded_files as $raw_path ) {
@@ -743,7 +704,6 @@ final class Scheduler {
 			if ( false !== strpos( $path, '..' ) ) {
 				continue;
 			}
-			// Reject absolute paths - exclusions are relative to ABSPATH.
 			if ( '/' === substr( $path, 0, 1 ) || preg_match( '#^[A-Za-z]:[\\\\/]#', $path ) ) {
 				continue;
 			}
@@ -751,8 +711,6 @@ final class Scheduler {
 		}
 		$excluded_files = array_values( array_unique( $excluded_files ) );
 
-		// Per-schedule excluded DB tables. Don't intersect against `SHOW TABLES` here -
-		// table list might be momentarily stale; the dump phase will silently ignore unknown names.
 		$raw_excluded_tables = isset( $data['excluded_tables'] ) ? (array) $data['excluded_tables'] : [];
 		$excluded_tables     = [];
 		foreach ( $raw_excluded_tables as $raw_table ) {
@@ -826,10 +784,8 @@ final class Scheduler {
 	 * @return void
 	 */
 	public function handle_backup_complete_notification( $backup_id, array $state ): void {
-		// Run retention cleanup now that the backup has actually finished
 		$cleanup_result = \BackupEase\BackupHistory::cleanup_old_backups();
 
-		// Build a result object that send_notification() can inspect
 		$has_failures = ! empty( $state['failed_destinations'] );
 		if ( 'error' === ( $state['status'] ?? '' ) ) {
 			$result = new \WP_Error( 'backup_failed', $state['error'] ?? __( 'Unknown error', 'backupease' ) );
@@ -852,38 +808,31 @@ final class Scheduler {
 	 * @return int Timestamp
 	 */
 	private function calculate_next_run( string $time, string $frequency = 'daily', ?int $day = null ): int {
-		// Parse time string
 		$parts = explode( ':', $time );
 		$hour  = isset( $parts[0] ) ? intval( $parts[0] ) : 2;
 		$min   = isset( $parts[1] ) ? intval( $parts[1] ) : 0;
 
-		// Get current time in WordPress timezone
 		$wp_timezone = wp_timezone();
 		$now         = new \DateTime( 'now', $wp_timezone );
 
-		// Create target time for today in WordPress timezone
 		$target = clone $now;
 		$target->setTime( $hour, $min, 0 );
 
 		if ( in_array( $frequency, [ 'weekly', 'monthly' ], true ) && null !== $day ) {
-			// Advance to the next occurrence of the chosen day-of-week (0=Sun … 6=Sat)
 			$current_dow = (int) $target->format( 'w' );
 			$diff        = ( $day - $current_dow + 7 ) % 7;
 
-			// If same day but time has already passed, push to next week
 			if ( 0 === $diff && $target <= $now ) {
 				$diff = 7;
 			}
 
 			$target->modify( "+{$diff} days" );
 		} else {
-			// Daily (or no day specified): if today's time has passed, schedule for tomorrow
 			if ( $target <= $now ) {
 				$target->modify( '+1 day' );
 			}
 		}
 
-		// Return UTC timestamp for wp_schedule_event
 		return $target->getTimestamp();
 	}
 
@@ -1000,12 +949,10 @@ final class Scheduler {
 	private function send_notification( $result, $cleanup_result = null, $backup_id = null ): void {
 		$settings = Plugin::get_settings();
 
-		// Check if notifications are enabled
 		if ( empty( $settings['schedule_notifications'] ) ) {
 			return;
 		}
 
-		// If failure-only mode is on, skip successful backups
 		if ( ! is_wp_error( $result ) && ! empty( $settings['schedule_notifications_failure_only'] ) ) {
 			return;
 		}
@@ -1041,7 +988,6 @@ final class Scheduler {
 
 			$details = [ 'success' => true ];
 
-			// Enrich with post meta when a backup record is available
 			if ( $backup_id ) {
 				$storage_locations   = get_post_meta( $backup_id, '_backupease_storage_locations', true );
 				$failed_destinations = get_post_meta( $backup_id, '_backupease_failed_destinations', true );
@@ -1088,7 +1034,6 @@ final class Scheduler {
 		$error_message    = $details['error'] ?? '';
 		$admin_url        = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) );
 
-		// Header color: green = success, orange = partial failure, red = failure
 		if ( ! $success ) {
 			$header_color = '#ef4444';
 			$status_label = esc_html__( 'Backup Failed', 'backupease' );
@@ -1103,7 +1048,6 @@ final class Scheduler {
 			$status_icon  = '&#10003;';
 		}
 
-		// Build details rows
 		$rows = '';
 
 		if ( $started_at ) {
@@ -1150,7 +1094,6 @@ final class Scheduler {
 			);
 		}
 
-		// Partial-failure warning block
 		$failure_block = '';
 		if ( $has_failures ) {
 			$failed_labels  = array_map( [ $this, 'get_storage_label' ], $failed_dests );
@@ -1160,7 +1103,6 @@ final class Scheduler {
 			$failure_block .= '</div>';
 		}
 
-		// Error block (full failure)
 		$error_block = '';
 		if ( ! $success && $error_message ) {
 			$error_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#fef2f2;border-left:4px solid #ef4444;border-radius:4px;font-size:14px;color:#991b1b;">';
@@ -1169,7 +1111,6 @@ final class Scheduler {
 			$error_block .= '</div>';
 		}
 
-		// Retention block
 		$retention_block = '';
 		if ( ! empty( $cleanup_result['deleted'] ) && $cleanup_result['deleted'] > 0 ) {
 			$retention_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#f0fdf4;border-left:4px solid #22c55e;border-radius:4px;font-size:14px;color:#166534;">';
@@ -1183,7 +1124,6 @@ final class Scheduler {
 			$retention_block .= '</div>';
 		}
 
-		// Details table (only when there are rows)
 		$details_table = '';
 		if ( $rows ) {
 			$details_table  = '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 20px;">';
@@ -1197,25 +1137,21 @@ final class Scheduler {
 		$html .= '<table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:32px 16px;">';
 		$html .= '<table width="600" cellpadding="0" cellspacing="0" align="center" style="max-width:600px;width:100%;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.1);">';
 
-		// Header bar
 		$html .= '<tr><td style="background:#1e293b;padding:20px 28px;">';
 		$html .= '<span style="color:#fff;font-size:18px;font-weight:700;">BackupEase</span>';
 		$html .= '<span style="color:#94a3b8;font-size:14px;margin-left:8px;">&middot; ' . esc_html( $site_name ) . '</span>';
 		$html .= '</td></tr>';
 
-		// Status badge
 		$html .= '<tr><td style="background:' . esc_attr( $header_color ) . ';padding:16px 28px;">';
 		$html .= '<span style="color:#fff;font-size:16px;font-weight:600;">' . $status_icon . ' ' . $status_label . '</span>';
 		$html .= '</td></tr>';
 
-		// Body
 		$html .= '<tr><td style="padding:28px;">';
 		$html .= $error_block;
 		$html .= $failure_block;
 		$html .= $details_table;
 		$html .= $retention_block;
 
-		// Admin link button
 		$html .= '<div style="text-align:center;margin-top:24px;">';
 		$html .= '<a href="' . $admin_url . '" style="display:inline-block;padding:12px 28px;background:#1e293b;color:#fff;text-decoration:none;border-radius:6px;font-size:14px;font-weight:600;">';
 		$html .= esc_html__( 'View Backups', 'backupease' ) . ' &rarr;';
@@ -1224,7 +1160,6 @@ final class Scheduler {
 
 		$html .= '</td></tr>';
 
-		// Footer
 		$html .= '<tr><td style="padding:16px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;">';
 		$html .= esc_html__( 'Sent by BackupEase', 'backupease' );
 		$html .= '</td></tr>';
@@ -1291,9 +1226,6 @@ final class Scheduler {
 		.px { padding-left:20px !important; padding-right:20px !important; }
 	}';
 
-		// The recipient has an explicit light/dark preference - bake it into the
-		// inline styles below and skip the media query so mail clients that
-		// ignore prefers-color-scheme (most webmail) still match it.
 		if ( $use_media_override ) {
 			$dark = $this->get_failure_email_palette( 'dark' );
 
@@ -1332,7 +1264,6 @@ final class Scheduler {
 		$html .= '<tr><td align="center" style="padding:32px 16px;">';
 		$html .= '<table role="presentation" class="card be-card be-card-border" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;background:' . $colors['card_bg'] . ';border:1px solid ' . $colors['card_border'] . ';border-radius:16px;overflow:hidden;">';
 
-		// Header.
 		$html .= '<tr><td class="px be-header-bg be-hr" style="background:' . $colors['header_bg'] . ';padding:22px 30px;border-bottom:1px solid ' . $colors['hr'] . ';">';
 		$html .= '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>';
 		$html .= '<td width="36" valign="middle" style="width:36px;">';
@@ -1343,7 +1274,6 @@ final class Scheduler {
 		$html .= '</tr></table>';
 		$html .= '</td></tr>';
 
-		// Body.
 		$html .= '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
 		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-error-bg" style="background:' . $colors['error_bg'] . ';border-radius:10px;">';
 		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( $error_message ) . '</td></tr>';
@@ -1360,7 +1290,6 @@ final class Scheduler {
 		$html .= '</table>';
 		$html .= '</td></tr>';
 
-		// Footer.
 		$html .= '<tr><td class="px be-footer-bg be-hr" style="background:' . $colors['footer_bg'] . ';padding:20px 30px 24px;border-top:1px solid ' . $colors['hr'] . ';text-align:center;">';
 		$html .= '<div class="be-footer-title" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;color:' . $colors['footer_title'] . ';">' . esc_html__( 'Sent by BackupEase', 'backupease' ) . '</div>';
 		$html .= '<div style="line-height:6px;font-size:6px;">&nbsp;</div>';
