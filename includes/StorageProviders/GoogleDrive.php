@@ -95,7 +95,7 @@ class GoogleDrive implements StorageInterface {
 		}
 
 		if ( ! empty( $credentials['access_token'] ) ) {
-			$result = $this->api->get_about();
+			$result = $this->fetch_about();
 
 			if ( is_wp_error( $result ) ) {
 				if ( ! empty( $credentials['refresh_token'] ) ) {
@@ -111,7 +111,7 @@ class GoogleDrive implements StorageInterface {
 						'refresh_token' => $credentials['refresh_token'],
 					] );
 
-					$result = $this->api->get_about();
+					$result = $this->fetch_about();
 
 					if ( is_wp_error( $result ) ) {
 						return $result;
@@ -143,7 +143,7 @@ class GoogleDrive implements StorageInterface {
 			);
 		}
 
-		$result = $this->api->get_about();
+		$result = $this->fetch_about();
 
 		if ( is_wp_error( $result ) ) {
 			return $result;
@@ -684,6 +684,50 @@ class GoogleDrive implements StorageInterface {
 		$settings['google_drive_refresh']  = $token['refresh_token'] ?? '';
 		$settings['google_drive_expires']  = time() + ( $token['expires_in'] ?? 3600 );
 		unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
+		Plugin::save_settings( $settings );
+	}
+
+	/**
+	 * Call the Drive about endpoint and record which account answered.
+	 *
+	 * Every verification path already asks Google who it is talking to, and the
+	 * reply carries the account email for free. Routing those calls through here
+	 * means a site that connected before this was added still learns its own
+	 * account on the next health check, backup or test, with no extra request.
+	 *
+	 * @return array|WP_Error About data or error
+	 */
+	private function fetch_about() {
+		$result = $this->api->get_about();
+
+		if ( ! is_wp_error( $result ) && is_array( $result ) ) {
+			$this->remember_account( $result );
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Store the connected account email when it is new or has changed.
+	 *
+	 * @param array $about About response from the Drive API.
+	 *
+	 * @return void
+	 */
+	private function remember_account( array $about ): void {
+		$email = sanitize_text_field( (string) ( $about['user']['emailAddress'] ?? '' ) );
+
+		if ( '' === $email ) {
+			return;
+		}
+
+		$settings = Plugin::get_settings();
+
+		if ( ( $settings['google_drive_account'] ?? '' ) === $email ) {
+			return;
+		}
+
+		$settings['google_drive_account'] = $email;
 		Plugin::save_settings( $settings );
 	}
 

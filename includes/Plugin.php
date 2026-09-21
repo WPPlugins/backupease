@@ -179,6 +179,7 @@ final class Plugin {
 			'php_cli_path'         => '',
 			'storage_provider'     => 'local',
 			'google_drive_token'   => '',
+			'google_drive_account' => '',
 			'exclusions'           => \BackupEase\Features\Exclusions::get_default_exclusions(),
 			'retention_enabled'    => true,
 			'retention_policy'     => 'count',
@@ -717,6 +718,7 @@ final class Plugin {
 			$settings['google_drive_token']   = $result['access_token'];
 			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
+			$settings['google_drive_account'] = self::read_google_account( $api, $settings, $result );
 			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
 			self::save_settings( $settings );
 
@@ -820,6 +822,7 @@ final class Plugin {
 			$settings['google_drive_token']   = $result['access_token'];
 			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
 			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
+			$settings['google_drive_account'] = self::read_google_account( $api, $settings, $result );
 			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
 			self::save_settings( $settings );
 
@@ -834,7 +837,39 @@ final class Plugin {
 			exit;
 		}
 	}
-	
+
+	/**
+	 * Read the email address of the Google account that just authorized us.
+	 *
+	 * Called from both OAuth callbacks with the freshly issued token, because the
+	 * settings array in hand has not been saved yet and the API object still holds
+	 * the empty pre-exchange credentials. Failure is deliberately silent: Google has
+	 * already granted the connection at this point, and losing it over a hiccup on
+	 * a cosmetic lookup would be a far worse outcome than an unlabelled account.
+	 *
+	 * @param StorageProviders\GoogleDriveAPI $api      API instance used for the exchange.
+	 * @param array                           $settings Current settings, holding the client credentials.
+	 * @param array                           $token    Token payload returned by exchange_code().
+	 *
+	 * @return string Account email, or an empty string when it cannot be read.
+	 */
+	private static function read_google_account( StorageProviders\GoogleDriveAPI $api, array $settings, array $token ): string {
+		$api->set_credentials( [
+			'client_id'     => $settings['google_drive_client_id'],
+			'client_secret' => $settings['google_drive_client_secret'],
+			'access_token'  => $token['access_token'],
+			'refresh_token' => $token['refresh_token'] ?? '',
+		] );
+
+		$about = $api->get_about();
+
+		if ( is_wp_error( $about ) || ! is_array( $about ) ) {
+			return '';
+		}
+
+		return sanitize_text_field( (string) ( $about['user']['emailAddress'] ?? '' ) );
+	}
+
 	/**
 	 * Modifies the row meta displayed for the plugin on the plugins page.
 	 *
@@ -921,6 +956,15 @@ final class Plugin {
 				[ $precisionwp_handle ],
 				self::asset_version( 'assets/css/BackupEase.css' )
 			);
+
+			if ( is_rtl() ) {
+				wp_enqueue_style(
+					BACKUPEASE_NAME . '-rtl',
+					BACKUPEASE_PLUGIN_URL . 'assets/css/BackupEaseRTL.css',
+					[ BACKUPEASE_NAME ],
+					self::asset_version( 'assets/css/BackupEaseRTL.css' )
+				);
+			}
 
 			wp_enqueue_script(
 				BACKUPEASE_NAME,

@@ -1,0 +1,215 @@
+/* ─────────────────────────────────────────────────────
+   RTL overrides
+   Loaded only when is_rtl() (see includes/Plugin.php). Mirrors the
+   physical-direction rules in BackupEase.css that don't auto-flip.
+   ───────────────────────────────────────────────────── */
+
+
+/* Exclusions tree - toggle arrow and nested indent */
+
+.backupease-admin-page .backupease-tree-item .dashicons-arrow-right {
+    transform: scaleX(-1);
+}
+
+.backupease-admin-page .excl-children {
+    margin-left: 0;
+    margin-right: 18px;
+    border-left: none;
+    border-right: 1px dashed var(--be-line);
+    padding-left: 0;
+    padding-right: 6px;
+}
+
+
+/* Move-files buttons (main and schedule tab) */
+
+.backupease-admin-page #move-files-right-btn .dashicons,
+.backupease-admin-page #move-files-left-btn .dashicons,
+.backupease-admin-page #move-files-right-btn-schedule .dashicons,
+.backupease-admin-page #move-files-left-btn-schedule .dashicons {
+    transform: scaleX(-1);
+}
+
+
+/* Field group (Backup Label, GD inline setup) */
+
+.backupease-admin-page .field-label-optional {
+    margin-left: 0;
+    margin-right: 6px;
+}
+
+
+/* Toggle switch */
+
+.backupease-admin-page .toggle-thumb {
+    left: auto;
+    right: 2px;
+}
+
+.backupease-admin-page .toggle-track.on .toggle-thumb {
+    transform: translateX(-16px);
+}
+
+
+/* Settings sidebar nav */
+
+.backupease-admin-page .settings-nav-btn {
+    border-left: none;
+    border-right: 2px solid transparent;
+    text-align: right;
+}
+
+.backupease-admin-page .settings-nav-btn.active {
+    border-left-color: transparent;
+    border-right-color: var(--be-moss);
+}
+
+@media screen and ( max-width: 900px ) {
+    .backupease-admin-page .settings-nav-btn {
+        border-right: none;
+    }
+
+    .backupease-admin-page .settings-nav-btn.active {
+        border-right: none;
+    }
+}
+
+
+/* Data tables */
+
+.backupease-admin-page .data-table th {
+    text-align: right;
+}
+
+.backupease-admin-page .gd-value-map th,
+.backupease-admin-page .gd-value-map td {
+    text-align: right;
+}
+
+.backupease-admin-page .summary-row .sv {
+    text-align: left;
+}
+
+
+/* Notices / accent bars */
+
+.backupease-admin-page .notice {
+    border-left: none;
+    border-right: 4px solid var(--be-line-2);
+}
+
+.backupease-admin-page .notice-success {
+    border-left-color: transparent;
+    border-right-color: var(--be-moss);
+}
+
+.backupease-admin-page .notice-warning {
+    border-left-color: transparent;
+    border-right-color: var(--be-amber);
+}
+
+.backupease-admin-page .notice-error,
+.backupease-admin-page .notice-error.persistent-error {
+    border-left-color: transparent;
+    border-right-color: var(--be-danger);
+}
+
+.backupease-admin-page .backupease-review-notice {
+    border-left-width: 1px;
+    border-right-width: 4px;
+}
+
+
+/* Corner badges */
+
+.backupease-admin-page .storage-card-check {
+    right: auto;
+    left: 8px;
+}
+
+.backupease-admin-page .storage-card-pro {
+    right: auto;
+    left: 8px;
+}
+
+
+/* List indents */
+
+.backupease-admin-page .gd-credentials-guide ol {
+    padding-left: 0;
+    padding-right: 18px;
+}
+
+.backupease-admin-page .gd-test-verdict-text ul {
+    padding-left: 0;
+    padding-right: 18px;
+}
+
+
+/* Icon / label gutters */
+
+.backupease-admin-page .storage-badge {
+    margin-right: 0;
+    margin-left: 6px;
+}
+
+.backupease-admin-page .backupease-storage-remove {
+    margin-left: 0;
+    margin-right: 1px;
+}
+
+.backupease-admin-page .backupease-schedule-form .backupease-checkbox-label {
+    margin-right: 0;
+    margin-left: 16px;
+}
+
+.backupease-admin-page .gd-status-icon {
+    margin-right: 0;
+    margin-left: 6px;
+}
+
+.backupease-admin-page .gd-help-tooltip {
+    margin-left: 0;
+    margin-right: 6px;
+}
+
+
+/* Flex-end action groups */
+
+.backupease-admin-page .backupease-card-header .backupease-log-actions {
+    margin-left: 0;
+    margin-right: auto;
+}
+
+.backupease-admin-page .backupease-card-header .card-actions {
+    margin-left: 0;
+    margin-right: auto;
+}
+
+.backupease-admin-page .excl-row-remove {
+    margin-left: 0;
+    margin-right: auto;
+}
+
+
+/* Log detail slide-in panel - flex-end reverses to the left edge in RTL,
+   so the panel now enters from the left and its border/animation must
+   follow. */
+
+.backupease-admin-page .log-detail-panel {
+    border-left: none;
+    border-right: 1px solid var(--be-line);
+}
+
+@keyframes backupease-slide-in-rtl {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(0);
+    }
+}
+
+.backupease-admin-page .log-detail-panel {
+    animation-name: backupease-slide-in-rtl;
+}

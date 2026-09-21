@@ -34,6 +34,16 @@ use BackupEase\UiIcons;
 		<?php
 		foreach ( $backups as $backup ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			$storage_locations = $backup['storage_locations'] ?? [ 'local' ]; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+
+			// A backup whose local copy has been reclaimed by retention still exists on
+			// its remote destination, so the row must describe the Drive copy rather
+			// than render blank. Gating the file icons, the size and the Download menu
+			// on file_exists() alone left three complete Google Drive backups looking
+			// like empty rows with no way to retrieve them.
+			$drive_db_id  = $backup['googledrive_db_file_id'] ?? ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$drive_zip_id = $backup['googledrive_zip_file_id'] ?? ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$has_db       = $backup['db_exists'] || '' !== $drive_db_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$has_zip      = $backup['zip_exists'] || '' !== $drive_zip_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			?>
 			<tr>
 				<td>
@@ -47,19 +57,19 @@ use BackupEase\UiIcons;
 				</td>
 				<td class="file-icons">
 					<div class="file-icons-inner">
-						<?php if ( $backup['db_exists'] ) { ?>
+						<?php if ( $has_db ) { ?>
 							<span class="file-icon-btn" title="<?php esc_attr_e( 'Database', 'backupease' ); ?>"><?php UiIcons::render( 'database' ); ?></span>
 						<?php } ?>
-						<?php if ( $backup['zip_exists'] ) { ?>
+						<?php if ( $has_zip ) { ?>
 							<span class="file-icon-btn" title="<?php esc_attr_e( 'Files', 'backupease' ); ?>"><?php UiIcons::render( 'archive' ); ?></span>
 						<?php } ?>
 					</div>
 				</td>
 				<td class="cell-size">
-					<?php if ( $backup['db_exists'] ) { ?>
+					<?php if ( $has_db ) { ?>
 						<span class="size-row"><?php UiIcons::render( 'database' ); ?> <?php echo esc_html( BackupHistory::format_size( (int) ( $backup['db_size'] ?? 0 ) ) ); ?></span>
 					<?php } ?>
-					<?php if ( $backup['zip_exists'] ) { ?>
+					<?php if ( $has_zip ) { ?>
 						<span class="size-row"><?php UiIcons::render( 'archive' ); ?> <?php echo esc_html( BackupHistory::format_size( (int) ( $backup['zip_size'] ?? 0 ) ) ); ?></span>
 					<?php } ?>
 				</td>
@@ -108,7 +118,7 @@ use BackupEase\UiIcons;
 				</td>
 				<td class="backupease-backup-actions">
 					<div class="pwp-action-group">
-					<?php if ( $backup['db_exists'] || $backup['zip_exists'] ) { ?>
+					<?php if ( $has_db || $has_zip ) { ?>
 						<div class="pwp-menu">
 							<button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
 								<?php UiIcons::render( 'download' ); ?>
@@ -121,11 +131,21 @@ use BackupEase\UiIcons;
 										<?php UiIcons::render( 'database' ); ?>
 										<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
 									</a>
+								<?php } elseif ( '' !== $drive_db_id ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $drive_db_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the database dump in Google Drive', 'backupease' ); ?>">
+										<?php UiIcons::render( 'database' ); ?>
+										<?php esc_html_e( 'Database (SQL) on Google Drive', 'backupease' ); ?>
+									</a>
 								<?php } ?>
 								<?php if ( $backup['zip_exists'] ) { ?>
 									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
 										<?php UiIcons::render( 'files' ); ?>
 										<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+									</a>
+								<?php } elseif ( '' !== $drive_zip_id ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $drive_zip_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the files archive in Google Drive', 'backupease' ); ?>">
+										<?php UiIcons::render( 'files' ); ?>
+										<?php esc_html_e( 'Files (ZIP) on Google Drive', 'backupease' ); ?>
 									</a>
 								<?php } ?>
 							</div>

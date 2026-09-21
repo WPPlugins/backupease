@@ -402,6 +402,15 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 										<?php
 										foreach ( $backupease_backups as $backupease_backup ) {
 											$backupease_storage_locations = $backupease_backup['storage_locations'] ?? [ 'local' ];
+
+											// A backup whose local copy has been reclaimed by retention still exists
+											// on its remote destination, so the row must describe the Drive copy
+											// rather than render blank. This mirrors partials/recent-backups-table.php,
+											// which replaces this markup on every refresh.
+											$backupease_drive_db_id  = $backupease_backup['googledrive_db_file_id'] ?? '';
+											$backupease_drive_zip_id = $backupease_backup['googledrive_zip_file_id'] ?? '';
+											$backupease_has_db       = $backupease_backup['db_exists'] || '' !== $backupease_drive_db_id;
+											$backupease_has_zip      = $backupease_backup['zip_exists'] || '' !== $backupease_drive_zip_id;
 											?>
                                             <tr>
                                                 <td>
@@ -415,19 +424,19 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </td>
                                                 <td class="file-icons">
                                                     <div class="file-icons-inner">
-														<?php if ( $backupease_backup['db_exists'] ) { ?>
+														<?php if ( $backupease_has_db ) { ?>
                                                             <div class="file-icon-btn" title="<?php esc_attr_e( 'Database', 'backupease' ); ?>"><?php UiIcons::render( 'database' ); ?></div>
 														<?php } ?>
-														<?php if ( $backupease_backup['zip_exists'] ) { ?>
+														<?php if ( $backupease_has_zip ) { ?>
                                                             <div class="file-icon-btn" title="<?php esc_attr_e( 'Files', 'backupease' ); ?>"><?php UiIcons::render( 'archive' ); ?></div>
 														<?php } ?>
                                                     </div>
                                                 </td>
                                                 <td class="cell-size">
-													<?php if ( $backupease_backup['db_exists'] ) { ?>
+													<?php if ( $backupease_has_db ) { ?>
                                                         <div class="size-row"><?php UiIcons::render( 'database' ); ?><?php echo esc_html( \BackupEase\BackupHistory::format_size( (int) ( $backupease_backup['db_size'] ?? 0 ) ) ); ?></div>
 													<?php } ?>
-													<?php if ( $backupease_backup['zip_exists'] ) { ?>
+													<?php if ( $backupease_has_zip ) { ?>
                                                         <div class="size-row"><?php UiIcons::render( 'archive' ); ?><?php echo esc_html( \BackupEase\BackupHistory::format_size( (int) ( $backupease_backup['zip_size'] ?? 0 ) ) ); ?></div>
 													<?php } ?>
                                                 </td>
@@ -476,7 +485,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 </td>
                                                 <td class="backupease-backup-actions">
                                                     <div class="pwp-action-group">
-														<?php if ( $backupease_backup['db_exists'] || $backupease_backup['zip_exists'] ) { ?>
+														<?php if ( $backupease_has_db || $backupease_has_zip ) { ?>
                                                             <div class="pwp-menu">
                                                                 <button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
 																	<?php UiIcons::render( 'download' ); ?>
@@ -489,11 +498,21 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 																			<?php UiIcons::render( 'database' ); ?>
 																			<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
                                                                         </a>
+																	<?php } elseif ( '' !== $backupease_drive_db_id ) { ?>
+                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $backupease_drive_db_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the database dump in Google Drive', 'backupease' ); ?>">
+																			<?php UiIcons::render( 'database' ); ?>
+																			<?php esc_html_e( 'Database (SQL) on Google Drive', 'backupease' ); ?>
+                                                                        </a>
 																	<?php } ?>
 																	<?php if ( $backupease_backup['zip_exists'] ) { ?>
                                                                         <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
 																			<?php UiIcons::render( 'files' ); ?>
 																			<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+                                                                        </a>
+																	<?php } elseif ( '' !== $backupease_drive_zip_id ) { ?>
+                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $backupease_drive_zip_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the files archive in Google Drive', 'backupease' ); ?>">
+																			<?php UiIcons::render( 'files' ); ?>
+																			<?php esc_html_e( 'Files (ZIP) on Google Drive', 'backupease' ); ?>
                                                                         </a>
 																	<?php } ?>
                                                                 </div>
@@ -739,7 +758,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                 </div>
                                 <div class="pwp-form-card-body">
                                     <div id="exclusions-files-section" class="excl-pane active">
-                                        <p class="description"><?php esc_html_e( 'Choose which files and folders should be excluded from your backup. Click folders to expand and use checkboxes to select items.', 'backupease' ); ?></p>
+                                        <p><?php esc_html_e( 'Choose which files and folders should be excluded from your backup. Click folders to expand and use checkboxes to select items.', 'backupease' ); ?></p>
 
                                         <div class="backupease-exclusions-container">
                                             <div class="backupease-exclusions-browser">
@@ -1936,10 +1955,28 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									// OAuth token, so "saved" (complete but unverified credentials) - the
 									// state that exists for FTP/SFTP/S3 - can never apply.
 									if ( $backupease_gd_connected ) {
+										// Naming the account is the whole point of the connected banner
+										// on a site whose owner has more than one Google login: without
+										// it the only way to find out which one is holding the backups
+										// is to disconnect and watch the consent screen. Sites that
+										// connected before the account was recorded fall back to the
+										// original wording until the next health check fills it in.
+										$backupease_gd_account = $backupease_settings['google_drive_account'] ?? '';
+
+										if ( '' !== $backupease_gd_account ) {
+											$backupease_gd_description = sprintf(
+												/* translators: %s: email address of the connected Google account */
+												__( 'Signed in as %s. Backups will be uploaded to this account after each run.', 'backupease' ),
+												$backupease_gd_account
+											);
+										} else {
+											$backupease_gd_description = __( 'Backups will be uploaded to your Google Drive after each run.', 'backupease' );
+										}
+
 										$backupease_gd_status = [
 											'state'       => 'connected',
 											'title'       => __( 'Connected to Google Drive', 'backupease' ),
-											'description' => __( 'Backups will be uploaded to your Google Drive after each run.', 'backupease' ),
+											'description' => $backupease_gd_description,
 										];
 									} elseif ( $backupease_gd_error_state ) {
 										$backupease_gd_status = [
@@ -2518,5 +2555,5 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 			<?php do_action( 'backupease_tabs_content' ); ?>
         </div>
     </div>
-    <div id="backupease-notices-container" class="backupease-notices-container" style="position: fixed; bottom: 20px; right: 20px; max-width: 400px; z-index: 9999;"></div>
+    <div id="backupease-notices-container" class="backupease-notices-container" style="position: fixed; bottom: 20px; inset-inline-end: 20px; max-width: 400px; z-index: 9999;"></div>
 </div>

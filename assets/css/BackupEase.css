@@ -547,6 +547,10 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     vertical-align: middle;
 }
 
+.backupease-admin-page #run-cleanup-btn .dashicons {
+    color: var(--be-moss);
+}
+
 @keyframes backupease-pulse {
     0% {
         box-shadow: 0 0 0 0 rgba(var(--be-moss-rgb), 0.5);
@@ -2237,7 +2241,7 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     background: transparent;
     border: 0;
     padding: 12px 14px;
-    font-size: 12px;
+    font-size: var(--pwp-text-body);
     font-weight: 500;
     color: var(--be-muted);
     cursor: pointer;
@@ -2310,6 +2314,11 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     overflow-y: auto;
     max-height: 320px;
     padding: 8px 4px;
+}
+
+.backupease-admin-page .backupease-file-tree ul,
+.backupease-admin-page .backupease-file-tree ul li {
+    margin: 0;
 }
 
 .backupease-admin-page .backupease-exclusions-actions {

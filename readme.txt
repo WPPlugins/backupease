@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -244,49 +244,59 @@ Unlock all Pro features with BackupEase Pro.
 1. Dashboard
 2. Manual Backup
 3. Scheduled Backups
-4. Backup Log
-5. Migration
-6. License
-7. Settings
+4. Restore
+5. Backup Log
+6. Migration
+7. License
+8. Settings
 
 == Changelog ==
 
+= 2.3.1 =
+
+- Added: Full RTL (right to left) support. Every Pro screen now reads correctly on sites in Hebrew, Arabic and other right to left languages.
+- Added: The Storage settings now show which Google account your backups are going to, so you no longer have to disconnect just to check.
+- Fixed: A backup sent only to Google Drive still left its files behind on your own server, and nothing ever cleared them out, so your disk slowly filled up. The tidy-up now removes them once you are past the number of copies you chose to keep.
+- Fixed: A backup kept only on Google Drive showed no size and no Download button once its copy on your server was gone. It now shows its size, with a Download menu that takes you straight to the file in Google Drive.
+- Fixed: On sites using a right-to-left language, several icons, toggles, and indents in the plugin's screens still pointed and lined up as if the page were left-to-right.
+- Updated: Translations template.
+
 = 2.3.0 =
 
-* Added: Restore. There is now a Restore tab where you pick a backup, the database, the files, or both, and put your site back the way it was, without phpMyAdmin and without FTP. Backups kept on Google Drive can be restored straight from the same tab; BackupEase downloads them for you a piece at a time, so even a very large backup comes down without running your server out of memory or timing out. Your old database tables are set aside instead of deleted and any replaced file is kept, so a restore that fails partway through returns your site to how it was before you pressed Restore, and if the restore finished but the result is not what you wanted, the Undo button gives you your site back exactly as it was for up to 24 hours. There is also a Test button next to every backup: BackupEase reads the whole database file into a temporary copy to make sure it is complete and readable, then throws the copy away, so you can find out a backup is broken before the day you need it. Nothing on your site changes when you test. Restoring a backup onto a different web address needs BackupEase Pro 2.1 or newer, because every address saved inside the database has to be rewritten.
-* Fixed: Emoji, and a handful of other characters that take up more room than usual, could be written into your database backup as a question mark and were then gone for good. Sites set up a few years ago were the ones affected. Backups made from now on keep them. Hebrew, Arabic, Greek, Russian and Chinese text was never affected.
-* Fixed: In Recent Backups, the button that removes a backup still kept on your own server disappeared from the list as soon as the list refreshed after a delete, an upload, or a change of page. It only came back when you reloaded the whole page.
-* Fixed: The page buttons under Recent Backups were too large. They now match the rest of the plugin.
-* Fixed: The folder used while a backup is being built is now protected on Windows servers running IIS as well.
-* Fixed: In Recent Backups, the Storage names lost their rounded background whenever the list refreshed on its own, after a backup finished or a delete, an upload, or a change of page. They came back when you reloaded the page.
-* Tweak: The Actions column in Recent Backups was getting crowded, with a separate button for every place a backup was stored. The database and files downloads are now under one Download menu, everything you can upload to is under one Upload to menu, and removing a backup from one place is now the small x on that place's name in the Storage column. Restoring and testing a backup have moved out of this list entirely, to the Restore tab, where they belong. The Backup Log tab got the same Download menu, and its delete button is no longer shorter than the buttons beside it.
+- Added: Restore. There is now a Restore tab where you pick a backup, the database, the files, or both, and put your site back the way it was, without phpMyAdmin and without FTP. Backups kept on Google Drive can be restored straight from the same tab; BackupEase downloads them for you a piece at a time, so even a very large backup comes down without running your server out of memory or timing out. Your old database tables are set aside instead of deleted and any replaced file is kept, so a restore that fails partway through returns your site to how it was before you pressed Restore, and if the restore finished but the result is not what you wanted, the Undo button gives you your site back exactly as it was for up to 24 hours. There is also a Test button next to every backup: BackupEase reads the whole database file into a temporary copy to make sure it is complete and readable, then throws the copy away, so you can find out a backup is broken before the day you need it. Nothing on your site changes when you test. Restoring a backup onto a different web address needs BackupEase Pro 2.1 or newer, because every address saved inside the database has to be rewritten.
+- Fixed: Emoji, and a handful of other characters that take up more room than usual, could be written into your database backup as a question mark and were then gone for good. Sites set up a few years ago were the ones affected. Backups made from now on keep them. Hebrew, Arabic, Greek, Russian and Chinese text was never affected.
+- Fixed: In Recent Backups, the button that removes a backup still kept on your own server disappeared from the list as soon as the list refreshed after a delete, an upload, or a change of page. It only came back when you reloaded the whole page.
+- Fixed: The page buttons under Recent Backups were too large. They now match the rest of the plugin.
+- Fixed: The folder used while a backup is being built is now protected on Windows servers running IIS as well.
+- Fixed: In Recent Backups, the Storage names lost their rounded background whenever the list refreshed on its own, after a backup finished or a delete, an upload, or a change of page. They came back when you reloaded the page.
+- Tweak: The Actions column in Recent Backups was getting crowded, with a separate button for every place a backup was stored. The database and files downloads are now under one Download menu, everything you can upload to is under one Upload to menu, and removing a backup from one place is now the small x on that place's name in the Storage column. Restoring and testing a backup have moved out of this list entirely, to the Restore tab, where they belong. The Backup Log tab got the same Download menu, and its delete button is no longer shorter than the buttons beside it.
 
 = 2.2.3 =
 
-* Added: BackupEase now checks your storage connections once a day and emails you as soon as one stops working, instead of you finding out days later when a backup fails.
-* Added: A Settings button to change the Folder ID of a storage service you are already connected to.
-* Fixed: Your backups could be downloaded by anyone who knew where to look. BackupEase kept them in a fixed, predictable folder and relied on a protection file that Apache servers obey but nginx and IIS servers ignore. On those servers, a visitor who was not logged in could read your database backup and your site files, which include your site's passwords and settings. Backups are now kept in a folder whose name ends in a long random code that cannot be guessed, so they are protected on every type of server. Your existing backups are moved into the new folder automatically and stay in your Backup Log. Thanks to Ananda Dhakal of Patchstack for reporting this.
-* Fixed: When a backup fails, the activity log now tells you the full story: which backup it was, how far it got, what it managed to create, and exactly what each storage service said went wrong.
-* Fixed: On some hosts, a scheduled backup would say, "Backup started" and then stop at 5% and stay there. These hosts block the tool BackupEase normally uses to run a backup in the background, so nothing was left to carry the backup forward once the browser was out of the picture. Scheduled backups on these hosts now carry themselves forward step by step and finish on their own.
-* Fixed: A backup that got stuck and was given up on after 10 minutes now explains what happened instead of just saying it stopped unexpectedly.
-* Fixed: You now get a failure email when a backup is built, but none of your storage services will accept it.
-* Fixed: A backup that could not start because a storage connection had expired now appears in the Backup Log, instead of only in the log file.
-* Fixed: Google Drive kept disconnecting every 7 days. This happens when your Google app is left in "Testing" mode, which Google cuts off after a week. The setup guide now tells you to publish your app, which takes one click and does not need a review from Google, and the connection then stays active.
-* Fixed: When Google disconnected, BackupEase told you that your authorization code had expired and to connect again, which only bought you another week. It now explains what actually happened and how to stop it from happening again.
-* Fixed: Some error messages appeared as "An unknown error occurred" instead of saying what actually went wrong. Every message BackupEase sends to the screen now comes through in full.
-* Fixed: Clicking Download twice in a row on the same backup could log a harmless PHP warning on some hosts. This did not affect the download itself.
-* Fixed: A backup sent to FTP, SFTP, OneDrive, Dropbox, or S3-compatible storage said nothing about the upload while it was happening, and a files-only backup left no record of it at all in either the progress log or the activity log. Every storage service now reports when its upload starts and when it finishes, the same way Google Drive always has.
-* Fixed: On hosts that run backups in PHP mode, a backup sent to FTP, SFTP, OneDrive, Dropbox, or S3-compatible storage could send your files successfully and then sit at the final step until it was given up on ten minutes later. It now finishes as soon as the upload is done.
-* Improved: A failed backup is now correctly shown as Full, Database, or Files in the Backup Log.
-* Improved: A scheduled backup no longer gives up completely when one storage service is unavailable. It now saves to the ones that are working and tells you which it had to skip. Before, an expired Google Drive connection also cost you the copy kept on your own server.
-* Improved: Settings → Storage now has a more consistent look across all storage services.
-* Improved: Settings → Storage now shows every storage service BackupEase can use, including the ones in BackupEase Pro (FTP, SFTP, OneDrive, Dropbox, and S3-compatible). Without Pro, they are greyed out and marked "Pro", so you can see what is available at a glance.
-* Improved: A manual backup now checks your storage services before it starts, so you find out about a broken connection at the click instead of half an hour later when the finished backup has nowhere to go. If one service is unavailable, the backup still runs and saves to the rest.
-* Improved: Google Drive uploads are now resumable whatever the size of the backup. A small file used to be sent in one go, so a dropped connection meant starting it again from the beginning.
-* Improved: BackupEase now renews its Google Drive access before it lapses rather than after, which saves a wasted round trip at the start of every backup.
-* Improved: Old failed backup entries are now cleared out of the Backup Log during the regular tidy-up. The 20 most recent are kept, and anything older than 90 days is removed, so the log stays readable.
-* Improved: Storage services are now named properly in the logs. FTP, SFTP, and S3 Compatible used to appear as "Ftp", "Sftp" and "S3compatible".
-* Updated: Translations template.
+- Added: BackupEase now checks your storage connections once a day and emails you as soon as one stops working, instead of you finding out days later when a backup fails.
+- Added: A Settings button to change the Folder ID of a storage service you are already connected to.
+- Fixed: Your backups could be downloaded by anyone who knew where to look. BackupEase kept them in a fixed, predictable folder and relied on a protection file that Apache servers obey but nginx and IIS servers ignore. On those servers, a visitor who was not logged in could read your database backup and your site files, which include your site's passwords and settings. Backups are now kept in a folder whose name ends in a long random code that cannot be guessed, so they are protected on every type of server. Your existing backups are moved into the new folder automatically and stay in your Backup Log. Thanks to Ananda Dhakal of Patchstack for reporting this.
+- Fixed: When a backup fails, the activity log now tells you the full story: which backup it was, how far it got, what it managed to create, and exactly what each storage service said went wrong.
+- Fixed: On some hosts, a scheduled backup would say, "Backup started" and then stop at 5% and stay there. These hosts block the tool BackupEase normally uses to run a backup in the background, so nothing was left to carry the backup forward once the browser was out of the picture. Scheduled backups on these hosts now carry themselves forward step by step and finish on their own.
+- Fixed: A backup that got stuck and was given up on after 10 minutes now explains what happened instead of just saying it stopped unexpectedly.
+- Fixed: You now get a failure email when a backup is built, but none of your storage services will accept it.
+- Fixed: A backup that could not start because a storage connection had expired now appears in the Backup Log, instead of only in the log file.
+- Fixed: Google Drive kept disconnecting every 7 days. This happens when your Google app is left in "Testing" mode, which Google cuts off after a week. The setup guide now tells you to publish your app, which takes one click and does not need a review from Google, and the connection then stays active.
+- Fixed: When Google disconnected, BackupEase told you that your authorization code had expired and to connect again, which only bought you another week. It now explains what actually happened and how to stop it from happening again.
+- Fixed: Some error messages appeared as "An unknown error occurred" instead of saying what actually went wrong. Every message BackupEase sends to the screen now comes through in full.
+- Fixed: Clicking Download twice in a row on the same backup could log a harmless PHP warning on some hosts. This did not affect the download itself.
+- Fixed: A backup sent to FTP, SFTP, OneDrive, Dropbox, or S3-compatible storage said nothing about the upload while it was happening, and a files-only backup left no record of it at all in either the progress log or the activity log. Every storage service now reports when its upload starts and when it finishes, the same way Google Drive always has.
+- Fixed: On hosts that run backups in PHP mode, a backup sent to FTP, SFTP, OneDrive, Dropbox, or S3-compatible storage could send your files successfully and then sit at the final step until it was given up on ten minutes later. It now finishes as soon as the upload is done.
+- Improved: A failed backup is now correctly shown as Full, Database, or Files in the Backup Log.
+- Improved: A scheduled backup no longer gives up completely when one storage service is unavailable. It now saves to the ones that are working and tells you which it had to skip. Before, an expired Google Drive connection also cost you the copy kept on your own server.
+- Improved: Settings → Storage now has a more consistent look across all storage services.
+- Improved: Settings → Storage now shows every storage service BackupEase can use, including the ones in BackupEase Pro (FTP, SFTP, OneDrive, Dropbox, and S3-compatible). Without Pro, they are greyed out and marked "Pro", so you can see what is available at a glance.
+- Improved: A manual backup now checks your storage services before it starts, so you find out about a broken connection at the click instead of half an hour later when the finished backup has nowhere to go. If one service is unavailable, the backup still runs and saves to the rest.
+- Improved: Google Drive uploads are now resumable whatever the size of the backup. A small file used to be sent in one go, so a dropped connection meant starting it again from the beginning.
+- Improved: BackupEase now renews its Google Drive access before it lapses rather than after, which saves a wasted round trip at the start of every backup.
+- Improved: Old failed backup entries are now cleared out of the Backup Log during the regular tidy-up. The 20 most recent are kept, and anything older than 90 days is removed, so the log stays readable.
+- Improved: Storage services are now named properly in the logs. FTP, SFTP, and S3 Compatible used to appear as "Ftp", "Sftp" and "S3compatible".
+- Updated: Translations template.
 
 = 2.2.2 =
 

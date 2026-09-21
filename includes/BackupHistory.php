@@ -635,6 +635,11 @@ class BackupHistory {
 
 			if ( in_array( $provider, $storage_locations, true ) ) {
 				$provider_backups[] = $backup;
+				continue;
+			}
+
+			if ( 'local' === $provider && self::has_local_copy( $backup->ID ) ) {
+				$provider_backups[] = $backup;
 			}
 		}
 
@@ -864,6 +869,29 @@ class BackupHistory {
 	}
 
 	/**
+	 * Determine whether either of a backup record's files is still on this server,
+	 * regardless of what the record's storage locations claim.
+	 *
+	 * @param int $post_id Backup post ID.
+	 *
+	 * @return bool True if the dump or the archive still exists locally.
+	 */
+	private static function has_local_copy( int $post_id ): bool {
+		$db_file  = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
+		$zip_file = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
+
+		if ( $db_file && file_exists( $db_file ) ) {
+			return true;
+		}
+
+		if ( $zip_file && file_exists( $zip_file ) ) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
 	 * Determine whether a backup record still has at least one usable copy
 	 * either on a remote provider or as a local file on disk.
 	 *
@@ -881,18 +909,7 @@ class BackupHistory {
 			return true;
 		}
 
-		$db_file  = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
-		$zip_file = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
-
-		if ( $db_file && file_exists( $db_file ) ) {
-			return true;
-		}
-
-		if ( $zip_file && file_exists( $zip_file ) ) {
-			return true;
-		}
-
-		return false;
+		return self::has_local_copy( $post_id );
 	}
 
 	/**

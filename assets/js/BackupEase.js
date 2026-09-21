@@ -4607,7 +4607,7 @@
 				data: {
 					action: 'backupease_save_settings',
 					security: BackupEaseAjaxObj.security.saveSettings,
-					data: 'backupease[google_drive_token]=&backupease[google_drive_refresh]='
+					data: 'backupease[google_drive_token]=&backupease[google_drive_refresh]=&backupease[google_drive_account]='
 				},
 				success: function( response ) {
 					if ( response.success ) {
