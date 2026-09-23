@@ -45,12 +45,16 @@ class DatabaseDumper {
 	 */
 	private array $excluded_applied = [];
 
+	/** @var IoThrottle Holds dump writes to the configured bytes-per-second ceiling */
+	private IoThrottle $throttle;
+
 	/**
 	 * Constructor
 	 */
 	public function __construct() {
 		$this->file_handler = FileHandler::get_instance();
 		$this->config       = BackupEngine::get_instance()->get_aggressiveness_config();
+		$this->throttle     = IoThrottle::from_config( $this->config );
 	}
 
 	/**
@@ -333,6 +337,10 @@ class DatabaseDumper {
 			2 => [ 'pipe', 'w' ],
 		];
 
+		if ( 'Windows' !== PHP_OS_FAMILY ) {
+			$command = 'exec ' . $command;
+		}
+
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open,Generic.PHP.ForbiddenFunctions.Found
 		$proc = proc_open( $command, $descriptors, $pipes, untrailingslashit( ABSPATH ) );
 
@@ -345,6 +353,11 @@ class DatabaseDumper {
 		}
 
 		\BackupEase\Logger::info( '[WP-CLI] Process created successfully, starting monitoring loop' );
+
+		$engine      = BackupEngine::get_instance();
+		$proc_status = proc_get_status( $proc );
+		$dump_pid    = (int) ( $proc_status['pid'] ?? 0 );
+		$engine->record_process_pid( 'db', $dump_pid, wp_basename( $this->output_file ) );
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[0] );
@@ -368,11 +381,11 @@ class DatabaseDumper {
 		$error_output = '';
 		$last_update = 0;
 		$loop_count = 0;
+		$last_size = 0;
 
 		while ( true ) {
 			$loop_count++;
 
-			$engine = BackupEngine::get_instance();
 			$state = $engine->get_state();
 			$is_cancelled = $state && ( $state['cancelled'] ?? false );
 
@@ -393,6 +406,13 @@ class DatabaseDumper {
 						$loop_count
 					)
 				);
+
+				$engine->terminate_recorded_processes();
+
+				$cont_signal = IoThrottle::cont_signal();
+				if ( 0 !== $cont_signal ) {
+					proc_terminate( $proc, $cont_signal );
+				}
 
 				proc_terminate( $proc, 15 );
 				usleep( 500000 );
@@ -443,6 +463,18 @@ class DatabaseDumper {
 				break;
 			}
 
+			if ( $this->throttle->is_active() ) {
+				clearstatcache( true, $this->output_file );
+				$current_size = file_exists( $this->output_file ) ? (int) filesize( $this->output_file ) : 0;
+
+				$held      = $this->throttle->hold_tree( BackupEngine::get_process_tree( $dump_pid ), max( 0, $current_size - $last_size ) );
+				$last_size = $current_size;
+
+				if ( $held > 0.0 ) {
+					continue;
+				}
+			}
+
 			usleep( 100000 );
 		}
 
@@ -454,6 +486,17 @@ class DatabaseDumper {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[2] );
 		$exit_code = proc_close( $proc );
+		$engine->clear_process_pid( 'db' );
+
+		$state = $engine->get_state();
+		if ( $state && ( $state['cancelled'] ?? false ) ) {
+			\BackupEase\Logger::warning( '[WP-CLI] Process ended after a cancel request' );
+
+			return new WP_Error(
+				'wpcli_cancelled',
+				__( 'Database dump cancelled by user.', 'backupease' )
+			);
+		}
 
 		$full_output = $output . $error_output;
 
@@ -1151,6 +1194,8 @@ class DatabaseDumper {
 			return $result;
 		}
 
+		$this->throttle->wait( strlen( $sql ) );
+
 		$this->current_offset += $batch_size;
 
 		unset( $rows );
@@ -1270,6 +1315,8 @@ class DatabaseDumper {
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
+
+		$this->throttle->wait( strlen( $sql ) );
 
 		$this->current_offset += $batch_size;
 

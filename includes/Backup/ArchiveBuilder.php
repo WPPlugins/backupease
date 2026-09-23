@@ -39,12 +39,19 @@ class ArchiveBuilder implements CompressionInterface {
 	/** @var int Number of files handed to the system zip command, kept for progress reporting */
 	private int $system_zip_file_count = 0;
 
+	/** @var IoThrottle Holds archive writes to the configured bytes-per-second ceiling */
+	private IoThrottle $throttle;
+
+	/** @var int Bytes the last safe_add_file() call put into the archive */
+	private int $last_add_bytes = 0;
+
 	/**
 	 * Constructor
 	 */
 	public function __construct() {
 		$this->file_handler = FileHandler::get_instance();
 		$this->config       = BackupEngine::get_instance()->get_aggressiveness_config();
+		$this->throttle     = IoThrottle::from_config( $this->config );
 	}
 
 	/**
@@ -159,23 +166,51 @@ class ArchiveBuilder implements CompressionInterface {
 		$file_count    = count( $files );
 		$source_prefix = trailingslashit( $source_dir );
 
-		$file_list_path  = \BackupEase\Paths::get_staging_dir() . '/system-zip-file-list.txt';
-		$relative_paths = [];
-		foreach ( $files as $absolute_path ) {
-			$relative_paths[] = ltrim( str_replace( $source_prefix, '', $absolute_path ), '/' );
-		}
+		$file_list_path = \BackupEase\Paths::get_staging_dir() . '/system-zip-file-list.txt';
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-		if ( false === file_put_contents( $file_list_path, implode( "\n", $relative_paths ), LOCK_EX ) ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$list_handle = fopen( $file_list_path, 'wb' );
+		if ( false === $list_handle ) {
 			return new WP_Error(
 				'file_list_write_failed',
 				__( 'Failed to write file list for system ZIP.', 'backupease' )
 			);
 		}
 
+		$list_written = true;
+		flock( $list_handle, LOCK_EX );
+
+		foreach ( $files as $absolute_path ) {
+			$relative_path = ltrim( str_replace( $source_prefix, '', $absolute_path ), '/' );
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			if ( false === fwrite( $list_handle, $relative_path . "\n" ) ) {
+				$list_written = false;
+				break;
+			}
+		}
+
+		flock( $list_handle, LOCK_UN );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $list_handle );
+
+		unset( $files );
+
+		if ( ! $list_written ) {
+			wp_delete_file( $file_list_path );
+
+			return new WP_Error(
+				'file_list_write_failed',
+				__( 'Failed to write file list for system ZIP.', 'backupease' )
+			);
+		}
+
+		$exec_prefix = 'Windows' === PHP_OS_FAMILY ? '' : 'exec ';
+
 		$command = sprintf(
-			'cd %s && zip %s -@ < %s 2>&1',
+			'cd %s && %szip %s -@ < %s 2>&1',
 			escapeshellarg( $source_dir ),
+			$exec_prefix,
 			escapeshellarg( $this->output_file ),
 			escapeshellarg( $file_list_path )
 		);
@@ -266,9 +301,12 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
+		$engine      = BackupEngine::get_instance();
 		$proc_status = proc_get_status( $proc );
-		$pid = $proc_status['pid'] ?? 'unknown';
-		\BackupEase\Logger::info( sprintf( '[ZIP] System zip process started, PID: %s', $pid ) );
+		$zip_pid     = (int) ( $proc_status['pid'] ?? 0 );
+		\BackupEase\Logger::info( sprintf( '[ZIP] System zip process started, PID: %s', $zip_pid > 0 ? $zip_pid : 'unknown' ) );
+
+		$engine->record_process_pid( 'zip', $zip_pid, wp_basename( $this->output_file ) );
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[0] );
@@ -282,14 +320,20 @@ class ArchiveBuilder implements CompressionInterface {
 		$loop_count = 0;
 		$start_time = time();
 		$files_added_count = 0;
+		$last_size = 0;
 
 		while ( true ) {
 			$loop_count++;
 
-			$engine = BackupEngine::get_instance();
 			$state = $engine->get_state();
 			if ( $state && ( $state['cancelled'] ?? false ) ) {
 				\BackupEase\Logger::info( '[ZIP] Cancellation requested, terminating zip process' );
+
+				$cont_signal = IoThrottle::cont_signal();
+				if ( 0 !== $cont_signal ) {
+					proc_terminate( $proc, $cont_signal );
+				}
+
 				proc_terminate( $proc, 15 );
 				usleep( 500000 );
 				if ( proc_get_status( $proc )['running'] ) {
@@ -300,6 +344,7 @@ class ArchiveBuilder implements CompressionInterface {
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 				fclose( $pipes[2] );
 				proc_close( $proc );
+				$engine->clear_process_pid( 'zip' );
 
 				return new WP_Error(
 					'zip_cancelled',
@@ -319,11 +364,14 @@ class ArchiveBuilder implements CompressionInterface {
 				$files_added_count += substr_count( $new_output, 'adding:' );
 			}
 
-			$file_exists = file_exists( $this->output_file );
-			if ( $file_exists && $estimated_size > 0 ) {
+			$file_exists  = file_exists( $this->output_file );
+			$current_size = 0;
+			if ( $file_exists ) {
 				clearstatcache( true, $this->output_file );
-				$current_size = filesize( $this->output_file );
+				$current_size = (int) filesize( $this->output_file );
+			}
 
+			if ( $file_exists && $estimated_size > 0 ) {
 				if ( $current_time - $last_update >= 2 ) {
 					$progress = min( 100, ( $current_size / $estimated_size ) * 100 );
 					$this->update_zip_progress( $progress, $current_size, $estimated_size, $files_added_count );
@@ -386,6 +434,13 @@ class ArchiveBuilder implements CompressionInterface {
 				break;
 			}
 
+			$held      = $this->throttle->hold_tree( BackupEngine::get_process_tree( $zip_pid ), max( 0, $current_size - $last_size ) );
+			$last_size = $current_size;
+
+			if ( $held > 0.0 ) {
+				continue;
+			}
+
 			usleep( 100000 );
 		}
 
@@ -397,6 +452,17 @@ class ArchiveBuilder implements CompressionInterface {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[2] );
 		$exit_code = proc_close( $proc );
+		$engine->clear_process_pid( 'zip' );
+
+		$state = $engine->get_state();
+		if ( $state && ( $state['cancelled'] ?? false ) ) {
+			\BackupEase\Logger::info( '[ZIP] Process ended after a cancel request' );
+
+			return new WP_Error(
+				'zip_cancelled',
+				__( 'Archive creation cancelled by user.', 'backupease' )
+			);
+		}
 
 		$full_output = $output . $error_output;
 
@@ -557,7 +623,9 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$total_files       = count( $this->files_to_add );
 		$files_since_flush = 0;
+		$bytes_since_flush = 0;
 		$flush_interval    = 2000;
+		$flush_bytes       = 67108864;
 		$last_state_update = microtime( true );
 		$memory_limit      = $this->get_memory_limit_bytes();
 
@@ -609,8 +677,9 @@ class ArchiveBuilder implements CompressionInterface {
 
 			$this->files_processed++;
 			$files_since_flush++;
+			$bytes_since_flush += $this->last_add_bytes;
 
-			if ( $files_since_flush >= $flush_interval ) {
+			if ( $files_since_flush >= $flush_interval || $bytes_since_flush >= $flush_bytes ) {
 				$zip->close();
 				$zip    = new ZipArchive();
 				$result = $zip->open( $this->output_file, ZipArchive::CREATE );
@@ -618,7 +687,10 @@ class ArchiveBuilder implements CompressionInterface {
 					return new WP_Error( 'zip_reopen_failed', __( 'Failed to reopen ZIP archive.', 'backupease' ) );
 				}
 				$files_since_flush = 0;
+				$bytes_since_flush = 0;
 			}
+
+			$this->throttle->wait( $this->last_add_bytes );
 
 			$now = microtime( true );
 			if ( $now - $last_state_update >= 3 ) {
@@ -698,6 +770,8 @@ class ArchiveBuilder implements CompressionInterface {
 		}
 
 		$files_added = 0;
+		$bytes_added = 0;
+		$flush_bytes = 67108864;
 		$total_files = count( $this->files_to_add );
 		$memory_limit = $this->get_memory_limit_bytes();
 
@@ -747,7 +821,13 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 
 			$this->files_processed++;
+			$bytes_added += $this->last_add_bytes;
 
+			$this->throttle->wait( $this->last_add_bytes );
+
+			if ( $bytes_added >= $flush_bytes ) {
+				break;
+			}
 		}
 
 		$close_result = $zip->close();
@@ -1072,13 +1152,17 @@ class ArchiveBuilder implements CompressionInterface {
 	 * between addFile() and close() produce corrupt entries). Larger files use
 	 * addFile() with an existence guard to avoid memory exhaustion.
 	 *
+	 * Leaves the size of the file just added in $this->last_add_bytes, so the callers
+	 * can flush and throttle on bytes rather than on a file count.
+	 *
 	 * @param ZipArchive $zip       Open ZipArchive instance.
 	 * @param string     $file_path Absolute path to the file.
 	 *
 	 * @return bool True if the file was added successfully, false otherwise.
 	 */
 	private function safe_add_file( ZipArchive $zip, string $file_path ): bool {
-		$relative_path = Paths::relative_to_site_root( $file_path );
+		$this->last_add_bytes = 0;
+		$relative_path        = Paths::relative_to_site_root( $file_path );
 
 		if ( ! file_exists( $file_path ) || ! is_readable( $file_path ) ) {
 			$this->failed_files[] = $file_path;
@@ -1106,6 +1190,8 @@ class ArchiveBuilder implements CompressionInterface {
 				return false;
 			}
 
+			$this->last_add_bytes = (int) $file_size_bytes;
+
 			return true;
 		}
 
@@ -1116,6 +1202,8 @@ class ArchiveBuilder implements CompressionInterface {
 			\BackupEase\Logger::warning( 'Failed to add file to archive: ' . $file_path );
 			return false;
 		}
+
+		$this->last_add_bytes = false === $file_size_bytes ? 0 : (int) $file_size_bytes;
 
 		return true;
 	}

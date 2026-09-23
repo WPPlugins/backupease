@@ -1854,7 +1854,330 @@ final class BackupEngine {
 
 		return false !== file_put_contents( $this->state_file, $json, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 	}
-	
+
+	/**
+	 * Path of the record file for one long-running child process.
+	 *
+	 * Child PIDs live in their own small files rather than inside backup-state.json.
+	 * The worker holds an in-memory copy of the state and writes it back every few
+	 * seconds to report progress, so anything another process adds to that file is
+	 * liable to be overwritten by the next progress update.
+	 *
+	 * @param string $key Short identifier for the process, e.g. 'zip' or 'db'.
+	 *
+	 * @return string Absolute path.
+	 */
+	private function process_file( string $key ): string {
+		return $this->staging_dir . '/process-' . sanitize_key( $key ) . '.json';
+	}
+
+	/**
+	 * Record a child process so a cancel request can stop it directly.
+	 *
+	 * @param string $key         Short identifier for the process, e.g. 'zip' or 'db'.
+	 * @param int    $pid         Process ID.
+	 * @param string $fingerprint Text that must still appear in the process command line
+	 *                            before it may be signalled, guarding against PID reuse.
+	 *
+	 * @return void
+	 */
+	public function record_process_pid( string $key, int $pid, string $fingerprint = '' ): void {
+		if ( $pid <= 1 ) {
+			return;
+		}
+
+		if ( ! file_exists( $this->staging_dir ) ) {
+			FileHandler::get_instance()->create_staging_dir();
+		}
+
+		$payload = wp_json_encode(
+			[
+				'pid'         => $pid,
+				'fingerprint' => $fingerprint,
+				'recorded_at' => time(),
+			]
+		);
+
+		if ( false === $payload ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		file_put_contents( $this->process_file( $key ), $payload, LOCK_EX );
+	}
+
+	/**
+	 * Forget a child process, once it has exited on its own.
+	 *
+	 * @param string $key Short identifier used when the process was recorded.
+	 *
+	 * @return void
+	 */
+	public function clear_process_pid( string $key ): void {
+		$file = $this->process_file( $key );
+
+		if ( file_exists( $file ) ) {
+			wp_delete_file( $file );
+		}
+	}
+
+	/**
+	 * Stop every recorded child process and forget them.
+	 *
+	 * Only the heavy children (zip, mysqldump) are killed, never the worker that
+	 * launched them: the worker notices the cancel flag at its next checkpoint and
+	 * still needs to run its own cleanup and write the terminal state.
+	 *
+	 * @return int Number of processes that were signalled.
+	 */
+	public function terminate_recorded_processes(): int {
+		$files = glob( $this->staging_dir . '/process-*.json' );
+
+		if ( ! is_array( $files ) ) {
+			return 0;
+		}
+
+		$terminated = 0;
+
+		foreach ( $files as $file ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
+			$raw    = file_get_contents( $file );
+			$record = is_string( $raw ) ? json_decode( $raw, true ) : null;
+
+			wp_delete_file( $file );
+
+			if ( ! is_array( $record ) || empty( $record['pid'] ) ) {
+				continue;
+			}
+
+			if ( self::terminate_pid( (int) $record['pid'], (string) ( $record['fingerprint'] ?? '' ) ) ) {
+				$terminated++;
+				Logger::info( 'Cancelled backup: terminated process ' . (int) $record['pid'] );
+			}
+		}
+
+		return $terminated;
+	}
+
+	/**
+	 * Terminate a process by PID, politely first and then by force.
+	 *
+	 * @param int    $pid             Process ID.
+	 * @param string $expect_fragment Text that must still appear in the process command
+	 *                                line. A PID is reused once its original owner exits,
+	 *                                so without this check a stale record could kill an
+	 *                                unrelated process that happens to have inherited it.
+	 *
+	 * @return bool True if the process was signalled and is no longer running.
+	 */
+	public static function terminate_pid( int $pid, string $expect_fragment = '' ): bool {
+		if ( $pid <= 1 ) {
+			return false;
+		}
+
+		if ( 'Windows' === PHP_OS_FAMILY ) {
+			if ( ! function_exists( 'exec' ) ) {
+				return false;
+			}
+
+			$output = [];
+			$status = 1;
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.PHP.DiscouragedPHPFunctions.system_calls_exec
+			@exec( 'taskkill /F /T /PID ' . (int) $pid . ' 2>&1', $output, $status );
+
+			return 0 === $status;
+		}
+
+		if ( ! self::pid_matches( $pid, $expect_fragment ) ) {
+			return false;
+		}
+
+		$descendants = self::collect_descendants( $pid );
+
+		$stopped = self::stop_process( $pid );
+
+		foreach ( $descendants as $descendant_pid ) {
+			if ( self::pid_is_running( $descendant_pid ) ) {
+				self::stop_process( $descendant_pid );
+			}
+		}
+
+		return $stopped;
+	}
+
+	/**
+	 * Ask one process to stop, then insist.
+	 *
+	 * @param int $pid Process ID.
+	 *
+	 * @return bool True if the process is no longer running.
+	 */
+	private static function stop_process( int $pid ): bool {
+		$cont = Backup\IoThrottle::cont_signal();
+		if ( 0 !== $cont ) {
+			self::signal_pid( $pid, $cont );
+		}
+
+		self::signal_pid( $pid, 15 );
+
+		for ( $attempt = 0; $attempt < 6; $attempt++ ) {
+			usleep( 50000 );
+			if ( ! self::pid_is_running( $pid ) ) {
+				return true;
+			}
+		}
+
+		self::signal_pid( $pid, 9 );
+		usleep( 100000 );
+
+		return ! self::pid_is_running( $pid );
+	}
+
+	/**
+	 * A process and everything it has spawned.
+	 *
+	 * @param int $pid Process ID.
+	 *
+	 * @return array The PID followed by its descendants.
+	 */
+	public static function get_process_tree( int $pid ): array {
+		if ( $pid <= 1 ) {
+			return [];
+		}
+
+		return array_merge( [ $pid ], self::collect_descendants( $pid ) );
+	}
+
+	/**
+	 * Collect the descendants of a process, deepest last.
+	 *
+	 * @param int $pid   Process ID.
+	 * @param int $depth Current recursion depth, used to stop runaway walks.
+	 *
+	 * @return array List of descendant PIDs.
+	 */
+	private static function collect_descendants( int $pid, int $depth = 0 ): array {
+		if ( $depth > 3 ) {
+			return [];
+		}
+
+		$children_file = '/proc/' . $pid . '/task/' . $pid . '/children';
+
+		if ( ! is_readable( $children_file ) ) {
+			return [];
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
+		$raw = file_get_contents( $children_file );
+
+		if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
+			return [];
+		}
+
+		$descendants = [];
+
+		foreach ( preg_split( '/\s+/', trim( $raw ) ) as $child ) {
+			$child_pid = (int) $child;
+
+			if ( $child_pid <= 1 ) {
+				continue;
+			}
+
+			$descendants[] = $child_pid;
+			$descendants   = array_merge( $descendants, self::collect_descendants( $child_pid, $depth + 1 ) );
+		}
+
+		return $descendants;
+	}
+
+	/**
+	 * Send a signal to a process.
+	 *
+	 * @param int $pid    Process ID.
+	 * @param int $signal Signal number.
+	 *
+	 * @return bool True if the signal was sent.
+	 */
+	public static function signal_pid( int $pid, int $signal ): bool {
+		if ( function_exists( 'posix_kill' ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			return (bool) @posix_kill( $pid, $signal );
+		}
+
+		if ( ! function_exists( 'exec' ) ) {
+			return false;
+		}
+
+		$output = [];
+		$status = 1;
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.PHP.DiscouragedPHPFunctions.system_calls_exec
+		@exec( 'kill -' . (int) $signal . ' ' . (int) $pid . ' 2>&1', $output, $status );
+
+		return 0 === $status;
+	}
+
+	/**
+	 * Whether a process is still running.
+	 *
+	 * @param int $pid Process ID.
+	 *
+	 * @return bool
+	 */
+	public static function pid_is_running( int $pid ): bool {
+		if ( $pid <= 1 ) {
+			return false;
+		}
+
+		if ( is_dir( '/proc' ) ) {
+			clearstatcache( true, '/proc/' . $pid );
+
+			return file_exists( '/proc/' . $pid );
+		}
+
+		if ( function_exists( 'posix_kill' ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			return (bool) @posix_kill( $pid, 0 );
+		}
+
+		return self::signal_pid( $pid, 0 );
+	}
+
+	/**
+	 * Whether a PID still belongs to the process that was recorded under it.
+	 *
+	 * @param int    $pid             Process ID.
+	 * @param string $expect_fragment Text that must appear in the command line. An empty
+	 *                                fragment skips the check.
+	 *
+	 * @return bool
+	 */
+	private static function pid_matches( int $pid, string $expect_fragment ): bool {
+		if ( ! self::pid_is_running( $pid ) ) {
+			return false;
+		}
+
+		if ( '' === $expect_fragment ) {
+			return true;
+		}
+
+		$cmdline_file = '/proc/' . $pid . '/cmdline';
+
+		if ( ! is_readable( $cmdline_file ) ) {
+			return true;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
+		$cmdline = file_get_contents( $cmdline_file );
+
+		if ( ! is_string( $cmdline ) || '' === $cmdline ) {
+			return true;
+		}
+
+		$cmdline = str_replace( "\0", ' ', $cmdline );
+
+		return false !== strpos( $cmdline, $expect_fragment );
+	}
+
 	/**
 	 * Clean up state files and temporary backup files
 	 *
@@ -1865,6 +2188,8 @@ final class BackupEngine {
 		if ( ! $state ) {
 			return;
 		}
+
+		$this->terminate_recorded_processes();
 
 		$is_completed = self::STATE_COMPLETE === ( $state['status'] ?? '' )
 			&& empty( $state['cancelled'] );
@@ -1917,7 +2242,13 @@ final class BackupEngine {
 		$state['cancelled'] = true;
 		$this->save_state( $state );
 
-		Logger::info( 'Backup marked as cancelled (' . ( $is_wpcli ? 'WP-CLI' : 'PHP' ) . ' mode). Active process will terminate at its next checkpoint.' );
+		$terminated = $this->terminate_recorded_processes();
+
+		Logger::info(
+			'Backup marked as cancelled (' . ( $is_wpcli ? 'WP-CLI' : 'PHP' ) . ' mode). '
+			. ( $terminated > 0 ? $terminated . ' active process(es) terminated. ' : '' )
+			. 'Active process will terminate at its next checkpoint.'
+		);
 
 		return [
 			'message'   => __( 'Backup cancellation requested. It will stop at its next checkpoint.', 'backupease' ),
@@ -1934,32 +2265,46 @@ final class BackupEngine {
 	public function get_aggressiveness_config(): array {
 		$settings       = Plugin::get_settings();
 		$aggressiveness = $settings['aggressiveness'] ?? 'medium';
-		
+
 		$configs = [
 			'low'    => [
 				'db_batch_size'      => 500,
 				'zip_batch_size'     => 100,
 				'upload_chunk_size'  => 2097152,
-				'ajax_delay'         => 2000,
+				'io_rate_limit'      => 8388608,
 				'max_execution_time' => 10,
 			],
 			'medium' => [
 				'db_batch_size'      => 1000,
 				'zip_batch_size'     => 500,
 				'upload_chunk_size'  => 5242880,
-				'ajax_delay'         => 1000,
+				'io_rate_limit'      => 0,
 				'max_execution_time' => 20,
 			],
 			'high'   => [
 				'db_batch_size'      => 2000,
 				'zip_batch_size'     => 1000,
 				'upload_chunk_size'  => 10485760,
-				'ajax_delay'         => 500,
+				'io_rate_limit'      => 0,
 				'max_execution_time' => 30,
 			],
 		];
-		
-		return $configs[ $aggressiveness ] ?? $configs['medium'];
+
+		$config = $configs[ $aggressiveness ] ?? $configs['medium'];
+
+		/**
+		 * Filters the disk write ceiling, in bytes per second.
+		 *
+		 * Applies to the database dump and the archive, whichever way they are built.
+		 * Return 0 for no limit. Shared hosts meter actual bytes moved rather than
+		 * average load, so this is the only setting that changes what they measure.
+		 *
+		 * @param int    $io_rate_limit  Bytes per second, 0 for unlimited.
+		 * @param string $aggressiveness Current aggressiveness setting: low, medium or high.
+		 */
+		$config['io_rate_limit'] = max( 0, (int) apply_filters( 'backupease_io_rate_limit', $config['io_rate_limit'], $aggressiveness ) );
+
+		return $config;
 	}
 	
 	/**

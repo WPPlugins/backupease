@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: BackupEase\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-21 11:15+0000\n"
+"POT-Creation-Date: 2026-09-23 13:20+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: \n"
@@ -150,7 +150,7 @@ msgid "Actions"
 msgstr ""
 
 #: includes/Plugin.php:1176 partials/dashboard.php:1401
-#: build/backupease/includes/Plugin.php:1017
+#: build/backupease/includes/Plugin.php:1061
 #: build/backupease/partials/dashboard.php:1401
 msgid "Active"
 msgstr ""
@@ -213,7 +213,7 @@ msgstr ""
 msgid "Also removed %d old failed backup record(s)."
 msgstr ""
 
-#: includes/Plugin.php:1156 build/backupease/includes/Plugin.php:997
+#: includes/Plugin.php:1156 build/backupease/includes/Plugin.php:1041
 msgid "An unknown error occurred. Refresh the page and try again."
 msgstr ""
 
@@ -222,27 +222,29 @@ msgstr ""
 msgid "API request failed"
 msgstr ""
 
-#: partials/dashboard.php:2137 build/backupease/partials/dashboard.php:2119
+#: partials/dashboard.php:2137 build/backupease/partials/dashboard.php:2137
 msgid "App name"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:330
-#: includes/Backup/ArchiveBuilder.php:620
-#: build/backupease/includes/Backup/ArchiveBuilder.php:306
-#: build/backupease/includes/Backup/ArchiveBuilder.php:571
+#: includes/Backup/ArchiveBuilder.php:392
+#: includes/Backup/ArchiveBuilder.php:529
+#: includes/Backup/ArchiveBuilder.php:721
+#: build/backupease/includes/Backup/ArchiveBuilder.php:351
+#: build/backupease/includes/Backup/ArchiveBuilder.php:463
+#: build/backupease/includes/Backup/ArchiveBuilder.php:639
 msgid "Archive creation cancelled by user."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:965
-#: includes/Backup/ArchiveBuilder.php:997
-#: build/backupease/includes/Backup/ArchiveBuilder.php:900
-#: build/backupease/includes/Backup/ArchiveBuilder.php:932
+#: includes/Backup/ArchiveBuilder.php:1090
+#: includes/Backup/ArchiveBuilder.php:1122
+#: build/backupease/includes/Backup/ArchiveBuilder.php:980
+#: build/backupease/includes/Backup/ArchiveBuilder.php:1012
 msgid "Archive file not found"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:1009
-#: build/backupease/includes/Backup/ArchiveBuilder.php:944
+#: includes/Backup/ArchiveBuilder.php:1134
+#: build/backupease/includes/Backup/ArchiveBuilder.php:1024
 #, php-format
 msgid "Archive verification failed. Error code: %s"
 msgstr ""
@@ -257,53 +259,53 @@ msgstr ""
 
 #. 1: files done, 2: total files
 #. 1: files processed, 2: total files
-#: includes/Backup/ArchiveBuilder.php:395
-#: includes/Backup/ArchiveBuilder.php:683
-#: includes/Backup/ArchiveBuilder.php:715
-#: includes/Backup/ArchiveBuilder.php:850
-#: includes/Backup/ArchiveBuilder.php:868
-#: build/backupease/includes/Backup/ArchiveBuilder.php:363
-#: build/backupease/includes/Backup/ArchiveBuilder.php:631
-#: build/backupease/includes/Backup/ArchiveBuilder.php:660
-#: build/backupease/includes/Backup/ArchiveBuilder.php:785
-#: build/backupease/includes/Backup/ArchiveBuilder.php:803
+#: includes/Backup/ArchiveBuilder.php:460
+#: includes/Backup/ArchiveBuilder.php:795
+#: includes/Backup/ArchiveBuilder.php:827
+#: includes/Backup/ArchiveBuilder.php:975
+#: includes/Backup/ArchiveBuilder.php:993
+#: build/backupease/includes/Backup/ArchiveBuilder.php:411
+#: build/backupease/includes/Backup/ArchiveBuilder.php:703
+#: build/backupease/includes/Backup/ArchiveBuilder.php:732
+#: build/backupease/includes/Backup/ArchiveBuilder.php:865
+#: build/backupease/includes/Backup/ArchiveBuilder.php:883
 #, php-format
 msgid "Archiving files: %1$d / %2$d"
 msgstr ""
 
-#: includes/Plugin.php:1163 build/backupease/includes/Plugin.php:1004
+#: includes/Plugin.php:1163 build/backupease/includes/Plugin.php:1048
 msgid "Are you sure you want to permanently clear the log file?"
 msgstr ""
 
-#: includes/Plugin.php:1382 build/backupease/includes/Plugin.php:1215
+#: includes/Plugin.php:1382 build/backupease/includes/Plugin.php:1259
 msgid "At least one storage destination is required"
 msgstr ""
 
-#: partials/dashboard.php:2271 build/backupease/partials/dashboard.php:2253
+#: partials/dashboard.php:2271 build/backupease/partials/dashboard.php:2271
 msgid "Authorize BackupEase"
 msgstr ""
 
-#: partials/dashboard.php:2153 build/backupease/partials/dashboard.php:2135
+#: partials/dashboard.php:2153 build/backupease/partials/dashboard.php:2153
 msgid "Authorized domain"
 msgstr ""
 
-#: partials/dashboard.php:2192 build/backupease/partials/dashboard.php:2174
+#: partials/dashboard.php:2192 build/backupease/partials/dashboard.php:2192
 msgid "Authorized redirect URI"
 msgstr ""
 
-#: partials/dashboard.php:2218 build/backupease/partials/dashboard.php:2200
+#: partials/dashboard.php:2218 build/backupease/partials/dashboard.php:2218
 msgid "Authorized redirect URI (paste this into Google Cloud):"
 msgstr ""
 
-#: partials/dashboard.php:2450 build/backupease/partials/dashboard.php:2432
+#: partials/dashboard.php:2450 build/backupease/partials/dashboard.php:2450
 msgid "Auto - match the mail app's theme"
 msgstr ""
 
-#: partials/dashboard.php:2338 build/backupease/partials/dashboard.php:2320
+#: partials/dashboard.php:2338 build/backupease/partials/dashboard.php:2338
 msgid "Automatically delete old backups from Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:2379 build/backupease/partials/dashboard.php:2361
+#: partials/dashboard.php:2379 build/backupease/partials/dashboard.php:2379
 msgid "Automatically delete old backups from local storage"
 msgstr ""
 
@@ -313,11 +315,11 @@ msgstr ""
 
 #: partials/dashboard.php:2111 partials/dashboard.php:2173
 #: partials/dashboard.php:2203 partials/dashboard.php:2260
-#: partials/dashboard.php:2285 build/backupease/partials/dashboard.php:2093
-#: build/backupease/partials/dashboard.php:2155
-#: build/backupease/partials/dashboard.php:2185
-#: build/backupease/partials/dashboard.php:2242
-#: build/backupease/partials/dashboard.php:2267
+#: partials/dashboard.php:2285 build/backupease/partials/dashboard.php:2111
+#: build/backupease/partials/dashboard.php:2173
+#: build/backupease/partials/dashboard.php:2203
+#: build/backupease/partials/dashboard.php:2260
+#: build/backupease/partials/dashboard.php:2285
 msgid "Back"
 msgstr ""
 
@@ -325,8 +327,8 @@ msgstr ""
 msgid "Backup"
 msgstr ""
 
-#: includes/BackupEngine.php:2209
-#: build/backupease/includes/BackupEngine.php:1923
+#: includes/BackupEngine.php:2572
+#: build/backupease/includes/BackupEngine.php:2254
 msgid "Backup cancellation requested. It will stop at its next checkpoint."
 msgstr ""
 
@@ -372,21 +374,21 @@ msgstr ""
 msgid "Backup Completed (with upload errors)"
 msgstr ""
 
-#: includes/Plugin.php:1158 build/backupease/includes/Plugin.php:999
+#: includes/Plugin.php:1158 build/backupease/includes/Plugin.php:1043
 msgid "Backup completed successfully"
 msgstr ""
 
 #. %s: storage provider label (e.g. "Local", "Google Drive")
-#: includes/Plugin.php:3685 build/backupease/includes/Plugin.php:3346
+#: includes/Plugin.php:3685 build/backupease/includes/Plugin.php:3390
 #, php-format
 msgid "Backup deleted successfully from %s"
 msgstr ""
 
-#: includes/Plugin.php:3659 build/backupease/includes/Plugin.php:3322
+#: includes/Plugin.php:3659 build/backupease/includes/Plugin.php:3366
 msgid "Backup deleted successfully from all storage locations"
 msgstr ""
 
-#: includes/Plugin.php:2734 build/backupease/includes/Plugin.php:2468
+#: includes/Plugin.php:2734 build/backupease/includes/Plugin.php:2512
 msgid "Backup did not start. Check the Backup Log for details."
 msgstr ""
 
@@ -399,15 +401,15 @@ msgstr ""
 #: includes/BackupEngine.php:950 includes/BackupEngine.php:1834
 #: includes/Plugin.php:1159 build/backupease/includes/BackupEngine.php:821
 #: build/backupease/includes/BackupEngine.php:1596
-#: build/backupease/includes/Plugin.php:1000
+#: build/backupease/includes/Plugin.php:1044
 msgid "Backup failed"
 msgstr ""
 
-#: includes/Plugin.php:3369 build/backupease/includes/Plugin.php:3074
+#: includes/Plugin.php:3369 build/backupease/includes/Plugin.php:3118
 msgid "Backup file is not readable"
 msgstr ""
 
-#: includes/Plugin.php:3356 build/backupease/includes/Plugin.php:3063
+#: includes/Plugin.php:3356 build/backupease/includes/Plugin.php:3107
 msgid "Backup file not found"
 msgstr ""
 
@@ -416,12 +418,12 @@ msgid "Backup file not found or not readable."
 msgstr ""
 
 #: includes/Plugin.php:4505 includes/Plugin.php:4769
-#: build/backupease/includes/Plugin.php:4132
-#: build/backupease/includes/Plugin.php:4380
+#: build/backupease/includes/Plugin.php:4176
+#: build/backupease/includes/Plugin.php:4424
 msgid "Backup files not found"
 msgstr ""
 
-#: includes/Plugin.php:3773 build/backupease/includes/Plugin.php:3425
+#: includes/Plugin.php:3773 build/backupease/includes/Plugin.php:3469
 msgid "Backup history pages"
 msgstr ""
 
@@ -434,8 +436,8 @@ msgid "Backup Log"
 msgstr ""
 
 #: includes/Plugin.php:4498 includes/Plugin.php:4756
-#: build/backupease/includes/Plugin.php:4125
-#: build/backupease/includes/Plugin.php:4367
+#: build/backupease/includes/Plugin.php:4169
+#: build/backupease/includes/Plugin.php:4411
 msgid "Backup not found"
 msgstr ""
 
@@ -456,7 +458,7 @@ msgstr ""
 msgid "Backup started"
 msgstr ""
 
-#: includes/Plugin.php:1157 build/backupease/includes/Plugin.php:998
+#: includes/Plugin.php:1157 build/backupease/includes/Plugin.php:1042
 msgid "Backup started successfully"
 msgstr ""
 
@@ -489,7 +491,7 @@ msgid ""
 msgstr ""
 
 #. %s: WordPress site name
-#: partials/dashboard.php:2005 build/backupease/partials/dashboard.php:1987
+#: partials/dashboard.php:2005 build/backupease/partials/dashboard.php:2005
 #, php-format
 msgid "BackupEase Backup for %s"
 msgstr ""
@@ -526,13 +528,13 @@ msgstr ""
 msgid "Backups"
 msgstr ""
 
-#: partials/dashboard.php:2307 build/backupease/partials/dashboard.php:2289
+#: partials/dashboard.php:2307 build/backupease/partials/dashboard.php:2307
 msgid ""
 "Backups will be uploaded here instead of the Drive root. Save Settings after "
 "changing this."
 msgstr ""
 
-#: partials/dashboard.php:1973 build/backupease/partials/dashboard.php:1961
+#: partials/dashboard.php:1973 build/backupease/partials/dashboard.php:1973
 msgid "Backups will be uploaded to your Google Drive after each run."
 msgstr ""
 
@@ -544,7 +546,7 @@ msgstr ""
 msgid "Bluehost, HostGator, DreamHost:"
 msgstr ""
 
-#: includes/Plugin.php:1332 build/backupease/includes/Plugin.php:1169
+#: includes/Plugin.php:1332 build/backupease/includes/Plugin.php:1213
 msgid "Both Client ID and Client Secret are required."
 msgstr ""
 
@@ -560,7 +562,7 @@ msgstr ""
 
 #: includes/Plugin.php:1171 partials/dashboard.php:236
 #: partials/dashboard.php:631 partials/dashboard.php:864
-#: partials/dashboard.php:1617 build/backupease/includes/Plugin.php:1012
+#: partials/dashboard.php:1617 build/backupease/includes/Plugin.php:1056
 #: build/backupease/partials/dashboard.php:236
 #: build/backupease/partials/dashboard.php:631
 #: build/backupease/partials/dashboard.php:864
@@ -568,27 +570,27 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
-#: includes/Plugin.php:1172 build/backupease/includes/Plugin.php:1013
+#: includes/Plugin.php:1172 build/backupease/includes/Plugin.php:1057
 msgid "Cancelling..."
 msgstr ""
 
-#: includes/Plugin.php:3374 build/backupease/includes/Plugin.php:3079
+#: includes/Plugin.php:3374 build/backupease/includes/Plugin.php:3123
 msgid "Cannot determine file size"
 msgstr ""
 
-#: includes/Plugin.php:4043 build/backupease/includes/Plugin.php:3681
+#: includes/Plugin.php:4043 build/backupease/includes/Plugin.php:3725
 msgid "Cannot determine log file size"
 msgstr ""
 
-#: includes/Plugin.php:3471 build/backupease/includes/Plugin.php:3155
+#: includes/Plugin.php:3471 build/backupease/includes/Plugin.php:3199
 msgid "Cannot open backup file"
 msgstr ""
 
-#: includes/Plugin.php:4060 build/backupease/includes/Plugin.php:3698
+#: includes/Plugin.php:4060 build/backupease/includes/Plugin.php:3742
 msgid "Cannot open log file"
 msgstr ""
 
-#: includes/Plugin.php:2973 build/backupease/includes/Plugin.php:2694
+#: includes/Plugin.php:2973 build/backupease/includes/Plugin.php:2738
 msgid "Check the WP-CLI path below if backups do not start in WP-CLI mode."
 msgstr ""
 
@@ -602,23 +604,23 @@ msgstr ""
 msgid "Checking this backup"
 msgstr ""
 
-#: includes/Plugin.php:3214 build/backupease/includes/Plugin.php:2923
+#: includes/Plugin.php:3214 build/backupease/includes/Plugin.php:2967
 msgid "Choose a backup to check."
 msgstr ""
 
-#: includes/Plugin.php:3190 build/backupease/includes/Plugin.php:2899
+#: includes/Plugin.php:3190 build/backupease/includes/Plugin.php:2943
 msgid "Choose a backup to restore."
 msgstr ""
 
-#: partials/dashboard.php:2350 build/backupease/partials/dashboard.php:2332
+#: partials/dashboard.php:2350 build/backupease/partials/dashboard.php:2350
 msgid "Choose how to manage old Google Drive backups."
 msgstr ""
 
-#: partials/dashboard.php:2391 build/backupease/partials/dashboard.php:2373
+#: partials/dashboard.php:2391 build/backupease/partials/dashboard.php:2391
 msgid "Choose how to manage old local backups."
 msgstr ""
 
-#: partials/dashboard.php:2471 build/backupease/partials/dashboard.php:2453
+#: partials/dashboard.php:2471 build/backupease/partials/dashboard.php:2471
 msgid ""
 "Choose the archive format for backups. Zstandard (zstd) offers faster "
 "compression and smaller archives than ZIP, but requires the zstd binary or "
@@ -647,7 +649,7 @@ msgstr ""
 
 #: partials/dashboard.php:1798 partials/dashboard.php:2514
 #: build/backupease/partials/dashboard.php:1798
-#: build/backupease/partials/dashboard.php:2496
+#: build/backupease/partials/dashboard.php:2514
 msgid "Cleanup"
 msgstr ""
 
@@ -659,21 +661,21 @@ msgstr ""
 msgid "Click \"New Schedule\" above to create your first automated backup."
 msgstr ""
 
-#: partials/dashboard.php:2229 build/backupease/partials/dashboard.php:2211
+#: partials/dashboard.php:2229 build/backupease/partials/dashboard.php:2229
 msgid "Client ID"
 msgstr ""
 
 #: includes/Plugin.php:1190 includes/Plugin.php:1763
 #: includes/StorageProviders/GoogleDriveAPI.php:159
-#: build/backupease/includes/Plugin.php:1031
-#: build/backupease/includes/Plugin.php:1548
+#: build/backupease/includes/Plugin.php:1075
+#: build/backupease/includes/Plugin.php:1592
 #: build/backupease/includes/StorageProviders/GoogleDriveAPI.php:149
 msgid ""
 "Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & "
 "Services → Credentials."
 msgstr ""
 
-#: partials/dashboard.php:2234 build/backupease/partials/dashboard.php:2216
+#: partials/dashboard.php:2234 build/backupease/partials/dashboard.php:2234
 msgid "Client Secret"
 msgstr ""
 
@@ -681,7 +683,7 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
-#: partials/dashboard.php:2454 build/backupease/partials/dashboard.php:2436
+#: partials/dashboard.php:2454 build/backupease/partials/dashboard.php:2454
 msgid ""
 "Color theme for backup notification emails. \"Auto\" follows the recipient's "
 "WordPress admin theme when known, otherwise the mail app's own dark mode "
@@ -700,11 +702,11 @@ msgstr ""
 msgid "Compression"
 msgstr ""
 
-#: partials/dashboard.php:2468 build/backupease/partials/dashboard.php:2450
+#: partials/dashboard.php:2468 build/backupease/partials/dashboard.php:2468
 msgid "Compression Format"
 msgstr ""
 
-#: partials/dashboard.php:2122 build/backupease/partials/dashboard.php:2104
+#: partials/dashboard.php:2122 build/backupease/partials/dashboard.php:2122
 msgid "Configure the OAuth consent screen"
 msgstr ""
 
@@ -716,19 +718,19 @@ msgstr ""
 msgid "Confirm Restore"
 msgstr ""
 
-#: partials/dashboard.php:2277 build/backupease/partials/dashboard.php:2259
+#: partials/dashboard.php:2277 build/backupease/partials/dashboard.php:2277
 msgid "Connect to Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:1978 build/backupease/partials/dashboard.php:1960
+#: partials/dashboard.php:1978 build/backupease/partials/dashboard.php:1978
 msgid "Connected to Google Drive"
 msgstr ""
 
-#: includes/Plugin.php:1162 build/backupease/includes/Plugin.php:1003
+#: includes/Plugin.php:1162 build/backupease/includes/Plugin.php:1047
 msgid "Connection test failed"
 msgstr ""
 
-#: includes/Plugin.php:1161 build/backupease/includes/Plugin.php:1002
+#: includes/Plugin.php:1161 build/backupease/includes/Plugin.php:1046
 msgid "Connection test successful"
 msgstr ""
 
@@ -742,13 +744,22 @@ msgid ""
 "CLI access for my account?\""
 msgstr ""
 
-#: partials/dashboard.php:1820 build/backupease/partials/dashboard.php:1820
+#: build/backupease/partials/dashboard.php:1820
 msgid ""
-"Controls batch sizes, AJAX delays, and chunk sizes. Use \"Low\" for shared "
-"hosting with strict resource limits."
+"Controls batch sizes, chunk sizes, and how fast the backup is allowed to "
+"write to disk. \"Low\" holds writes to 8 MB/s, which suits shared hosting "
+"with strict resource limits."
 msgstr ""
 
-#: includes/Plugin.php:1186 build/backupease/includes/Plugin.php:1027
+#: partials/dashboard.php:1820
+msgid ""
+"Controls batch sizes, chunk sizes, and how much disk activity the backup is "
+"allowed. \"Low\" holds reading and writing together to 8 MB/s, which suits "
+"shared hosting with strict resource limits. A backup will take longer on "
+"\"Low\"."
+msgstr ""
+
+#: includes/Plugin.php:1186 build/backupease/includes/Plugin.php:1071
 msgid "Copied!"
 msgstr ""
 
@@ -756,14 +767,14 @@ msgstr ""
 #: partials/dashboard.php:1722 partials/dashboard.php:2141
 #: partials/dashboard.php:2149 partials/dashboard.php:2157
 #: partials/dashboard.php:2165 partials/dashboard.php:2223
-#: build/backupease/includes/Plugin.php:1028
+#: build/backupease/includes/Plugin.php:1072
 #: build/backupease/partials/dashboard.php:1467
 #: build/backupease/partials/dashboard.php:1722
-#: build/backupease/partials/dashboard.php:2123
-#: build/backupease/partials/dashboard.php:2131
-#: build/backupease/partials/dashboard.php:2139
-#: build/backupease/partials/dashboard.php:2147
-#: build/backupease/partials/dashboard.php:2205
+#: build/backupease/partials/dashboard.php:2141
+#: build/backupease/partials/dashboard.php:2149
+#: build/backupease/partials/dashboard.php:2157
+#: build/backupease/partials/dashboard.php:2165
+#: build/backupease/partials/dashboard.php:2223
 msgid "Copy"
 msgstr ""
 
@@ -783,7 +794,7 @@ msgstr ""
 msgid "Copy Path"
 msgstr ""
 
-#: partials/dashboard.php:2215 build/backupease/partials/dashboard.php:2197
+#: partials/dashboard.php:2215 build/backupease/partials/dashboard.php:2215
 msgid ""
 "Copy the Client ID and Client Secret from Google Cloud, then click Test to "
 "verify they work."
@@ -793,31 +804,31 @@ msgstr ""
 msgid "Copy to clipboard"
 msgstr ""
 
-#: partials/dashboard.php:2196 build/backupease/partials/dashboard.php:2178
+#: partials/dashboard.php:2196 build/backupease/partials/dashboard.php:2196
 msgid "Copy URI"
 msgstr ""
 
-#: includes/Plugin.php:1174 build/backupease/includes/Plugin.php:1015
+#: includes/Plugin.php:1174 build/backupease/includes/Plugin.php:1059
 msgid "Could not cancel the upload. Please try again."
 msgstr ""
 
 #: includes/Plugin.php:1193 includes/Plugin.php:1740
-#: build/backupease/includes/Plugin.php:1034
-#: build/backupease/includes/Plugin.php:1527
+#: build/backupease/includes/Plugin.php:1078
+#: build/backupease/includes/Plugin.php:1571
 msgid ""
 "Could not reach Google. Check the site's outbound network access and try "
 "again."
 msgstr ""
 
-#: includes/Plugin.php:4695 build/backupease/includes/Plugin.php:4309
+#: includes/Plugin.php:4695 build/backupease/includes/Plugin.php:4353
 msgid "Could not signal the upload to stop."
 msgstr ""
 
-#: partials/dashboard.php:2085 build/backupease/partials/dashboard.php:2067
+#: partials/dashboard.php:2085 build/backupease/partials/dashboard.php:2085
 msgid "Create a Google Cloud project"
 msgstr ""
 
-#: partials/dashboard.php:2185 build/backupease/partials/dashboard.php:2167
+#: partials/dashboard.php:2185 build/backupease/partials/dashboard.php:2185
 msgid ""
 "Create an OAuth 2.0 Client ID. Choose \"Web application\" as the type. Then "
 "paste the redirect URI below into the \"Authorized redirect URIs\" list."
@@ -834,7 +845,7 @@ msgstr ""
 msgid "Create New Schedule"
 msgstr ""
 
-#: partials/dashboard.php:2184 build/backupease/partials/dashboard.php:2166
+#: partials/dashboard.php:2184 build/backupease/partials/dashboard.php:2184
 msgid "Create the OAuth credentials"
 msgstr ""
 
@@ -844,8 +855,8 @@ msgid "Creating archive..."
 msgstr ""
 
 #. 1: current size, 2: estimated size
-#: includes/Backup/ArchiveBuilder.php:496
-#: build/backupease/includes/Backup/ArchiveBuilder.php:455
+#: includes/Backup/ArchiveBuilder.php:595
+#: build/backupease/includes/Backup/ArchiveBuilder.php:521
 #, php-format
 msgid "Creating archive: %1$s / %2$s"
 msgstr ""
@@ -854,13 +865,13 @@ msgstr ""
 msgid "Creating files archive..."
 msgstr ""
 
-#: includes/Plugin.php:1348 build/backupease/includes/Plugin.php:1185
+#: includes/Plugin.php:1348 build/backupease/includes/Plugin.php:1229
 msgid "Credentials saved."
 msgstr ""
 
 #: includes/Plugin.php:1189 includes/Plugin.php:1754
-#: build/backupease/includes/Plugin.php:1030
-#: build/backupease/includes/Plugin.php:1539
+#: build/backupease/includes/Plugin.php:1074
+#: build/backupease/includes/Plugin.php:1583
 msgid "Credentials valid. Continue to the next step to authorize."
 msgstr ""
 
@@ -884,7 +895,7 @@ msgstr ""
 msgid "Daily"
 msgstr ""
 
-#: partials/dashboard.php:2452 build/backupease/partials/dashboard.php:2434
+#: partials/dashboard.php:2452 build/backupease/partials/dashboard.php:2452
 msgid "Dark"
 msgstr ""
 
@@ -928,21 +939,23 @@ msgstr ""
 msgid "Database + all WordPress files"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:465
-#: includes/Backup/DatabaseDumper.php:1150
-#: build/backupease/includes/Backup/DatabaseDumper.php:413
-#: build/backupease/includes/Backup/DatabaseDumper.php:1066
+#: includes/Backup/DatabaseDumper.php:498
+#: includes/Backup/DatabaseDumper.php:580
+#: includes/Backup/DatabaseDumper.php:1217
+#: build/backupease/includes/Backup/DatabaseDumper.php:433
+#: build/backupease/includes/Backup/DatabaseDumper.php:497
+#: build/backupease/includes/Backup/DatabaseDumper.php:1109
 msgid "Database dump cancelled by user."
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:1282
-#: includes/Backup/DatabaseDumper.php:1305
-#: build/backupease/includes/Backup/DatabaseDumper.php:1188
-#: build/backupease/includes/Backup/DatabaseDumper.php:1208
+#: includes/Backup/DatabaseDumper.php:1352
+#: includes/Backup/DatabaseDumper.php:1375
+#: build/backupease/includes/Backup/DatabaseDumper.php:1233
+#: build/backupease/includes/Backup/DatabaseDumper.php:1253
 msgid "Database dump complete"
 msgstr ""
 
-#: includes/Plugin.php:1181 build/backupease/includes/Plugin.php:1022
+#: includes/Plugin.php:1181 build/backupease/includes/Plugin.php:1066
 msgid "Database exported"
 msgstr ""
 
@@ -957,8 +970,8 @@ msgid "Database Size"
 msgstr ""
 
 #. %s: file path
-#: includes/Backup/ArchiveBuilder.php:947
-#: build/backupease/includes/Backup/ArchiveBuilder.php:882
+#: includes/Backup/ArchiveBuilder.php:1072
+#: build/backupease/includes/Backup/ArchiveBuilder.php:962
 #, php-format
 msgid "Database SQL file not found: %s"
 msgstr ""
@@ -984,17 +997,17 @@ msgstr ""
 msgid "Day of Week"
 msgstr ""
 
-#: includes/Plugin.php:2668 build/backupease/includes/Plugin.php:2405
+#: includes/Plugin.php:2668 build/backupease/includes/Plugin.php:2449
 msgid "Default Schedule"
 msgstr ""
 
-#: partials/dashboard.php:2478 build/backupease/partials/dashboard.php:2460
+#: partials/dashboard.php:2478 build/backupease/partials/dashboard.php:2478
 msgid "Default. Compatible with all servers and extraction tools."
 msgstr ""
 
 #: partials/dashboard.php:2362 partials/dashboard.php:2403
-#: build/backupease/partials/dashboard.php:2344
-#: build/backupease/partials/dashboard.php:2385
+#: build/backupease/partials/dashboard.php:2362
+#: build/backupease/partials/dashboard.php:2403
 msgid "Delete backups older than N days (1-365)."
 msgstr ""
 
@@ -1069,11 +1082,11 @@ msgstr ""
 msgid "Detected: WP-CLI executable not found in system PATH."
 msgstr ""
 
-#: includes/Plugin.php:1872 build/backupease/includes/Plugin.php:1649
+#: includes/Plugin.php:1872 build/backupease/includes/Plugin.php:1693
 msgid "Directory is not readable"
 msgstr ""
 
-#: includes/Plugin.php:2019 build/backupease/includes/Plugin.php:1777
+#: includes/Plugin.php:2019 build/backupease/includes/Plugin.php:1821
 msgid "Directory is not readable."
 msgstr ""
 
@@ -1081,7 +1094,7 @@ msgstr ""
 msgid "Discard"
 msgstr ""
 
-#: partials/dashboard.php:2053 build/backupease/partials/dashboard.php:2035
+#: partials/dashboard.php:2053 build/backupease/partials/dashboard.php:2053
 msgid "Disconnect"
 msgstr ""
 
@@ -1152,15 +1165,15 @@ msgstr ""
 msgid "Edit schedule"
 msgstr ""
 
-#: partials/dashboard.php:2444 build/backupease/partials/dashboard.php:2426
+#: partials/dashboard.php:2444 build/backupease/partials/dashboard.php:2444
 msgid "Email address to receive backup notifications."
 msgstr ""
 
-#: partials/dashboard.php:2448 build/backupease/partials/dashboard.php:2430
+#: partials/dashboard.php:2448 build/backupease/partials/dashboard.php:2448
 msgid "Email Appearance"
 msgstr ""
 
-#: partials/dashboard.php:2417 build/backupease/partials/dashboard.php:2399
+#: partials/dashboard.php:2417 build/backupease/partials/dashboard.php:2417
 msgid "Email Notifications"
 msgstr ""
 
@@ -1169,15 +1182,15 @@ msgstr ""
 msgid "Empty file path provided to upload_file()"
 msgstr ""
 
-#: partials/dashboard.php:2381 build/backupease/partials/dashboard.php:2363
+#: partials/dashboard.php:2381 build/backupease/partials/dashboard.php:2381
 msgid "Enable automatic cleanup to save disk space on your server."
 msgstr ""
 
-#: partials/dashboard.php:2340 build/backupease/partials/dashboard.php:2322
+#: partials/dashboard.php:2340 build/backupease/partials/dashboard.php:2340
 msgid "Enable automatic cleanup to save space in your Google Drive."
 msgstr ""
 
-#: partials/dashboard.php:2102 build/backupease/partials/dashboard.php:2084
+#: partials/dashboard.php:2102 build/backupease/partials/dashboard.php:2102
 msgid "Enable the Google Drive API"
 msgstr ""
 
@@ -1195,8 +1208,8 @@ msgid "Enjoying BackupEase?"
 msgstr ""
 
 #: includes/Plugin.php:1194 includes/Plugin.php:1715
-#: build/backupease/includes/Plugin.php:1035
-#: build/backupease/includes/Plugin.php:1502
+#: build/backupease/includes/Plugin.php:1079
+#: build/backupease/includes/Plugin.php:1546
 msgid "Enter both a Client ID and a Client Secret before testing."
 msgstr ""
 
@@ -1209,33 +1222,33 @@ msgstr ""
 #: includes/Plugin.php:3031 includes/Plugin.php:3061 includes/Plugin.php:3125
 #: includes/Plugin.php:3151 includes/Plugin.php:3907 includes/Plugin.php:3929
 #: includes/Plugin.php:3954 includes/Plugin.php:3977 includes/Plugin.php:3997
-#: build/backupease/includes/Plugin.php:1073
-#: build/backupease/includes/Plugin.php:1130
-#: build/backupease/includes/Plugin.php:1195
-#: build/backupease/includes/Plugin.php:1277
+#: build/backupease/includes/Plugin.php:1117
+#: build/backupease/includes/Plugin.php:1174
+#: build/backupease/includes/Plugin.php:1239
 #: build/backupease/includes/Plugin.php:1321
-#: build/backupease/includes/Plugin.php:1397
-#: build/backupease/includes/Plugin.php:1488
-#: build/backupease/includes/Plugin.php:1579
-#: build/backupease/includes/Plugin.php:1617
-#: build/backupease/includes/Plugin.php:1706
-#: build/backupease/includes/Plugin.php:2233
-#: build/backupease/includes/Plugin.php:2263
-#: build/backupease/includes/Plugin.php:2298
-#: build/backupease/includes/Plugin.php:2325
-#: build/backupease/includes/Plugin.php:2360
-#: build/backupease/includes/Plugin.php:2445
-#: build/backupease/includes/Plugin.php:2622
-#: build/backupease/includes/Plugin.php:2665
-#: build/backupease/includes/Plugin.php:2744
-#: build/backupease/includes/Plugin.php:2772
-#: build/backupease/includes/Plugin.php:2834
-#: build/backupease/includes/Plugin.php:2860
-#: build/backupease/includes/Plugin.php:3545
-#: build/backupease/includes/Plugin.php:3567
-#: build/backupease/includes/Plugin.php:3592
-#: build/backupease/includes/Plugin.php:3615
-#: build/backupease/includes/Plugin.php:3635
+#: build/backupease/includes/Plugin.php:1365
+#: build/backupease/includes/Plugin.php:1441
+#: build/backupease/includes/Plugin.php:1532
+#: build/backupease/includes/Plugin.php:1623
+#: build/backupease/includes/Plugin.php:1661
+#: build/backupease/includes/Plugin.php:1750
+#: build/backupease/includes/Plugin.php:2277
+#: build/backupease/includes/Plugin.php:2307
+#: build/backupease/includes/Plugin.php:2342
+#: build/backupease/includes/Plugin.php:2369
+#: build/backupease/includes/Plugin.php:2404
+#: build/backupease/includes/Plugin.php:2489
+#: build/backupease/includes/Plugin.php:2666
+#: build/backupease/includes/Plugin.php:2709
+#: build/backupease/includes/Plugin.php:2788
+#: build/backupease/includes/Plugin.php:2816
+#: build/backupease/includes/Plugin.php:2878
+#: build/backupease/includes/Plugin.php:2904
+#: build/backupease/includes/Plugin.php:3589
+#: build/backupease/includes/Plugin.php:3611
+#: build/backupease/includes/Plugin.php:3636
+#: build/backupease/includes/Plugin.php:3659
+#: build/backupease/includes/Plugin.php:3679
 msgid "Error occurred. Refresh the page and try again."
 msgstr ""
 
@@ -1257,7 +1270,7 @@ msgstr ""
 msgid "Excluded Tables (this schedule)"
 msgstr ""
 
-#: includes/Plugin.php:1182 build/backupease/includes/Plugin.php:1023
+#: includes/Plugin.php:1182 build/backupease/includes/Plugin.php:1067
 msgid "Excluding"
 msgstr ""
 
@@ -1274,23 +1287,23 @@ msgstr ""
 msgid "Exclusions (this schedule only)"
 msgstr ""
 
-#: includes/Plugin.php:1180 build/backupease/includes/Plugin.php:1021
+#: includes/Plugin.php:1180 build/backupease/includes/Plugin.php:1065
 msgid "Exporting database"
 msgstr ""
 
-#: includes/BackupEngine.php:1022 includes/Backup/DatabaseDumper.php:924
+#: includes/BackupEngine.php:1022 includes/Backup/DatabaseDumper.php:991
 #: build/backupease/includes/BackupEngine.php:884
-#: build/backupease/includes/Backup/DatabaseDumper.php:848
+#: build/backupease/includes/Backup/DatabaseDumper.php:891
 msgid "Exporting database…"
 msgstr ""
 
 #. 1: table name, 2: current table number, 3: total tables
-#: includes/Backup/DatabaseDumper.php:961
-#: includes/Backup/DatabaseDumper.php:1189
-#: includes/Backup/DatabaseDumper.php:1323
-#: build/backupease/includes/Backup/DatabaseDumper.php:884
-#: build/backupease/includes/Backup/DatabaseDumper.php:1103
-#: build/backupease/includes/Backup/DatabaseDumper.php:1225
+#: includes/Backup/DatabaseDumper.php:1028
+#: includes/Backup/DatabaseDumper.php:1256
+#: includes/Backup/DatabaseDumper.php:1393
+#: build/backupease/includes/Backup/DatabaseDumper.php:927
+#: build/backupease/includes/Backup/DatabaseDumper.php:1146
+#: build/backupease/includes/Backup/DatabaseDumper.php:1270
 #, php-format
 msgid "Exporting table: %1$s (%2$d/%3$d)"
 msgstr ""
@@ -1313,8 +1326,8 @@ msgid "Failed"
 msgstr ""
 
 #. %s: file path
-#: includes/Backup/ArchiveBuilder.php:925
-#: build/backupease/includes/Backup/ArchiveBuilder.php:860
+#: includes/Backup/ArchiveBuilder.php:1050
+#: build/backupease/includes/Backup/ArchiveBuilder.php:940
 #, php-format
 msgid "Failed to add file to archive: %s"
 msgstr ""
@@ -1351,13 +1364,13 @@ msgid "Failed to create staging directory: %s"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:559
-#: build/backupease/includes/Backup/ArchiveBuilder.php:511
+#: includes/Backup/ArchiveBuilder.php:658
+#: build/backupease/includes/Backup/ArchiveBuilder.php:577
 #, php-format
 msgid "Failed to create ZIP archive. Error code: %s"
 msgstr ""
 
-#: includes/Plugin.php:3653 build/backupease/includes/Plugin.php:3316
+#: includes/Plugin.php:3653 build/backupease/includes/Plugin.php:3360
 msgid "Failed to delete backup"
 msgstr ""
 
@@ -1365,7 +1378,7 @@ msgstr ""
 #. %s: storage provider name
 #: includes/BackupHistory.php:929 includes/Plugin.php:3672
 #: build/backupease/includes/BackupHistory.php:837
-#: build/backupease/includes/Plugin.php:3334
+#: build/backupease/includes/Plugin.php:3378
 #, php-format
 msgid "Failed to delete backup from %s"
 msgstr ""
@@ -1376,21 +1389,21 @@ msgstr ""
 msgid "Failed to delete file: %s"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:697
-#: includes/Backup/ArchiveBuilder.php:819
-#: build/backupease/includes/Backup/ArchiveBuilder.php:644
-#: build/backupease/includes/Backup/ArchiveBuilder.php:757
+#: includes/Backup/ArchiveBuilder.php:809
+#: includes/Backup/ArchiveBuilder.php:944
+#: build/backupease/includes/Backup/ArchiveBuilder.php:716
+#: build/backupease/includes/Backup/ArchiveBuilder.php:837
 msgid "Failed to finalize ZIP archive. Disk may be full or file corrupted."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:974
-#: build/backupease/includes/Backup/ArchiveBuilder.php:909
+#: includes/Backup/ArchiveBuilder.php:1099
+#: build/backupease/includes/Backup/ArchiveBuilder.php:989
 msgid "Failed to get archive file size"
 msgstr ""
 
 #. %s: table name
-#: includes/Backup/DatabaseDumper.php:1407
-#: build/backupease/includes/Backup/DatabaseDumper.php:1300
+#: includes/Backup/DatabaseDumper.php:1480
+#: build/backupease/includes/Backup/DatabaseDumper.php:1347
 #, php-format
 msgid "Failed to get CREATE TABLE for: %s"
 msgstr ""
@@ -1401,21 +1414,21 @@ msgid "Failed to open file"
 msgstr ""
 
 #. %s: error code
-#: includes/Backup/ArchiveBuilder.php:600
-#: includes/Backup/ArchiveBuilder.php:750
-#: includes/Backup/ArchiveBuilder.php:909
-#: build/backupease/includes/Backup/ArchiveBuilder.php:552
-#: build/backupease/includes/Backup/ArchiveBuilder.php:694
-#: build/backupease/includes/Backup/ArchiveBuilder.php:844
+#: includes/Backup/ArchiveBuilder.php:699
+#: includes/Backup/ArchiveBuilder.php:862
+#: includes/Backup/ArchiveBuilder.php:1034
+#: build/backupease/includes/Backup/ArchiveBuilder.php:618
+#: build/backupease/includes/Backup/ArchiveBuilder.php:766
+#: build/backupease/includes/Backup/ArchiveBuilder.php:924
 #, php-format
 msgid "Failed to open ZIP archive. Error code: %s"
 msgstr ""
 
-#: includes/Plugin.php:1879 build/backupease/includes/Plugin.php:1656
+#: includes/Plugin.php:1879 build/backupease/includes/Plugin.php:1700
 msgid "Failed to read directory"
 msgstr ""
 
-#: includes/Plugin.php:2025 build/backupease/includes/Plugin.php:1783
+#: includes/Plugin.php:2025 build/backupease/includes/Plugin.php:1827
 msgid "Failed to read directory."
 msgstr ""
 
@@ -1425,25 +1438,25 @@ msgstr ""
 msgid "Failed to read file: %s"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:637
-#: build/backupease/includes/Backup/ArchiveBuilder.php:587
+#: includes/Backup/ArchiveBuilder.php:738
+#: build/backupease/includes/Backup/ArchiveBuilder.php:655
 msgid "Failed to reopen ZIP archive after memory flush."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:669
-#: build/backupease/includes/Backup/ArchiveBuilder.php:618
+#: includes/Backup/ArchiveBuilder.php:776
+#: build/backupease/includes/Backup/ArchiveBuilder.php:687
 msgid "Failed to reopen ZIP archive."
 msgstr ""
 
 #: includes/Plugin.php:4463 includes/Plugin.php:4579 includes/Plugin.php:4582
-#: build/backupease/includes/Plugin.php:4091
-#: build/backupease/includes/Plugin.php:4199
-#: build/backupease/includes/Plugin.php:4202
+#: build/backupease/includes/Plugin.php:4135
+#: build/backupease/includes/Plugin.php:4243
+#: build/backupease/includes/Plugin.php:4246
 msgid "Failed to start background upload. Please try again."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:286
-#: build/backupease/includes/Backup/ArchiveBuilder.php:265
+#: includes/Backup/ArchiveBuilder.php:332
+#: build/backupease/includes/Backup/ArchiveBuilder.php:300
 msgid "Failed to start system ZIP process."
 msgstr ""
 
@@ -1452,19 +1465,19 @@ msgstr ""
 msgid "Failed to start upload"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:389
-#: build/backupease/includes/Backup/DatabaseDumper.php:343
+#: includes/Backup/DatabaseDumper.php:401
+#: build/backupease/includes/Backup/DatabaseDumper.php:351
 msgid "Failed to start WP-CLI process."
 msgstr ""
 
 #. %s is the upload error message.
-#: includes/Plugin.php:4931 build/backupease/includes/Plugin.php:4526
+#: includes/Plugin.php:4931 build/backupease/includes/Plugin.php:4570
 #, php-format
 msgid "Failed to upload database: %s"
 msgstr ""
 
 #. %s is the upload error message.
-#: includes/Plugin.php:4952 build/backupease/includes/Plugin.php:4545
+#: includes/Plugin.php:4952 build/backupease/includes/Plugin.php:4589
 #, php-format
 msgid "Failed to upload files archive: %s"
 msgstr ""
@@ -1475,8 +1488,10 @@ msgstr ""
 msgid "Failed to write file (incomplete write): %s"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:184
-#: build/backupease/includes/Backup/ArchiveBuilder.php:172
+#: includes/Backup/ArchiveBuilder.php:192
+#: includes/Backup/ArchiveBuilder.php:222
+#: build/backupease/includes/Backup/ArchiveBuilder.php:176
+#: build/backupease/includes/Backup/ArchiveBuilder.php:204
 msgid "Failed to write file list for system ZIP."
 msgstr ""
 
@@ -1486,7 +1501,7 @@ msgstr ""
 msgid "Failed to write file: %s"
 msgstr ""
 
-#: partials/dashboard.php:2486 build/backupease/partials/dashboard.php:2468
+#: partials/dashboard.php:2486 build/backupease/partials/dashboard.php:2486
 msgid ""
 "Faster compression, smaller archives. Requires system zstd binary or PHP "
 "zstd extension."
@@ -1500,9 +1515,9 @@ msgid "File not found"
 msgstr ""
 
 #. %s: file path
-#: includes/FileHandler.php:950 includes/Backup/ArchiveBuilder.php:895
+#: includes/FileHandler.php:950 includes/Backup/ArchiveBuilder.php:1020
 #: build/backupease/includes/FileHandler.php:891
-#: build/backupease/includes/Backup/ArchiveBuilder.php:830
+#: build/backupease/includes/Backup/ArchiveBuilder.php:910
 #, php-format
 msgid "File not found: %s"
 msgstr ""
@@ -1569,13 +1584,13 @@ msgstr ""
 msgid "Finishing up"
 msgstr ""
 
-#: includes/Plugin.php:3784 build/backupease/includes/Plugin.php:3431
+#: includes/Plugin.php:3784 build/backupease/includes/Plugin.php:3475
 msgid "First page"
 msgstr ""
 
 #: partials/dashboard.php:2240 partials/dashboard.php:2300
-#: build/backupease/partials/dashboard.php:2222
-#: build/backupease/partials/dashboard.php:2282
+#: build/backupease/partials/dashboard.php:2240
+#: build/backupease/partials/dashboard.php:2300
 msgid "Folder ID (Optional)"
 msgstr ""
 
@@ -1644,10 +1659,10 @@ msgstr ""
 #: partials/dashboard.php:330 partials/dashboard.php:722
 #: partials/dashboard.php:1029 partials/dashboard.php:1917
 #: includes/Features/Scheduler.php:1532
-#: build/backupease/includes/Plugin.php:3503
-#: build/backupease/includes/Plugin.php:3744
-#: build/backupease/includes/Plugin.php:4455
-#: build/backupease/includes/Plugin.php:4603
+#: build/backupease/includes/Plugin.php:3547
+#: build/backupease/includes/Plugin.php:3788
+#: build/backupease/includes/Plugin.php:4499
+#: build/backupease/includes/Plugin.php:4647
 #: build/backupease/partials/dashboard.php:39
 #: build/backupease/partials/dashboard.php:330
 #: build/backupease/partials/dashboard.php:722
@@ -1662,13 +1677,13 @@ msgid "Google Drive Authentication Error"
 msgstr ""
 
 #. %s is the authentication error message.
-#: includes/Plugin.php:4908 build/backupease/includes/Plugin.php:4505
+#: includes/Plugin.php:4908 build/backupease/includes/Plugin.php:4549
 #, php-format
 msgid "Google Drive authentication failed: %s"
 msgstr ""
 
 #. %s: error message returned by Google.
-#: includes/Plugin.php:2827 build/backupease/includes/Plugin.php:2561
+#: includes/Plugin.php:2827 build/backupease/includes/Plugin.php:2605
 #, php-format
 msgid ""
 "Google Drive authentication failed: %s Go to Settings → Storage and "
@@ -1684,11 +1699,11 @@ msgstr ""
 msgid "Google Drive Connection Failed"
 msgstr ""
 
-#: includes/Plugin.php:1672 build/backupease/includes/Plugin.php:1460
+#: includes/Plugin.php:1672 build/backupease/includes/Plugin.php:1504
 msgid "Google Drive connection is working correctly."
 msgstr ""
 
-#: includes/Plugin.php:2804 build/backupease/includes/Plugin.php:2538
+#: includes/Plugin.php:2804 build/backupease/includes/Plugin.php:2582
 msgid ""
 "Google Drive is not configured. Add your Client ID and Client Secret in "
 "Settings → Storage, then authorize the connection."
@@ -1699,32 +1714,32 @@ msgstr ""
 msgid "Google Drive is not connected. Authorize access in Settings first."
 msgstr ""
 
-#: includes/Plugin.php:2809 build/backupease/includes/Plugin.php:2543
+#: includes/Plugin.php:2809 build/backupease/includes/Plugin.php:2587
 msgid ""
 "Google Drive is not connected. Go to Settings → Storage and click Connect "
 "Google Drive."
 msgstr ""
 
-#: includes/Plugin.php:1650 build/backupease/includes/Plugin.php:1438
+#: includes/Plugin.php:1650 build/backupease/includes/Plugin.php:1482
 msgid ""
 "Google Drive is not connected. Please authorize access in Settings first."
 msgstr ""
 
-#: partials/dashboard.php:1984 build/backupease/partials/dashboard.php:1966
+#: partials/dashboard.php:1984 build/backupease/partials/dashboard.php:1984
 msgid "Google Drive is not working"
 msgstr ""
 
-#: partials/dashboard.php:1997 build/backupease/partials/dashboard.php:1979
+#: partials/dashboard.php:1997 build/backupease/partials/dashboard.php:1997
 msgid ""
 "Google Drive needs an OAuth Client ID and Client Secret from a Google Cloud "
 "project. The guided setup below walks through creating them."
 msgstr ""
 
-#: partials/dashboard.php:2329 build/backupease/partials/dashboard.php:2311
+#: partials/dashboard.php:2329 build/backupease/partials/dashboard.php:2329
 msgid "Google Drive Retention"
 msgstr ""
 
-#: partials/dashboard.php:2013 build/backupease/partials/dashboard.php:1995
+#: partials/dashboard.php:2013 build/backupease/partials/dashboard.php:2013
 msgid "Google Drive Settings"
 msgstr ""
 
@@ -1745,7 +1760,7 @@ msgid ""
 "or changing your Google password."
 msgstr ""
 
-#: partials/dashboard.php:2123 build/backupease/partials/dashboard.php:2105
+#: partials/dashboard.php:2123 build/backupease/partials/dashboard.php:2123
 msgid ""
 "Google needs a consent screen configured before it will hand out credentials."
 " Copy the values below into the matching fields."
@@ -1758,12 +1773,12 @@ msgid ""
 msgstr ""
 
 #: includes/Plugin.php:1192 includes/Plugin.php:1782
-#: build/backupease/includes/Plugin.php:1033
-#: build/backupease/includes/Plugin.php:1567
+#: build/backupease/includes/Plugin.php:1077
+#: build/backupease/includes/Plugin.php:1611
 msgid "Google returned an unexpected response. Please try again in a moment."
 msgstr ""
 
-#: partials/dashboard.php:2086 build/backupease/partials/dashboard.php:2068
+#: partials/dashboard.php:2086 build/backupease/partials/dashboard.php:2086
 msgid ""
 "Head over to Google Cloud Console and create a new project. This is where "
 "BackupEase gets its API access."
@@ -1791,19 +1806,19 @@ msgstr ""
 msgid "https://precisionwp.net/product/backupease/"
 msgstr ""
 
-#: partials/dashboard.php:2176 build/backupease/partials/dashboard.php:2158
+#: partials/dashboard.php:2176 build/backupease/partials/dashboard.php:2176
 msgid "I configured the consent screen"
 msgstr ""
 
-#: partials/dashboard.php:2094 build/backupease/partials/dashboard.php:2076
+#: partials/dashboard.php:2094 build/backupease/partials/dashboard.php:2094
 msgid "I created a project"
 msgstr ""
 
-#: partials/dashboard.php:2114 build/backupease/partials/dashboard.php:2096
+#: partials/dashboard.php:2114 build/backupease/partials/dashboard.php:2114
 msgid "I enabled the Drive API"
 msgstr ""
 
-#: partials/dashboard.php:2206 build/backupease/partials/dashboard.php:2188
+#: partials/dashboard.php:2206 build/backupease/partials/dashboard.php:2206
 msgid "I have my Client ID and Secret"
 msgstr ""
 
@@ -1826,7 +1841,7 @@ msgid ""
 "PHP request timeouts."
 msgstr ""
 
-#: partials/dashboard.php:2129 build/backupease/partials/dashboard.php:2111
+#: partials/dashboard.php:2129 build/backupease/partials/dashboard.php:2129
 msgid "Important: publish your app."
 msgstr ""
 
@@ -1837,33 +1852,33 @@ msgid "Insufficient disk space. Required: %1$s, Available: %2$s"
 msgstr ""
 
 #: includes/Plugin.php:4486 includes/Plugin.php:4600 includes/Plugin.php:4649
-#: build/backupease/includes/Plugin.php:4113
-#: build/backupease/includes/Plugin.php:4220
-#: build/backupease/includes/Plugin.php:4266
+#: build/backupease/includes/Plugin.php:4157
+#: build/backupease/includes/Plugin.php:4264
+#: build/backupease/includes/Plugin.php:4310
 msgid "Insufficient permissions"
 msgstr ""
 
-#: includes/Plugin.php:4985 build/backupease/includes/Plugin.php:4577
+#: includes/Plugin.php:4985 build/backupease/includes/Plugin.php:4621
 msgid "Insufficient permissions."
 msgstr ""
 
-#: includes/Plugin.php:2167 build/backupease/includes/Plugin.php:1921
+#: includes/Plugin.php:2167 build/backupease/includes/Plugin.php:1965
 msgid "Invalid aggressiveness level"
 msgstr ""
 
-#: includes/Plugin.php:3364 build/backupease/includes/Plugin.php:3070
+#: includes/Plugin.php:3364 build/backupease/includes/Plugin.php:3114
 msgid "Invalid backup file path"
 msgstr ""
 
 #: includes/Plugin.php:3348 includes/Plugin.php:3641
-#: build/backupease/includes/Plugin.php:3056
-#: build/backupease/includes/Plugin.php:3307
+#: build/backupease/includes/Plugin.php:3100
+#: build/backupease/includes/Plugin.php:3351
 msgid "Invalid backup ID"
 msgstr ""
 
 #: includes/Plugin.php:4607 includes/Plugin.php:4656
-#: build/backupease/includes/Plugin.php:4227
-#: build/backupease/includes/Plugin.php:4273
+#: build/backupease/includes/Plugin.php:4271
+#: build/backupease/includes/Plugin.php:4317
 msgid "Invalid backup ID or provider"
 msgstr ""
 
@@ -1875,7 +1890,7 @@ msgstr ""
 msgid "Invalid directory: %s"
 msgstr ""
 
-#: includes/Plugin.php:2175 build/backupease/includes/Plugin.php:1928
+#: includes/Plugin.php:2175 build/backupease/includes/Plugin.php:1972
 msgid "Invalid email notification theme"
 msgstr ""
 
@@ -1884,13 +1899,13 @@ msgstr ""
 msgid "Invalid frequency."
 msgstr ""
 
-#: includes/Plugin.php:2015 build/backupease/includes/Plugin.php:1773
+#: includes/Plugin.php:2015 build/backupease/includes/Plugin.php:1817
 msgid "Invalid or inaccessible path."
 msgstr ""
 
 #: includes/Plugin.php:1853 includes/Plugin.php:1867
-#: build/backupease/includes/Plugin.php:1633
-#: build/backupease/includes/Plugin.php:1645
+#: build/backupease/includes/Plugin.php:1677
+#: build/backupease/includes/Plugin.php:1689
 msgid "Invalid path"
 msgstr ""
 
@@ -1909,15 +1924,15 @@ msgstr ""
 msgid "Invalid request."
 msgstr ""
 
-#: includes/Plugin.php:2191 build/backupease/includes/Plugin.php:1942
+#: includes/Plugin.php:2191 build/backupease/includes/Plugin.php:1986
 msgid "Invalid retention policy"
 msgstr ""
 
-#: includes/Plugin.php:2183 build/backupease/includes/Plugin.php:1935
+#: includes/Plugin.php:2183 build/backupease/includes/Plugin.php:1979
 msgid "Invalid storage provider"
 msgstr ""
 
-#: includes/Plugin.php:1303 build/backupease/includes/Plugin.php:1140
+#: includes/Plugin.php:1303 build/backupease/includes/Plugin.php:1184
 msgid "Invalid theme value"
 msgstr ""
 
@@ -1927,26 +1942,26 @@ msgid "Invalid upload session"
 msgstr ""
 
 #: partials/dashboard.php:2347 partials/dashboard.php:2388
-#: build/backupease/partials/dashboard.php:2329
-#: build/backupease/partials/dashboard.php:2370
+#: build/backupease/partials/dashboard.php:2347
+#: build/backupease/partials/dashboard.php:2388
 msgid "Keep by Age (Days)"
 msgstr ""
 
 #: partials/dashboard.php:2346 partials/dashboard.php:2387
-#: build/backupease/partials/dashboard.php:2328
-#: build/backupease/partials/dashboard.php:2369
+#: build/backupease/partials/dashboard.php:2346
+#: build/backupease/partials/dashboard.php:2387
 msgid "Keep by Count"
 msgstr ""
 
 #: partials/dashboard.php:2348 partials/dashboard.php:2389
-#: build/backupease/partials/dashboard.php:2330
-#: build/backupease/partials/dashboard.php:2371
+#: build/backupease/partials/dashboard.php:2348
+#: build/backupease/partials/dashboard.php:2389
 msgid "Keep by Count AND Age"
 msgstr ""
 
 #: partials/dashboard.php:2356 partials/dashboard.php:2397
-#: build/backupease/partials/dashboard.php:2338
-#: build/backupease/partials/dashboard.php:2379
+#: build/backupease/partials/dashboard.php:2356
+#: build/backupease/partials/dashboard.php:2397
 msgid "Keep only the most recent N backups (1-100)."
 msgstr ""
 
@@ -1970,7 +1985,7 @@ msgstr ""
 msgid "Last backup"
 msgstr ""
 
-#: includes/Plugin.php:3823 build/backupease/includes/Plugin.php:3466
+#: includes/Plugin.php:3823 build/backupease/includes/Plugin.php:3510
 msgid "Last page"
 msgstr ""
 
@@ -1983,7 +1998,7 @@ msgstr ""
 msgid "License"
 msgstr ""
 
-#: partials/dashboard.php:2451 build/backupease/partials/dashboard.php:2433
+#: partials/dashboard.php:2451 build/backupease/partials/dashboard.php:2451
 msgid "Light"
 msgstr ""
 
@@ -2001,7 +2016,7 @@ msgstr ""
 msgid "Loading..."
 msgstr ""
 
-#: includes/Plugin.php:3679 build/backupease/includes/Plugin.php:3340
+#: includes/Plugin.php:3679 build/backupease/includes/Plugin.php:3384
 msgid "Local"
 msgstr ""
 
@@ -2017,10 +2032,10 @@ msgstr ""
 #: partials/dashboard.php:324 partials/dashboard.php:336
 #: partials/dashboard.php:715 partials/dashboard.php:1028
 #: partials/dashboard.php:1905 includes/Features/Scheduler.php:1531
-#: build/backupease/includes/Plugin.php:3502
-#: build/backupease/includes/Plugin.php:3743
-#: build/backupease/includes/Plugin.php:4454
-#: build/backupease/includes/Plugin.php:4602
+#: build/backupease/includes/Plugin.php:3546
+#: build/backupease/includes/Plugin.php:3787
+#: build/backupease/includes/Plugin.php:4498
+#: build/backupease/includes/Plugin.php:4646
 #: build/backupease/partials/dashboard.php:38
 #: build/backupease/partials/dashboard.php:324
 #: build/backupease/partials/dashboard.php:336
@@ -2031,25 +2046,25 @@ msgstr ""
 msgid "Local Server"
 msgstr ""
 
-#: includes/Plugin.php:1645 build/backupease/includes/Plugin.php:1433
+#: includes/Plugin.php:1645 build/backupease/includes/Plugin.php:1477
 msgid "Local storage is available and writable."
 msgstr ""
 
-#: partials/dashboard.php:2372 build/backupease/partials/dashboard.php:2354
+#: partials/dashboard.php:2372 build/backupease/partials/dashboard.php:2372
 msgid "Local Storage Retention"
 msgstr ""
 
 #: includes/Plugin.php:1164 includes/Plugin.php:3987
-#: build/backupease/includes/Plugin.php:1005
-#: build/backupease/includes/Plugin.php:3625
+#: build/backupease/includes/Plugin.php:1049
+#: build/backupease/includes/Plugin.php:3669
 msgid "Log cleared successfully"
 msgstr ""
 
-#: includes/Plugin.php:4034 build/backupease/includes/Plugin.php:3672
+#: includes/Plugin.php:4034 build/backupease/includes/Plugin.php:3716
 msgid "Log file does not exist yet"
 msgstr ""
 
-#: includes/Plugin.php:4038 build/backupease/includes/Plugin.php:3676
+#: includes/Plugin.php:4038 build/backupease/includes/Plugin.php:3720
 msgid "Log file is not readable"
 msgstr ""
 
@@ -2075,7 +2090,7 @@ msgstr ""
 msgid "Manual Backup"
 msgstr ""
 
-#: partials/dashboard.php:2518 build/backupease/partials/dashboard.php:2500
+#: partials/dashboard.php:2518 build/backupease/partials/dashboard.php:2518
 msgid ""
 "Manually apply your retention policy now to remove old backups. This runs "
 "the same cleanup that is triggered automatically after each scheduled backup."
@@ -2086,8 +2101,8 @@ msgid "Max Log File Size"
 msgstr ""
 
 #: partials/dashboard.php:2360 partials/dashboard.php:2401
-#: build/backupease/partials/dashboard.php:2342
-#: build/backupease/partials/dashboard.php:2383
+#: build/backupease/partials/dashboard.php:2360
+#: build/backupease/partials/dashboard.php:2401
 msgid "Maximum Age (Days)"
 msgstr ""
 
@@ -2119,7 +2134,7 @@ msgstr ""
 msgid "Minimal (Cache & Staging Only)"
 msgstr ""
 
-#: includes/Plugin.php:4493 build/backupease/includes/Plugin.php:4120
+#: includes/Plugin.php:4493 build/backupease/includes/Plugin.php:4164
 msgid "Missing required parameters"
 msgstr ""
 
@@ -2139,8 +2154,8 @@ msgstr ""
 msgid "Need more than one schedule?"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:129
-#: build/backupease/includes/Backup/DatabaseDumper.php:126
+#: includes/Backup/DatabaseDumper.php:133
+#: build/backupease/includes/Backup/DatabaseDumper.php:130
 msgid "Neither shell_exec() nor proc_open() is available. Cannot use WP-CLI."
 msgstr ""
 
@@ -2152,7 +2167,7 @@ msgstr ""
 msgid "New Schedule"
 msgstr ""
 
-#: includes/Plugin.php:3816 build/backupease/includes/Plugin.php:3460
+#: includes/Plugin.php:3816 build/backupease/includes/Plugin.php:3504
 msgid "Next page"
 msgstr ""
 
@@ -2162,7 +2177,7 @@ msgstr ""
 msgid "Next: %s"
 msgstr ""
 
-#: partials/dashboard.php:2263 build/backupease/partials/dashboard.php:2245
+#: partials/dashboard.php:2263 build/backupease/partials/dashboard.php:2263
 msgid "Next: Authorize"
 msgstr ""
 
@@ -2172,8 +2187,8 @@ msgstr ""
 msgid "No active backup found"
 msgstr ""
 
-#: includes/BackupEngine.php:2188
-#: build/backupease/includes/BackupEngine.php:1910
+#: includes/BackupEngine.php:2533
+#: build/backupease/includes/BackupEngine.php:2235
 msgid "No active backup to cancel"
 msgstr ""
 
@@ -2187,7 +2202,7 @@ msgid "No backups found matching your filters."
 msgstr ""
 
 #: includes/Plugin.php:3879 partials/dashboard.php:385
-#: build/backupease/includes/Plugin.php:3518
+#: build/backupease/includes/Plugin.php:3562
 #: build/backupease/partials/dashboard.php:385
 msgid "No backups found. Create your first backup from the Manual Backup tab."
 msgstr ""
@@ -2196,7 +2211,7 @@ msgstr ""
 msgid "No backups have been created yet"
 msgstr ""
 
-#: includes/Plugin.php:2990 build/backupease/includes/Plugin.php:2707
+#: includes/Plugin.php:2990 build/backupease/includes/Plugin.php:2751
 msgid ""
 "No CLI-SAPI PHP binary found on this server (CGI/FastCGI PHP cannot run WP-"
 "CLI)."
@@ -2209,12 +2224,12 @@ msgid ""
 "retry the backup."
 msgstr ""
 
-#: includes/Plugin.php:1246 build/backupease/includes/Plugin.php:1087
+#: includes/Plugin.php:1246 build/backupease/includes/Plugin.php:1131
 msgid "No data was provided"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:1088
-#: build/backupease/includes/Backup/DatabaseDumper.php:1009
+#: includes/Backup/DatabaseDumper.php:1155
+#: build/backupease/includes/Backup/DatabaseDumper.php:1052
 msgid "No database tables found"
 msgstr ""
 
@@ -2229,18 +2244,18 @@ msgstr ""
 msgid "No exclusions configured"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:304
-#: build/backupease/includes/Backup/DatabaseDumper.php:264
+#: includes/Backup/DatabaseDumper.php:308
+#: build/backupease/includes/Backup/DatabaseDumper.php:268
 msgid "No execution method available for WP-CLI."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:538
-#: build/backupease/includes/Backup/ArchiveBuilder.php:492
+#: includes/Backup/ArchiveBuilder.php:637
+#: build/backupease/includes/Backup/ArchiveBuilder.php:558
 msgid "No files found to archive"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:197
-#: build/backupease/includes/Backup/DatabaseDumper.php:181
+#: includes/Backup/DatabaseDumper.php:201
+#: build/backupease/includes/Backup/DatabaseDumper.php:185
 msgid "No PHP CLI binary found. WP-CLI requires the CLI SAPI."
 msgstr ""
 
@@ -2283,7 +2298,7 @@ msgstr ""
 msgid "Not authenticated with Google Drive"
 msgstr ""
 
-#: partials/dashboard.php:1990 build/backupease/partials/dashboard.php:1972
+#: partials/dashboard.php:1990 build/backupease/partials/dashboard.php:1990
 msgid "Not connected to Google Drive"
 msgstr ""
 
@@ -2295,7 +2310,7 @@ msgstr ""
 msgid "Nothing selected"
 msgstr ""
 
-#: partials/dashboard.php:2442 build/backupease/partials/dashboard.php:2424
+#: partials/dashboard.php:2442 build/backupease/partials/dashboard.php:2442
 msgid "Notification Email"
 msgstr ""
 
@@ -2304,8 +2319,8 @@ msgid "Notifications"
 msgstr ""
 
 #: partials/dashboard.php:2354 partials/dashboard.php:2395
-#: build/backupease/partials/dashboard.php:2336
-#: build/backupease/partials/dashboard.php:2377
+#: build/backupease/partials/dashboard.php:2354
+#: build/backupease/partials/dashboard.php:2395
 msgid "Number of Backups to Keep"
 msgstr ""
 
@@ -2335,23 +2350,23 @@ msgstr ""
 msgid "OneDrive"
 msgstr ""
 
-#: partials/dashboard.php:2132 build/backupease/partials/dashboard.php:2114
+#: partials/dashboard.php:2132 build/backupease/partials/dashboard.php:2132
 msgid "Open Audience Page"
 msgstr ""
 
-#: partials/dashboard.php:2126 build/backupease/partials/dashboard.php:2108
+#: partials/dashboard.php:2126 build/backupease/partials/dashboard.php:2126
 msgid "Open Consent Screen Config"
 msgstr ""
 
-#: partials/dashboard.php:2188 build/backupease/partials/dashboard.php:2170
+#: partials/dashboard.php:2188 build/backupease/partials/dashboard.php:2188
 msgid "Open Credentials Page"
 msgstr ""
 
-#: partials/dashboard.php:2106 build/backupease/partials/dashboard.php:2088
+#: partials/dashboard.php:2106 build/backupease/partials/dashboard.php:2106
 msgid "Open Drive API Library"
 msgstr ""
 
-#: partials/dashboard.php:2089 build/backupease/partials/dashboard.php:2071
+#: partials/dashboard.php:2089 build/backupease/partials/dashboard.php:2089
 msgid "Open Google Cloud Console"
 msgstr ""
 
@@ -2368,8 +2383,8 @@ msgid "Open the files archive in Google Drive"
 msgstr ""
 
 #: partials/dashboard.php:2243 partials/dashboard.php:2303
-#: build/backupease/partials/dashboard.php:2225
-#: build/backupease/partials/dashboard.php:2285
+#: build/backupease/partials/dashboard.php:2243
+#: build/backupease/partials/dashboard.php:2303
 msgid ""
 "Open the target folder in Google Drive and copy the ID from the URL after "
 "/folders/. Leave empty to store backups in the Drive root."
@@ -2380,11 +2395,11 @@ msgid "optional"
 msgstr ""
 
 #. %d is the page number.
-#: includes/Plugin.php:3806 build/backupease/includes/Plugin.php:3451
+#: includes/Plugin.php:3806 build/backupease/includes/Plugin.php:3495
 msgid "Page %d"
 msgstr ""
 
-#: partials/dashboard.php:2214 build/backupease/partials/dashboard.php:2196
+#: partials/dashboard.php:2214 build/backupease/partials/dashboard.php:2214
 msgid "Paste your credentials"
 msgstr ""
 
@@ -2399,7 +2414,7 @@ msgid "Path must be relative to WordPress root"
 msgstr ""
 
 #: includes/Plugin.php:1177 partials/dashboard.php:1401
-#: build/backupease/includes/Plugin.php:1018
+#: build/backupease/includes/Plugin.php:1062
 #: build/backupease/partials/dashboard.php:1401
 msgid "Paused"
 msgstr ""
@@ -2414,7 +2429,7 @@ msgstr ""
 msgid "PHP Backup Runner"
 msgstr ""
 
-#: includes/Plugin.php:2988 build/backupease/includes/Plugin.php:2705
+#: includes/Plugin.php:2988 build/backupease/includes/Plugin.php:2749
 msgid ""
 "PHP exec() is disabled on this server (required by WP-CLI's `wp db export`). "
 "WP-CLI mode is unavailable; backups will use PHP mode instead."
@@ -2424,7 +2439,7 @@ msgstr ""
 msgid "PrecisionWP"
 msgstr ""
 
-#: includes/Plugin.php:3792 build/backupease/includes/Plugin.php:3438
+#: includes/Plugin.php:3792 build/backupease/includes/Plugin.php:3482
 msgid "Previous page"
 msgstr ""
 
@@ -2437,7 +2452,7 @@ msgstr ""
 msgid "Pro"
 msgstr ""
 
-#: includes/Plugin.php:4787 build/backupease/includes/Plugin.php:4398
+#: includes/Plugin.php:4787 build/backupease/includes/Plugin.php:4442
 msgid "Provider not available"
 msgstr ""
 
@@ -2484,8 +2499,8 @@ msgid "Putting your site back the way it was before the restore."
 msgstr ""
 
 #: includes/Plugin.php:1170 includes/Plugin.php:4559
-#: build/backupease/includes/Plugin.php:1011
-#: build/backupease/includes/Plugin.php:4180
+#: build/backupease/includes/Plugin.php:1055
+#: build/backupease/includes/Plugin.php:4224
 msgid "Queued - waiting for a free upload slot..."
 msgstr ""
 
@@ -2619,17 +2634,17 @@ msgstr ""
 msgid "Retention"
 msgstr ""
 
-#: includes/Plugin.php:2199 build/backupease/includes/Plugin.php:1949
+#: includes/Plugin.php:2199 build/backupease/includes/Plugin.php:1993
 msgid "Retention count must be between 1 and 100"
 msgstr ""
 
-#: includes/Plugin.php:2207 build/backupease/includes/Plugin.php:1956
+#: includes/Plugin.php:2207 build/backupease/includes/Plugin.php:2000
 msgid "Retention days must be between 1 and 365"
 msgstr ""
 
 #: partials/dashboard.php:2344 partials/dashboard.php:2385
-#: build/backupease/partials/dashboard.php:2326
-#: build/backupease/partials/dashboard.php:2367
+#: build/backupease/partials/dashboard.php:2344
+#: build/backupease/partials/dashboard.php:2385
 msgid "Retention Policy"
 msgstr ""
 
@@ -2638,7 +2653,7 @@ msgstr ""
 msgid "Retention Policy:"
 msgstr ""
 
-#: partials/dashboard.php:2022 build/backupease/partials/dashboard.php:2004
+#: partials/dashboard.php:2022 build/backupease/partials/dashboard.php:2022
 msgid "Return to guided setup"
 msgstr ""
 
@@ -2649,7 +2664,7 @@ msgid ""
 "Authorized redirect URI are correctly configured in Google Cloud Console."
 msgstr ""
 
-#: partials/dashboard.php:2523 build/backupease/partials/dashboard.php:2505
+#: partials/dashboard.php:2523 build/backupease/partials/dashboard.php:2523
 msgid "Run Cleanup Now"
 msgstr ""
 
@@ -2666,13 +2681,13 @@ msgid "Run schedule now"
 msgstr ""
 
 #: includes/Plugin.php:1179 partials/dashboard.php:222
-#: partials/dashboard.php:858 build/backupease/includes/Plugin.php:1020
+#: partials/dashboard.php:858 build/backupease/includes/Plugin.php:1064
 #: build/backupease/partials/dashboard.php:222
 #: build/backupease/partials/dashboard.php:858
 msgid "Running backup..."
 msgstr ""
 
-#: includes/Plugin.php:1178 build/backupease/includes/Plugin.php:1019
+#: includes/Plugin.php:1178 build/backupease/includes/Plugin.php:1063
 msgid "Running:"
 msgstr ""
 
@@ -2692,7 +2707,7 @@ msgstr ""
 msgid "Save Schedule"
 msgstr ""
 
-#: partials/dashboard.php:2537 build/backupease/partials/dashboard.php:2519
+#: partials/dashboard.php:2537 build/backupease/partials/dashboard.php:2537
 msgid "Save Settings"
 msgstr ""
 
@@ -2702,25 +2717,25 @@ msgid ""
 "for authorization."
 msgstr ""
 
-#: includes/Plugin.php:2514 build/backupease/includes/Plugin.php:2251
+#: includes/Plugin.php:2514 build/backupease/includes/Plugin.php:2295
 msgid "Schedule created successfully"
 msgstr ""
 
-#: includes/Plugin.php:2576 build/backupease/includes/Plugin.php:2313
+#: includes/Plugin.php:2576 build/backupease/includes/Plugin.php:2357
 msgid "Schedule deleted successfully"
 msgstr ""
 
 #: includes/Plugin.php:2535 includes/Plugin.php:2570 includes/Plugin.php:2597
 #: includes/Plugin.php:2632 includes/Plugin.php:2719
-#: build/backupease/includes/Plugin.php:2272
-#: build/backupease/includes/Plugin.php:2307
-#: build/backupease/includes/Plugin.php:2334
-#: build/backupease/includes/Plugin.php:2369
-#: build/backupease/includes/Plugin.php:2455
+#: build/backupease/includes/Plugin.php:2316
+#: build/backupease/includes/Plugin.php:2351
+#: build/backupease/includes/Plugin.php:2378
+#: build/backupease/includes/Plugin.php:2413
+#: build/backupease/includes/Plugin.php:2499
 msgid "Schedule id is required."
 msgstr ""
 
-#: includes/Plugin.php:2738 build/backupease/includes/Plugin.php:2472
+#: includes/Plugin.php:2738 build/backupease/includes/Plugin.php:2516
 msgid "Schedule is running."
 msgstr ""
 
@@ -2730,17 +2745,17 @@ msgstr ""
 
 #: includes/Plugin.php:2637 includes/Features/Scheduler.php:382
 #: includes/Features/Scheduler.php:443
-#: build/backupease/includes/Plugin.php:2374
+#: build/backupease/includes/Plugin.php:2418
 #: build/backupease/includes/Features/Scheduler.php:370
 #: build/backupease/includes/Features/Scheduler.php:430
 msgid "Schedule not found."
 msgstr ""
 
-#: includes/Plugin.php:2611 build/backupease/includes/Plugin.php:2348
+#: includes/Plugin.php:2611 build/backupease/includes/Plugin.php:2392
 msgid "Schedule updated"
 msgstr ""
 
-#: includes/Plugin.php:2549 build/backupease/includes/Plugin.php:2286
+#: includes/Plugin.php:2549 build/backupease/includes/Plugin.php:2330
 msgid "Schedule updated successfully"
 msgstr ""
 
@@ -2759,24 +2774,24 @@ msgstr ""
 msgid "Scheduled Backups"
 msgstr ""
 
-#: partials/dashboard.php:2161 build/backupease/partials/dashboard.php:2143
+#: partials/dashboard.php:2161 build/backupease/partials/dashboard.php:2161
 msgid "Scope"
 msgstr ""
 
 #: includes/Plugin.php:3337 includes/Plugin.php:3631 includes/Plugin.php:4024
-#: build/backupease/includes/Plugin.php:3045
-#: build/backupease/includes/Plugin.php:3297
-#: build/backupease/includes/Plugin.php:3662
+#: build/backupease/includes/Plugin.php:3089
+#: build/backupease/includes/Plugin.php:3341
+#: build/backupease/includes/Plugin.php:3706
 msgid "Security check failed"
 msgstr ""
 
 #: includes/Plugin.php:3837 includes/Plugin.php:4981
-#: build/backupease/includes/Plugin.php:3480
-#: build/backupease/includes/Plugin.php:4573
+#: build/backupease/includes/Plugin.php:3524
+#: build/backupease/includes/Plugin.php:4617
 msgid "Security check failed."
 msgstr ""
 
-#: includes/Plugin.php:1321 build/backupease/includes/Plugin.php:1158
+#: includes/Plugin.php:1321 build/backupease/includes/Plugin.php:1202
 msgid "Security check failed. Refresh the page and try again."
 msgstr ""
 
@@ -2803,11 +2818,11 @@ msgid ""
 "the built-in providers."
 msgstr ""
 
-#: partials/dashboard.php:2427 build/backupease/partials/dashboard.php:2409
+#: partials/dashboard.php:2427 build/backupease/partials/dashboard.php:2427
 msgid "Send email notification when any backup completes (or fails)"
 msgstr ""
 
-#: partials/dashboard.php:2437 build/backupease/partials/dashboard.php:2419
+#: partials/dashboard.php:2437 build/backupease/partials/dashboard.php:2437
 msgid "Send notifications on failure only (skip successful backups)"
 msgstr ""
 
@@ -2822,23 +2837,23 @@ msgid "Server Resource Aggressiveness"
 msgstr ""
 
 #: includes/Plugin.php:2383 partials/dashboard.php:211
-#: partials/dashboard.php:2046 build/backupease/includes/Plugin.php:2123
+#: partials/dashboard.php:2046 build/backupease/includes/Plugin.php:2167
 #: build/backupease/partials/dashboard.php:211
-#: build/backupease/partials/dashboard.php:2028
+#: build/backupease/partials/dashboard.php:2046
 msgid "Settings"
 msgstr ""
 
-#: partials/dashboard.php:2333 build/backupease/partials/dashboard.php:2315
+#: partials/dashboard.php:2333 build/backupease/partials/dashboard.php:2333
 msgid "Settings apply when Google Drive is selected as a storage destination."
 msgstr ""
 
 #: includes/Plugin.php:1160 includes/Plugin.php:1279
-#: build/backupease/includes/Plugin.php:1001
-#: build/backupease/includes/Plugin.php:1116
+#: build/backupease/includes/Plugin.php:1045
+#: build/backupease/includes/Plugin.php:1160
 msgid "Settings saved successfully"
 msgstr ""
 
-#: partials/dashboard.php:1996 build/backupease/partials/dashboard.php:1978
+#: partials/dashboard.php:1996 build/backupease/partials/dashboard.php:1996
 msgid "Setup not finished"
 msgstr ""
 
@@ -2850,12 +2865,12 @@ msgstr ""
 msgid "Shared Hosting Users"
 msgstr ""
 
-#: includes/Plugin.php:2986 build/backupease/includes/Plugin.php:2703
+#: includes/Plugin.php:2986 build/backupease/includes/Plugin.php:2747
 msgid ""
 "shell_exec() is disabled in php.ini (required to detect and run WP-CLI)."
 msgstr ""
 
-#: includes/Plugin.php:2984 build/backupease/includes/Plugin.php:2701
+#: includes/Plugin.php:2984 build/backupease/includes/Plugin.php:2745
 msgid ""
 "shell_exec() is disabled on this server (required to detect and run WP-CLI)."
 msgstr ""
@@ -2868,7 +2883,7 @@ msgid "Showing %1$d–%2$d of %3$d entries"
 msgstr ""
 
 #. %s: email address of the connected Google account
-#: partials/dashboard.php:1969
+#: partials/dashboard.php:1969 build/backupease/partials/dashboard.php:1969
 #, php-format
 msgid ""
 "Signed in as %s. Backups will be uploaded to this account after each run."
@@ -2896,7 +2911,7 @@ msgstr ""
 msgid "Size"
 msgstr ""
 
-#: partials/dashboard.php:2018 build/backupease/partials/dashboard.php:2000
+#: partials/dashboard.php:2018 build/backupease/partials/dashboard.php:2018
 msgid "Skip to advanced form"
 msgstr ""
 
@@ -2924,7 +2939,7 @@ msgid "Source file not found: %s"
 msgstr ""
 
 #. %s: directory path
-#: includes/Plugin.php:1638 build/backupease/includes/Plugin.php:1426
+#: includes/Plugin.php:1638 build/backupease/includes/Plugin.php:1470
 #, php-format
 msgid "Staging directory is not writable: %s"
 msgstr ""
@@ -2952,7 +2967,7 @@ msgstr ""
 msgid "Starting file archive..."
 msgstr ""
 
-#: includes/Plugin.php:1169 build/backupease/includes/Plugin.php:1010
+#: includes/Plugin.php:1169 build/backupease/includes/Plugin.php:1054
 msgid "Starting upload to"
 msgstr ""
 
@@ -2960,8 +2975,8 @@ msgstr ""
 #: includes/Plugin.php:4455 includes/Plugin.php:4571
 #: build/backupease/includes/BackupEngine.php:880
 #: build/backupease/includes/BackupEngine.php:954
-#: build/backupease/includes/Plugin.php:4083
-#: build/backupease/includes/Plugin.php:4191
+#: build/backupease/includes/Plugin.php:4127
+#: build/backupease/includes/Plugin.php:4235
 msgid "Starting upload..."
 msgstr ""
 
@@ -2976,32 +2991,32 @@ msgid "Status"
 msgstr ""
 
 #. 1: current wizard step number, 2: total step count
-#: includes/Plugin.php:1185 build/backupease/includes/Plugin.php:1026
+#: includes/Plugin.php:1185 build/backupease/includes/Plugin.php:1070
 #, php-format
 msgid "Step %1$d of %2$d"
 msgstr ""
 
-#: partials/dashboard.php:2084 build/backupease/partials/dashboard.php:2066
+#: partials/dashboard.php:2084 build/backupease/partials/dashboard.php:2084
 msgid "Step 1"
 msgstr ""
 
-#: partials/dashboard.php:2101 build/backupease/partials/dashboard.php:2083
+#: partials/dashboard.php:2101 build/backupease/partials/dashboard.php:2101
 msgid "Step 2"
 msgstr ""
 
-#: partials/dashboard.php:2121 build/backupease/partials/dashboard.php:2103
+#: partials/dashboard.php:2121 build/backupease/partials/dashboard.php:2121
 msgid "Step 3"
 msgstr ""
 
-#: partials/dashboard.php:2183 build/backupease/partials/dashboard.php:2165
+#: partials/dashboard.php:2183 build/backupease/partials/dashboard.php:2183
 msgid "Step 4"
 msgstr ""
 
-#: partials/dashboard.php:2213 build/backupease/partials/dashboard.php:2195
+#: partials/dashboard.php:2213 build/backupease/partials/dashboard.php:2213
 msgid "Step 5"
 msgstr ""
 
-#: partials/dashboard.php:2270 build/backupease/partials/dashboard.php:2252
+#: partials/dashboard.php:2270 build/backupease/partials/dashboard.php:2270
 msgid "Step 6"
 msgstr ""
 
@@ -3009,7 +3024,7 @@ msgstr ""
 msgid "Stop and put my site back"
 msgstr ""
 
-#: includes/Plugin.php:1175 build/backupease/includes/Plugin.php:1016
+#: includes/Plugin.php:1175 build/backupease/includes/Plugin.php:1060
 msgid ""
 "Stop this upload? The transfer is abandoned and no file is left at the "
 "destination."
@@ -3069,31 +3084,31 @@ msgid "Sunday"
 msgstr ""
 
 #. %s: command output
-#: includes/Backup/ArchiveBuilder.php:232
-#: includes/Backup/ArchiveBuilder.php:448
-#: build/backupease/includes/Backup/ArchiveBuilder.php:215
-#: build/backupease/includes/Backup/ArchiveBuilder.php:413
+#: includes/Backup/ArchiveBuilder.php:278
+#: includes/Backup/ArchiveBuilder.php:547
+#: build/backupease/includes/Backup/ArchiveBuilder.php:250
+#: build/backupease/includes/Backup/ArchiveBuilder.php:479
 #, php-format
 msgid "System zip command failed: %s"
 msgstr ""
 
-#: partials/dashboard.php:2498 build/backupease/partials/dashboard.php:2480
+#: partials/dashboard.php:2498 build/backupease/partials/dashboard.php:2498
 msgid "System zstd binary detected. fast system path will be used."
 msgstr ""
 
-#: includes/Plugin.php:4014 build/backupease/includes/Plugin.php:3652
+#: includes/Plugin.php:4014 build/backupease/includes/Plugin.php:3696
 msgid "Table exclusions saved successfully"
 msgstr ""
 
-#: includes/Plugin.php:1183 build/backupease/includes/Plugin.php:1024
+#: includes/Plugin.php:1183 build/backupease/includes/Plugin.php:1068
 msgid "tables"
 msgstr ""
 
-#: partials/dashboard.php:2252 build/backupease/partials/dashboard.php:2234
+#: partials/dashboard.php:2252 build/backupease/partials/dashboard.php:2252
 msgid "Test credentials"
 msgstr ""
 
-#: includes/Plugin.php:1188 build/backupease/includes/Plugin.php:1029
+#: includes/Plugin.php:1188 build/backupease/includes/Plugin.php:1073
 msgid "Testing…"
 msgstr ""
 
@@ -3238,7 +3253,7 @@ msgstr ""
 msgid "The file %s could not be written. The server may be out of disk space."
 msgstr ""
 
-#: includes/Plugin.php:2992 build/backupease/includes/Plugin.php:2709
+#: includes/Plugin.php:2992 build/backupease/includes/Plugin.php:2753
 msgid "The file was found but did not report a WP-CLI version when run."
 msgstr ""
 
@@ -3381,14 +3396,14 @@ msgid ""
 "permissions."
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:166
-#: build/backupease/includes/Backup/DatabaseDumper.php:157
+#: includes/Backup/DatabaseDumper.php:170
+#: build/backupease/includes/Backup/DatabaseDumper.php:161
 msgid ""
 "The WP-CLI executable could not be located on this server. Using PHP "
 "fallback."
 msgstr ""
 
-#: includes/Plugin.php:2223 build/backupease/includes/Plugin.php:1964
+#: includes/Plugin.php:2223 build/backupease/includes/Plugin.php:2008
 msgid ""
 "The WP-CLI path may only contain letters, numbers, spaces, and the "
 "characters / \\ : . _ - + ( ) ~"
@@ -3513,7 +3528,7 @@ msgid ""
 "Backups complete reliably using chunked processing."
 msgstr ""
 
-#: partials/dashboard.php:2279 build/backupease/partials/dashboard.php:2261
+#: partials/dashboard.php:2279 build/backupease/partials/dashboard.php:2279
 msgid ""
 "This will save your settings and redirect you to Google to grant access. You "
 "will be brought back here automatically."
@@ -3548,10 +3563,10 @@ msgid "Toggle schedule"
 msgstr ""
 
 #. 1: failure count, 2: last failed file
-#: includes/Backup/ArchiveBuilder.php:653
-#: includes/Backup/ArchiveBuilder.php:803
-#: build/backupease/includes/Backup/ArchiveBuilder.php:603
-#: build/backupease/includes/Backup/ArchiveBuilder.php:742
+#: includes/Backup/ArchiveBuilder.php:754
+#: includes/Backup/ArchiveBuilder.php:917
+#: build/backupease/includes/Backup/ArchiveBuilder.php:671
+#: build/backupease/includes/Backup/ArchiveBuilder.php:816
 #, php-format
 msgid "Too many files failed to archive (%1$d failures). Last failed: %2$s"
 msgstr ""
@@ -3569,7 +3584,7 @@ msgstr ""
 msgid "Tuesday"
 msgstr ""
 
-#: partials/dashboard.php:2103 build/backupease/partials/dashboard.php:2085
+#: partials/dashboard.php:2103 build/backupease/partials/dashboard.php:2103
 msgid ""
 "Turn on the Drive API for the project you just created so BackupEase can "
 "upload files."
@@ -3585,10 +3600,10 @@ msgid "Type"
 msgstr ""
 
 #: includes/Plugin.php:1806 includes/Plugin.php:1816 includes/Plugin.php:2905
-#: includes/Plugin.php:2915 build/backupease/includes/Plugin.php:1590
-#: build/backupease/includes/Plugin.php:1599
-#: build/backupease/includes/Plugin.php:2635
-#: build/backupease/includes/Plugin.php:2644
+#: includes/Plugin.php:2915 build/backupease/includes/Plugin.php:1634
+#: build/backupease/includes/Plugin.php:1643
+#: build/backupease/includes/Plugin.php:2679
+#: build/backupease/includes/Plugin.php:2688
 msgid "Unable to calculate"
 msgstr ""
 
@@ -3612,7 +3627,7 @@ msgstr ""
 msgid "unknown error"
 msgstr ""
 
-#: includes/Plugin.php:1677 build/backupease/includes/Plugin.php:1464
+#: includes/Plugin.php:1677 build/backupease/includes/Plugin.php:1508
 msgid "Unknown storage provider."
 msgstr ""
 
@@ -3660,17 +3675,17 @@ msgstr ""
 
 #: includes/Plugin.php:1173 includes/Plugin.php:4245
 #: includes/StorageProviders/GoogleDrive.php:256
-#: build/backupease/includes/Plugin.php:1014
-#: build/backupease/includes/Plugin.php:3881
+#: build/backupease/includes/Plugin.php:1058
+#: build/backupease/includes/Plugin.php:3925
 #: build/backupease/includes/StorageProviders/GoogleDrive.php:225
 msgid "Upload cancelled"
 msgstr ""
 
-#: includes/Plugin.php:4862 build/backupease/includes/Plugin.php:4461
+#: includes/Plugin.php:4862 build/backupease/includes/Plugin.php:4505
 msgid "Upload complete"
 msgstr ""
 
-#: includes/Plugin.php:1165 build/backupease/includes/Plugin.php:1006
+#: includes/Plugin.php:1165 build/backupease/includes/Plugin.php:1050
 msgid "Upload completed successfully"
 msgstr ""
 
@@ -3681,7 +3696,7 @@ msgstr ""
 
 #: includes/BackupEngine.php:847 includes/Plugin.php:1166
 #: build/backupease/includes/BackupEngine.php:729
-#: build/backupease/includes/Plugin.php:1007
+#: build/backupease/includes/Plugin.php:1051
 msgid "Upload failed"
 msgstr ""
 
@@ -3705,22 +3720,22 @@ msgid "Upload to %s"
 msgstr ""
 
 #. %s: storage provider name (e.g. Google Drive, Dropbox)
-#: includes/Plugin.php:4865 build/backupease/includes/Plugin.php:4464
+#: includes/Plugin.php:4865 build/backupease/includes/Plugin.php:4508
 #, php-format
 msgid "Upload to %s completed"
 msgstr ""
 
-#: includes/Plugin.php:1168 build/backupease/includes/Plugin.php:1009
+#: includes/Plugin.php:1168 build/backupease/includes/Plugin.php:1053
 msgid "Uploaded to"
 msgstr ""
 
 #. %s: storage destination name
 #: includes/BackupEngine.php:1235 includes/BackupEngine.php:1239
-#: includes/CLI/BackupCommand.php:549 includes/CLI/BackupCommand.php:552
+#: includes/CLI/BackupCommand.php:548 includes/CLI/BackupCommand.php:551
 #: build/backupease/includes/BackupEngine.php:1069
 #: build/backupease/includes/BackupEngine.php:1073
-#: build/backupease/includes/CLI/BackupCommand.php:492
-#: build/backupease/includes/CLI/BackupCommand.php:495
+#: build/backupease/includes/CLI/BackupCommand.php:491
+#: build/backupease/includes/CLI/BackupCommand.php:494
 #, php-format
 msgid "Uploaded to %s"
 msgstr ""
@@ -3736,9 +3751,9 @@ msgid "Uploaded to local storage"
 msgstr ""
 
 #. %s: storage destination name
-#: includes/BackupEngine.php:1207 includes/CLI/BackupCommand.php:516
+#: includes/BackupEngine.php:1207 includes/CLI/BackupCommand.php:515
 #: build/backupease/includes/BackupEngine.php:1045
-#: build/backupease/includes/CLI/BackupCommand.php:459
+#: build/backupease/includes/CLI/BackupCommand.php:458
 #, php-format
 msgid "Uploading backup to %s..."
 msgstr ""
@@ -3749,14 +3764,14 @@ msgstr ""
 msgid "Uploading files archive..."
 msgstr ""
 
-#: includes/Plugin.php:1167 build/backupease/includes/Plugin.php:1008
+#: includes/Plugin.php:1167 build/backupease/includes/Plugin.php:1052
 msgid "Uploading to"
 msgstr ""
 
 #. %s: storage destination name
-#: includes/BackupEngine.php:1209 includes/CLI/BackupCommand.php:518
+#: includes/BackupEngine.php:1209 includes/CLI/BackupCommand.php:517
 #: build/backupease/includes/BackupEngine.php:1047
-#: build/backupease/includes/CLI/BackupCommand.php:461
+#: build/backupease/includes/CLI/BackupCommand.php:460
 #, php-format
 msgid "Uploading to %s..."
 msgstr ""
@@ -3764,8 +3779,8 @@ msgstr ""
 #. 1: uploaded bytes, 2: total bytes
 #: includes/StorageProviders/GoogleDrive.php:807
 #: includes/StorageProviders/GoogleDrive.php:833
-#: build/backupease/includes/StorageProviders/GoogleDrive.php:723
-#: build/backupease/includes/StorageProviders/GoogleDrive.php:747
+#: build/backupease/includes/StorageProviders/GoogleDrive.php:767
+#: build/backupease/includes/StorageProviders/GoogleDrive.php:791
 #, php-format
 msgid "Uploading to Google Drive: %1$s / %2$s"
 msgstr ""
@@ -3774,7 +3789,7 @@ msgstr ""
 msgid "Uploading..."
 msgstr ""
 
-#: partials/dashboard.php:2145 build/backupease/partials/dashboard.php:2127
+#: partials/dashboard.php:2145 build/backupease/partials/dashboard.php:2145
 msgid "User support email"
 msgstr ""
 
@@ -3824,8 +3839,8 @@ msgid "Weekly"
 msgstr ""
 
 #: partials/dashboard.php:2241 partials/dashboard.php:2301
-#: build/backupease/partials/dashboard.php:2223
-#: build/backupease/partials/dashboard.php:2283
+#: build/backupease/partials/dashboard.php:2241
+#: build/backupease/partials/dashboard.php:2301
 msgid "What is a folder ID?"
 msgstr ""
 
@@ -3834,7 +3849,7 @@ msgstr ""
 msgid "When"
 msgstr ""
 
-#: partials/dashboard.php:2129 build/backupease/partials/dashboard.php:2111
+#: partials/dashboard.php:2129 build/backupease/partials/dashboard.php:2129
 msgid ""
 "While the app is in \"Testing\" mode, Google disconnects it every 7 days and "
 "your backups stop uploading. On the consent screen page, open Audience and "
@@ -3872,8 +3887,8 @@ msgid "WP-CLI available in MyKinsta dashboard"
 msgstr ""
 
 #. 1: dump file size, 2: expected database size
-#: includes/Backup/DatabaseDumper.php:601
-#: build/backupease/includes/Backup/DatabaseDumper.php:540
+#: includes/Backup/DatabaseDumper.php:668
+#: build/backupease/includes/Backup/DatabaseDumper.php:583
 #, php-format
 msgid ""
 "WP-CLI database dump appears incomplete: dump file is %1$s but database is "
@@ -3881,16 +3896,16 @@ msgid ""
 msgstr ""
 
 #. %s: command output
-#: includes/Backup/DatabaseDumper.php:355
-#: includes/Backup/DatabaseDumper.php:557
-#: build/backupease/includes/Backup/DatabaseDumper.php:310
-#: build/backupease/includes/Backup/DatabaseDumper.php:497
+#: includes/Backup/DatabaseDumper.php:359
+#: includes/Backup/DatabaseDumper.php:624
+#: build/backupease/includes/Backup/DatabaseDumper.php:314
+#: build/backupease/includes/Backup/DatabaseDumper.php:540
 #, php-format
 msgid "WP-CLI database dump failed: %s"
 msgstr ""
 
-#: includes/Backup/DatabaseDumper.php:148
-#: build/backupease/includes/Backup/DatabaseDumper.php:142
+#: includes/Backup/DatabaseDumper.php:152
+#: build/backupease/includes/Backup/DatabaseDumper.php:146
 msgid ""
 "WP-CLI database dump requires exec() which is disabled on this server. Using "
 "PHP fallback."
@@ -3902,7 +3917,7 @@ msgstr ""
 msgid "WP-CLI detected at %s"
 msgstr ""
 
-#: includes/Plugin.php:2964 build/backupease/includes/Plugin.php:2685
+#: includes/Plugin.php:2964 build/backupease/includes/Plugin.php:2729
 msgid "WP-CLI detected successfully!"
 msgstr ""
 
@@ -3910,7 +3925,7 @@ msgstr ""
 msgid "WP-CLI Enabled"
 msgstr ""
 
-#: includes/Plugin.php:2994 build/backupease/includes/Plugin.php:2711
+#: includes/Plugin.php:2994 build/backupease/includes/Plugin.php:2755
 msgid ""
 "WP-CLI executable not found in any common install path or the system PATH."
 msgstr ""
@@ -3919,7 +3934,7 @@ msgstr ""
 msgid "WP-CLI included with all plans"
 msgstr ""
 
-#: includes/Plugin.php:3012 build/backupease/includes/Plugin.php:2726
+#: includes/Plugin.php:3012 build/backupease/includes/Plugin.php:2770
 msgid "WP-CLI not detected."
 msgstr ""
 
@@ -3932,18 +3947,18 @@ msgid "WP-CLI pre-installed, accessible via SSH"
 msgstr ""
 
 #. 1: WP-CLI absolute path, 2: reason WP-CLI cannot be used
-#: includes/Plugin.php:3003 build/backupease/includes/Plugin.php:2717
+#: includes/Plugin.php:3003 build/backupease/includes/Plugin.php:2761
 #, php-format
 msgid "WP-CLI was found at %1$s but it cannot be used. %2$s"
 msgstr ""
 
-#: includes/Plugin.php:2970 build/backupease/includes/Plugin.php:2691
+#: includes/Plugin.php:2970 build/backupease/includes/Plugin.php:2735
 msgid ""
 "WP-CLI was not detected automatically, so the path already saved on this "
 "site was kept."
 msgstr ""
 
-#: partials/dashboard.php:2272 build/backupease/partials/dashboard.php:2254
+#: partials/dashboard.php:2272 build/backupease/partials/dashboard.php:2272
 msgid ""
 "You are all set. Click Connect to open Google's consent screen and authorize "
 "BackupEase to upload backups to your Drive."
@@ -3961,15 +3976,15 @@ msgid ""
 msgstr ""
 
 #: includes/Plugin.php:3341 includes/Plugin.php:3635 includes/Plugin.php:4028
-#: build/backupease/includes/Plugin.php:3049
-#: build/backupease/includes/Plugin.php:3301
-#: build/backupease/includes/Plugin.php:3666
+#: build/backupease/includes/Plugin.php:3093
+#: build/backupease/includes/Plugin.php:3345
+#: build/backupease/includes/Plugin.php:3710
 msgid "You do not have sufficient permissions"
 msgstr ""
 
 #: includes/Plugin.php:645 includes/Plugin.php:848
-#: build/backupease/includes/Plugin.php:567
-#: build/backupease/includes/Plugin.php:754
+#: build/backupease/includes/Plugin.php:568
+#: build/backupease/includes/Plugin.php:756
 msgid "You do not have sufficient permissions to access this page."
 msgstr ""
 
@@ -3982,42 +3997,42 @@ msgstr ""
 #: includes/Plugin.php:3065 includes/Plugin.php:3129 includes/Plugin.php:3155
 #: includes/Plugin.php:3911 includes/Plugin.php:3933 includes/Plugin.php:3958
 #: includes/Plugin.php:3981 includes/Plugin.php:4001
-#: build/backupease/includes/Plugin.php:1077
-#: build/backupease/includes/Plugin.php:1134
-#: build/backupease/includes/Plugin.php:1199
-#: build/backupease/includes/Plugin.php:1281
-#: build/backupease/includes/Plugin.php:1327
-#: build/backupease/includes/Plugin.php:1401
-#: build/backupease/includes/Plugin.php:1492
-#: build/backupease/includes/Plugin.php:1583
-#: build/backupease/includes/Plugin.php:1621
-#: build/backupease/includes/Plugin.php:1710
-#: build/backupease/includes/Plugin.php:2237
-#: build/backupease/includes/Plugin.php:2267
-#: build/backupease/includes/Plugin.php:2302
-#: build/backupease/includes/Plugin.php:2329
-#: build/backupease/includes/Plugin.php:2364
-#: build/backupease/includes/Plugin.php:2626
-#: build/backupease/includes/Plugin.php:2669
-#: build/backupease/includes/Plugin.php:2748
-#: build/backupease/includes/Plugin.php:2776
-#: build/backupease/includes/Plugin.php:2838
-#: build/backupease/includes/Plugin.php:2864
-#: build/backupease/includes/Plugin.php:3549
-#: build/backupease/includes/Plugin.php:3571
-#: build/backupease/includes/Plugin.php:3596
-#: build/backupease/includes/Plugin.php:3619
-#: build/backupease/includes/Plugin.php:3639
+#: build/backupease/includes/Plugin.php:1121
+#: build/backupease/includes/Plugin.php:1178
+#: build/backupease/includes/Plugin.php:1243
+#: build/backupease/includes/Plugin.php:1325
+#: build/backupease/includes/Plugin.php:1371
+#: build/backupease/includes/Plugin.php:1445
+#: build/backupease/includes/Plugin.php:1536
+#: build/backupease/includes/Plugin.php:1627
+#: build/backupease/includes/Plugin.php:1665
+#: build/backupease/includes/Plugin.php:1754
+#: build/backupease/includes/Plugin.php:2281
+#: build/backupease/includes/Plugin.php:2311
+#: build/backupease/includes/Plugin.php:2346
+#: build/backupease/includes/Plugin.php:2373
+#: build/backupease/includes/Plugin.php:2408
+#: build/backupease/includes/Plugin.php:2670
+#: build/backupease/includes/Plugin.php:2713
+#: build/backupease/includes/Plugin.php:2792
+#: build/backupease/includes/Plugin.php:2820
+#: build/backupease/includes/Plugin.php:2882
+#: build/backupease/includes/Plugin.php:2908
+#: build/backupease/includes/Plugin.php:3593
+#: build/backupease/includes/Plugin.php:3615
+#: build/backupease/includes/Plugin.php:3640
+#: build/backupease/includes/Plugin.php:3663
+#: build/backupease/includes/Plugin.php:3683
 msgid "You do not have sufficient permissions to perform this action"
 msgstr ""
 
-#: includes/Plugin.php:1325 build/backupease/includes/Plugin.php:1162
+#: includes/Plugin.php:1325 build/backupease/includes/Plugin.php:1206
 msgid "You do not have sufficient permissions to perform this action."
 msgstr ""
 
 #: includes/Plugin.php:2713 includes/Plugin.php:3841
-#: build/backupease/includes/Plugin.php:2449
-#: build/backupease/includes/Plugin.php:3484
+#: build/backupease/includes/Plugin.php:2493
+#: build/backupease/includes/Plugin.php:3528
 msgid "You do not have sufficient permissions."
 msgstr ""
 
@@ -4050,7 +4065,7 @@ msgid ""
 "remove the old BackupEase entry, then reconnect."
 msgstr ""
 
-#: partials/dashboard.php:1991 build/backupease/partials/dashboard.php:1973
+#: partials/dashboard.php:1991 build/backupease/partials/dashboard.php:1991
 msgid ""
 "Your Client ID and Client Secret are saved, but no Google account has "
 "authorized access. Finish the setup below to sign in and grant permission."
@@ -4071,8 +4086,8 @@ msgid ""
 msgstr ""
 
 #: includes/Plugin.php:1191 includes/Plugin.php:1772
-#: build/backupease/includes/Plugin.php:1032
-#: build/backupease/includes/Plugin.php:1557
+#: build/backupease/includes/Plugin.php:1076
+#: build/backupease/includes/Plugin.php:1601
 msgid ""
 "Your credentials work, but Google Cloud does not have this redirect URI "
 "registered. Go back to Step 4 and copy the URI into your OAuth Client's "
@@ -4101,7 +4116,7 @@ msgstr ""
 
 #: partials/dashboard.php:733 partials/dashboard.php:2230
 #: build/backupease/partials/dashboard.php:733
-#: build/backupease/partials/dashboard.php:2212
+#: build/backupease/partials/dashboard.php:2230
 msgid "Your OAuth Client ID"
 msgstr ""
 
@@ -4124,19 +4139,19 @@ msgid ""
 "return to the Settings tab and reconnect Google Drive."
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:588
-#: includes/Backup/ArchiveBuilder.php:733
-#: includes/Backup/ArchiveBuilder.php:886
-#: includes/Backup/ArchiveBuilder.php:990
-#: build/backupease/includes/Backup/ArchiveBuilder.php:540
-#: build/backupease/includes/Backup/ArchiveBuilder.php:678
-#: build/backupease/includes/Backup/ArchiveBuilder.php:821
-#: build/backupease/includes/Backup/ArchiveBuilder.php:925
+#: includes/Backup/ArchiveBuilder.php:687
+#: includes/Backup/ArchiveBuilder.php:845
+#: includes/Backup/ArchiveBuilder.php:1011
+#: includes/Backup/ArchiveBuilder.php:1115
+#: build/backupease/includes/Backup/ArchiveBuilder.php:606
+#: build/backupease/includes/Backup/ArchiveBuilder.php:750
+#: build/backupease/includes/Backup/ArchiveBuilder.php:901
+#: build/backupease/includes/Backup/ArchiveBuilder.php:1005
 msgid "ZipArchive extension is not available"
 msgstr ""
 
-#: includes/Backup/ArchiveBuilder.php:524
-#: build/backupease/includes/Backup/ArchiveBuilder.php:479
+#: includes/Backup/ArchiveBuilder.php:623
+#: build/backupease/includes/Backup/ArchiveBuilder.php:545
 msgid "ZipArchive extension is not available. Please enable it in PHP."
 msgstr ""
 
@@ -4148,8 +4163,8 @@ msgstr ""
 msgid "⚡ Significantly faster backup creation"
 msgstr ""
 
-#: includes/Plugin.php:987 build/backupease/includes/Plugin.php:850
-#: build/backupease/includes/Plugin.php:850
+#: includes/Plugin.php:987 build/backupease/includes/Plugin.php:885
+#: build/backupease/includes/Plugin.php:885
 msgid "⚡ Upgrade to Pro"
 msgstr ""
 

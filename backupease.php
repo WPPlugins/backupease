@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase - Scheduled Backup, Restore & Site Migration
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.3.1
+ * Version: 2.3.2
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.3.1' );
+define( 'BACKUPEASE_VERSION', '2.3.2' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );

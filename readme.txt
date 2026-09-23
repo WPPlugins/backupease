@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.3.1
+Stable tag: 2.3.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -251,6 +251,12 @@ Unlock all Pro features with BackupEase Pro.
 8. Settings
 
 == Changelog ==
+
+= 2.3.2 =
+
+- Fixed: The "Low" activity setting slowed the work down but not the reading and writing to disk, which is the part a shared host actually limits. A backup on "Low" now stays at 8 MB a second. It takes longer to finish, but it leaves your host's limit alone.
+- Fixed: Cancelling a backup stopped the progress bar but left the work running on the server, sometimes for another hour, and a new backup could start on top of it. Cancel now really stops it.
+- Fixed: The email notification switches in Settings could not be switched on or off.
 
 = 2.3.1 =
 

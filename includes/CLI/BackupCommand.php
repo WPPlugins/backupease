@@ -56,7 +56,6 @@ class BackupCommand {
 		$options     = [];
 
 		$engine = BackupEngine::get_instance();
-		$config = $engine->get_aggressiveness_config();
 
 		if ( '' !== $schedule_id ) {
 			$schedule = Scheduler::get_instance()->get_schedule( $schedule_id );

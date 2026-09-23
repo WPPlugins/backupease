@@ -1817,7 +1817,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                 <option value="medium" <?php selected( $backupease_aggressiveness, 'medium' ); ?>><?php esc_html_e( 'Medium - Balanced Performance', 'backupease' ); ?></option>
                                                 <option value="high" <?php selected( $backupease_aggressiveness, 'high' ); ?>><?php esc_html_e( 'High - Maximum Speed', 'backupease' ); ?></option>
                                             </select>
-                                            <p class="description"><?php esc_html_e( 'Controls batch sizes, AJAX delays, and chunk sizes. Use "Low" for shared hosting with strict resource limits.', 'backupease' ); ?></p>
+                                            <p class="description"><?php esc_html_e( 'Controls batch sizes, chunk sizes, and how much disk activity the backup is allowed. "Low" holds reading and writing together to 8 MB/s, which suits shared hosting with strict resource limits. A backup will take longer on "Low".', 'backupease' ); ?></p>
                                         </div>
 
                                         <div class="pwp-field-group">

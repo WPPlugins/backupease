@@ -377,8 +377,10 @@
 				$( this ).next( '.gd-credentials-guide' ).slideToggle( 200 );
 			} );
 
-			// Sync toggle-track visual state when hidden checkbox changes (notifications panel).
-			$( document ).on( 'change', '#settings-panel-notifications input[type="checkbox"]', function() {
+			// Sync toggle-track visual state when the hidden checkbox changes. The
+			// checkbox is the source of truth: it is inside a <label>, so the browser
+			// flips it on any click or on Space, and this only repaints the switch.
+			$( document ).on( 'change', '.toggle-wrap input[type="checkbox"]', function() {
 				$( this ).closest( '.toggle-wrap' ).find( '.toggle-track' ).toggleClass( 'on', $( this ).is( ':checked' ) );
 			} );
 
