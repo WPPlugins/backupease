@@ -225,7 +225,9 @@ final class Exclusions {
 		$settings               = Plugin::get_settings();
 		$settings['exclusions'] = array_values( array_unique( $exclusions ) );
 
-		return update_option( 'backupease_settings', $settings );
+		Plugin::save_settings( $settings );
+
+		return true;
 	}
 
 	/**
@@ -411,7 +413,8 @@ final class Exclusions {
 		
 		if ( $exclusions_changed ) {
 			$settings['exclusions'] = array_values( array_unique( $exclusions ) );
-			update_option( 'backupease_settings', $settings );
+
+			Plugin::save_settings( $settings );
 		}
 		
 		if ( $tracking_changed ) {

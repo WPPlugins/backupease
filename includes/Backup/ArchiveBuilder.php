@@ -27,6 +27,9 @@ class ArchiveBuilder implements CompressionInterface {
 	/** @var array Files that failed to add to archive */
 	private array $failed_files = [];
 
+	/** @var array Files that were gone by the time the archive reached them - see safe_add_file() */
+	private array $vanished_files = [];
+
 	/** @var int Count of files successfully added to archive */
 	private int $files_successfully_added = 0;
 
@@ -143,7 +146,10 @@ class ArchiveBuilder implements CompressionInterface {
 		}
 
 		if ( function_exists( 'shell_exec' ) ) {
-			$output = @shell_exec( 'which zip 2>/dev/null' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$is_windows = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) );
+			$lookup     = $is_windows ? 'where zip 2>nul' : 'which zip 2>/dev/null';
+
+			$output = @shell_exec( $lookup ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			return ! empty( trim( (string) $output ) );
 		}
 
@@ -717,13 +723,7 @@ class ArchiveBuilder implements CompressionInterface {
 			);
 		}
 
-		if ( ! empty( $this->failed_files ) ) {
-			\BackupEase\Logger::warning( sprintf(
-				'Archive complete with %d failed files out of %d total',
-				count( $this->failed_files ),
-				$total_files
-			) );
-		}
+		$this->log_skipped_files( $total_files );
 
 		$state['files_total'] = $total_files;
 		$state['files_done']  = $total_files;
@@ -840,14 +840,11 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$complete = $this->files_processed >= $total_files;
 
-		if ( $complete && ! empty( $this->failed_files ) ) {
-			\BackupEase\Logger::warning( sprintf(
-				'Archive complete with %d failed files out of %d total',
-				count( $this->failed_files ),
-				$total_files
-			) );
+		if ( $complete ) {
+			$this->log_skipped_files( $total_files );
 		}
-		
+
+
 		$progress = $total_files > 0 ? ( $this->files_processed / $total_files ) * 100 : 100;
 
 		if ( $complete ) {
@@ -1145,6 +1142,35 @@ class ArchiveBuilder implements CompressionInterface {
 	}
 
 	/**
+	 * Report anything the finished archive is missing.
+	 *
+	 * The two counts are logged at different levels because they mean different
+	 * things: a vanished file is routine housekeeping on a live site, while a
+	 * genuine failure is something the site owner may need to look at.
+	 *
+	 * @param int $total_files Number of files the archive set out to add.
+	 *
+	 * @return void
+	 */
+	private function log_skipped_files( int $total_files ): void {
+		if ( ! empty( $this->vanished_files ) ) {
+			\BackupEase\Logger::info( sprintf(
+				'Archive complete: %d of %d files were deleted by the site while it was running and are not in the archive',
+				count( $this->vanished_files ),
+				$total_files
+			) );
+		}
+
+		if ( ! empty( $this->failed_files ) ) {
+			\BackupEase\Logger::warning( sprintf(
+				'Archive complete with %d failed files out of %d total',
+				count( $this->failed_files ),
+				$total_files
+			) );
+		}
+	}
+
+	/**
 	 * Safely add a file to the ZIP archive.
 	 *
 	 * For files under 5 MB, reads content immediately via addFromString() to
@@ -1155,6 +1181,18 @@ class ArchiveBuilder implements CompressionInterface {
 	 * Leaves the size of the file just added in $this->last_add_bytes, so the callers
 	 * can flush and throttle on bytes rather than on a file count.
 	 *
+	 * **A file that is simply gone is not a failure.** The file list is built in one
+	 * pass and then consumed over minutes, and a live site deletes files for the whole
+	 * of that window: page caches expire, sessions and temp files are swept, log files
+	 * rotate. Those go to $vanished_files, which nothing aborts on - the archive is
+	 * short a file that no longer exists, which is the correct outcome. Only a file
+	 * that is still there and still will not come back goes to $failed_files, which is
+	 * what the callers' 100-failure abort counts, because that is a real fault (bad
+	 * permissions, unreadable media, a full disk) that will apply to the rest of the
+	 * run too. Lumping the two together aborted whole backups over nothing: a single
+	 * WP Super Cache directory churning through 101 expiring HTML files during a
+	 * migration archive was enough, and the cache was never worth archiving at all.
+	 *
 	 * @param ZipArchive $zip       Open ZipArchive instance.
 	 * @param string     $file_path Absolute path to the file.
 	 *
@@ -1164,9 +1202,15 @@ class ArchiveBuilder implements CompressionInterface {
 		$this->last_add_bytes = 0;
 		$relative_path        = Paths::relative_to_site_root( $file_path );
 
-		if ( ! file_exists( $file_path ) || ! is_readable( $file_path ) ) {
+		if ( ! file_exists( $file_path ) ) {
+			$this->vanished_files[] = $file_path;
+			\BackupEase\Logger::info( 'File disappeared before it could be archived: ' . $file_path );
+			return false;
+		}
+
+		if ( ! is_readable( $file_path ) ) {
 			$this->failed_files[] = $file_path;
-			\BackupEase\Logger::warning( 'File disappeared or unreadable during backup: ' . $file_path );
+			\BackupEase\Logger::warning( 'File unreadable during backup: ' . $file_path );
 			return false;
 		}
 
@@ -1176,6 +1220,14 @@ class ArchiveBuilder implements CompressionInterface {
 			$contents = @file_get_contents( $file_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 
 			if ( false === $contents ) {
+				clearstatcache( true, $file_path );
+
+				if ( ! file_exists( $file_path ) ) {
+					$this->vanished_files[] = $file_path;
+					\BackupEase\Logger::info( 'File disappeared mid-read during backup: ' . $file_path );
+					return false;
+				}
+
 				$this->failed_files[] = $file_path;
 				\BackupEase\Logger::warning( 'Failed to read file for archive: ' . $file_path );
 				return false;

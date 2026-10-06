@@ -260,10 +260,19 @@ final class FileHandler {
 		$settings['exclusions'] = array_values( array_unique( $exclusions ) );
 
 		update_option( 'backupease_settings', $settings );
+
+		Plugin::reload_settings();
 	}
 
 	/**
 	 * Create staging directory with security files
+	 *
+	 * Safe and cheap to call when the directory is already there, which is why the
+	 * callers do exactly that rather than skipping it. Guarding the call on the
+	 * directory's existence meant a guard file that had been deleted - by a user
+	 * tidying up, by a migration tool, or by the plugin's own orphan sweep - was never
+	 * written again, leaving the directory readable over the web for good. Four stat
+	 * calls on paths that are about to be written to anyway is the cheaper mistake.
 	 *
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
@@ -274,6 +283,8 @@ final class FileHandler {
 		}
 		
 		if ( ! $fs->is_dir( Paths::get_staging_dir() ) ) {
+			wp_mkdir_p( dirname( Paths::get_staging_dir() ) );
+
 			if ( ! $fs->mkdir( Paths::get_staging_dir(), FS_CHMOD_DIR ) ) {
 				return new WP_Error(
 					'mkdir_failed',
@@ -754,9 +765,14 @@ final class FileHandler {
 			return $fs;
 		}
 		
-		$free_space = disk_free_space( Paths::get_staging_dir() );
-		
-		if ( false === $free_space ) {
+		if ( ! function_exists( 'disk_free_space' ) ) {
+			return true;
+		}
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- open_basedir restrictions make this emit a warning instead of returning false.
+		$free_space = @disk_free_space( Paths::get_staging_dir() );
+
+		if ( false === $free_space || null === $free_space ) {
 			return true;
 		}
 		

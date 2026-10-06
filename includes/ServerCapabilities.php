@@ -314,7 +314,7 @@ class ServerCapabilities {
 		}
 
 		if ( function_exists( 'shell_exec' ) ) {
-			$output = @shell_exec( 'which zstd 2>/dev/null' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$output = @shell_exec( self::binary_lookup_command( 'zstd' ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			if ( ! empty( trim( (string) $output ) ) ) {
 				return self::is_tar_binary_available();
 			}
@@ -345,11 +345,32 @@ class ServerCapabilities {
 		}
 
 		if ( function_exists( 'shell_exec' ) ) {
-			$output = @shell_exec( 'which tar 2>/dev/null' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$output = @shell_exec( self::binary_lookup_command( 'tar' ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			return ! empty( trim( (string) $output ) );
 		}
 
 		return false;
+	}
+
+	/**
+	 * Build the "is this binary on PATH" lookup for the current platform.
+	 *
+	 * `which` is POSIX-only and cmd.exe cannot redirect to /dev/null: it rejects
+	 * the whole command and prints "The system cannot find the path specified."
+	 * to stderr. During a WP-CLI background backup that stderr is the child's,
+	 * so the message lands in staging/wpcli-debug.log and reads like a failure
+	 * in a run that actually succeeded. cmd.exe answers `where` and `nul`.
+	 *
+	 * @param string $binary Binary name to look up.
+	 *
+	 * @return string Shell command whose stdout is non-empty when the binary exists.
+	 */
+	private static function binary_lookup_command( string $binary ): string {
+		if ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) ) {
+			return 'where ' . $binary . ' 2>nul';
+		}
+
+		return 'which ' . $binary . ' 2>/dev/null';
 	}
 
 	/**

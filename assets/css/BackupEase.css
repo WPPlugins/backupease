@@ -2711,6 +2711,16 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     flex-shrink: 0;
 }
 
+/* The icon-only Delete button shrink-wraps its 11px glyph, where its Run Now
+   and Edit siblings get a full text line box, so it renders a few pixels
+   shorter. align-self on the item beats the row's align-items:center, so every
+   button ends up the height of the row. Same rule as .pwp-action-group in
+   PrecisionWP.css; the toggle is deliberately left centered. */
+
+.backupease-admin-page .schedule-actions-row > .pwp-act-btn {
+    align-self: stretch;
+}
+
 .backupease-admin-page .schedule-cron-snippet {
     margin-top: 10px;
     padding-top: 10px;

@@ -504,7 +504,7 @@ class BackupHistory {
 			return [ 'count' => 0, 'size' => 0 ];
 		}
 
-		$protected        = [ '.', '..', '.htaccess', 'index.php' ];
+		$protected        = [ '.', '..', '.htaccess', 'index.php', 'web.config' ];
 		$referenced_files = self::get_referenced_files();
 
 		foreach ( $items as $item ) {

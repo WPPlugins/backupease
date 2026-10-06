@@ -1461,9 +1461,7 @@ final class RestoreEngine {
 	 * @return bool True when the lock was taken.
 	 */
 	private function acquire_step_lock(): bool {
-		if ( ! is_dir( $this->staging_dir ) ) {
-			FileHandler::get_instance()->create_staging_dir();
-		}
+		FileHandler::get_instance()->create_staging_dir();
 
 		clearstatcache( true, $this->lock_file );
 
@@ -1725,9 +1723,7 @@ final class RestoreEngine {
 	 * @return bool True on success.
 	 */
 	public function save_state( array $state ): bool {
-		if ( ! is_dir( $this->staging_dir ) ) {
-			FileHandler::get_instance()->create_staging_dir();
-		}
+		FileHandler::get_instance()->create_staging_dir();
 
 		$existing = $this->get_state();
 

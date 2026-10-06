@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.3.2
+Stable tag: 2.3.3
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -252,11 +252,24 @@ Unlock all Pro features with BackupEase Pro.
 
 == Changelog ==
 
+= 2.3.3 =
+
+- Added: Spanish translation.
+- Fixed: The Hebrew translation was included with the plugin but never used, so everything stayed in English.
+- Fixed: The plugin could stop loading if its saved settings were damaged by another tool.
+- Fixed: Your Google Drive connection details could be stored unprotected after a change to the exclusions list.
+- Fixed: The files that stop your backup folder being read over the web could go missing and were never put back. They are now checked every time the folder is used.
+- Fixed: On some hosts the backup stopped with an error the moment you started it, because the plugin was not allowed to check how much free space the server had.
+- Fixed: On any server, when the plugin's own folder inside Uploads was not there yet, it could fail to be created and the backup would not start. This affected the first backup after installing, and the first backup after updating from version 2.2.2 or older.
+- Fixed: An upload that your server stopped part way could look stuck for hours with no error, and Cancel did nothing. It now shows an error so you can try again, and Cancel always clears it.
+- Fixed: On Windows servers, the log was harder to read than it should be, showing messages that had nothing to do with your backup and sometimes missing parts of its own record.
+
 = 2.3.2 =
 
 - Fixed: The "Low" activity setting slowed the work down but not the reading and writing to disk, which is the part a shared host actually limits. A backup on "Low" now stays at 8 MB a second. It takes longer to finish, but it leaves your host's limit alone.
 - Fixed: Cancelling a backup stopped the progress bar but left the work running on the server, sometimes for another hour, and a new backup could start on top of it. Cancel now really stops it.
 - Fixed: The email notification switches in Settings could not be switched on or off.
+- Updated: Translations template.
 
 = 2.3.1 =
 

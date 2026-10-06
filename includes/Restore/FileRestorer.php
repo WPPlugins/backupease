@@ -157,8 +157,7 @@ final class FileRestorer {
 			return new WP_Error( 'zip_unreadable', __( 'The files archive for this backup could not be opened. It may be incomplete.', 'backupease' ) );
 		}
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$handle = fopen( $manifest_file, 'rb' );
+		$handle = is_readable( $manifest_file ) ? fopen( $manifest_file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 
 		if ( false === $handle ) {
 			$zip->close();
@@ -546,8 +545,7 @@ final class FileRestorer {
 			'restored' => 0,
 		];
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$handle = fopen( $manifest_file, 'rb' );
+		$handle = is_readable( $manifest_file ) ? fopen( $manifest_file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 
 		if ( false === $handle ) {
 			return $result;

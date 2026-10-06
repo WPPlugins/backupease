@@ -35,6 +35,21 @@ final class Plugin {
 	 */
 	private const UPLOAD_SLOT_TTL = 7200;
 
+	/**
+	 * How long an upload may report the same byte count before it counts as dead.
+	 *
+	 * Must exceed the slowest single chunk a live worker can take: a 120 s
+	 * request timeout over HttpRetry's five attempts plus backoff is about
+	 * 11 minutes.
+	 */
+	private const UPLOAD_STALL_SECONDS = 900;
+
+	/**
+	 * How long a cancelled upload may go on reporting 'uploading' before its
+	 * worker counts as dead. A live worker checks the flag before every chunk.
+	 */
+	private const UPLOAD_CANCEL_GRACE_SECONDS = 120;
+
 	private static ?Plugin $instance = null;
 	private static array $settings = [];
 	public static ?FileHandler $file_handler = null;
@@ -62,17 +77,8 @@ final class Plugin {
 	 * Private constructor to enforce singleton pattern
 	 */
 	private function __construct() {
-		self::$settings = get_option( 'backupease_settings', [] );
-		
-		if ( isset( self::$settings['exclusions'] ) && is_string( self::$settings['exclusions'] ) ) {
-			$decoded = json_decode( self::$settings['exclusions'], true );
-			if ( null !== $decoded && is_array( $decoded ) ) {
-				self::$settings['exclusions'] = $decoded;
-			}
-		}
-		
-		self::$settings = self::decrypt_sensitive_settings( self::$settings );
-		
+		self::reload_settings();
+
 		if ( is_admin() ) {
 			self::$file_handler = FileHandler::get_instance();
 		}
@@ -1451,9 +1457,7 @@ final class Plugin {
 			$file_handler = FileHandler::get_instance();
 			$staging_dir  = Paths::get_staging_dir();
 
-			if ( ! is_dir( $staging_dir ) ) {
-				$file_handler->create_staging_dir();
-			}
+			$file_handler->create_staging_dir();
 
 			global $wp_filesystem;
 			if ( empty( $wp_filesystem ) ) {
@@ -2154,6 +2158,32 @@ final class Plugin {
 	public static function save_settings( array $settings ): void {
 		update_option( 'backupease_settings', self::encrypt_sensitive_settings( $settings ) );
 		self::$settings = $settings;
+	}
+
+	/**
+	 * Read the settings option back into the in-memory cache.
+	 *
+	 * The cache is filled once, in the constructor, and everything else in the plugin
+	 * reads it rather than the option. A caller that has to write the option directly -
+	 * to avoid running the already-encrypted credential fields through encryption a
+	 * second time - therefore leaves every later read in that request stale, and has to
+	 * say so by calling this.
+	 *
+	 * @return void
+	 */
+	public static function reload_settings(): void {
+		$stored = get_option( 'backupease_settings', [] );
+
+		self::$settings = is_array( $stored ) ? $stored : [];
+
+		if ( isset( self::$settings['exclusions'] ) && is_string( self::$settings['exclusions'] ) ) {
+			$decoded = json_decode( self::$settings['exclusions'], true );
+			if ( null !== $decoded && is_array( $decoded ) ) {
+				self::$settings['exclusions'] = $decoded;
+			}
+		}
+
+		self::$settings = self::decrypt_sensitive_settings( self::$settings );
 	}
 	
 	/**
@@ -3929,6 +3959,57 @@ final class Plugin {
 	}
 
 	/**
+	 * Shutdown handler for the upload worker: fail an upload that never finished.
+	 *
+	 * Runs after every worker exit. The normal paths have already replaced the
+	 * 'uploading' record with a final status, so this only acts when PHP stopped
+	 * the worker part way, for example on a time limit or memory fatal. A worker
+	 * killed outright by the server never reaches shutdown; that case is caught
+	 * by the stall check in ajax_get_upload_progress().
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return void
+	 */
+	public static function fail_abandoned_upload( int $backup_id, string $provider ): void {
+		$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+		if ( ! is_array( $state ) || 'uploading' !== ( $state['status'] ?? '' ) ) {
+			return;
+		}
+
+		$last_error = error_get_last();
+		$fatal      = is_array( $last_error ) && in_array( $last_error['type'], [ E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR ], true );
+
+		Logger::error( sprintf(
+			'Upload to %s for backup #%d stopped before finishing%s',
+			$provider,
+			$backup_id,
+			$fatal ? ': ' . $last_error['message'] : ''
+		) );
+
+		self::fail_stopped_upload( $backup_id, $provider );
+	}
+
+	/**
+	 * Mark an upload whose worker is gone as failed and free its slot.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return void
+	 */
+	private static function fail_stopped_upload( int $backup_id, string $provider ): void {
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
+		set_transient( self::upload_progress_key( $backup_id, $provider ), [
+			'status' => 'error',
+			'phase'  => __( 'The upload stopped before it finished. Your server may have ended it early. Please try again.', 'backupease' ),
+		], 60 );
+		self::clear_upload_cancel_flag( $backup_id, $provider );
+		self::release_slot_and_drain( $backup_id, $provider );
+	}
+
+	/**
 	 * Maximum number of provider uploads allowed to run at the same time.
 	 *
 	 * Derived from the existing `aggressiveness` setting rather than a dedicated
@@ -4091,6 +4172,8 @@ final class Plugin {
 	 * @return void
 	 */
 	private static function release_slot_and_drain( int $backup_id, string $provider ): void {
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
+
 		$acquired = self::acquire_upload_lock();
 
 		try {
@@ -4177,6 +4260,8 @@ final class Plugin {
 		}
 
 		self::clear_upload_cancel_flag( $backup_id, $provider );
+
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
 
 		$slot_key = $backup_id . ':' . $provider;
 		$acquired = self::acquire_upload_lock();
@@ -4272,6 +4357,52 @@ final class Plugin {
 		}
 
 		$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+
+		if ( is_array( $state ) && 'uploading' === ( $state['status'] ?? '' ) && ! empty( $state['total'] ) && self::is_upload_cancelled( $backup_id, $provider ) ) {
+			$flag_age = time() - (int) filemtime( self::upload_cancel_flag_file( $backup_id, $provider ) );
+
+			if ( $flag_age > self::UPLOAD_CANCEL_GRACE_SECONDS ) {
+				Logger::warning( sprintf(
+					'Upload to %s for backup #%d did not respond to cancel within %d seconds; treating it as stopped',
+					$provider,
+					$backup_id,
+					self::UPLOAD_CANCEL_GRACE_SECONDS
+				) );
+
+				delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
+				set_transient( self::upload_progress_key( $backup_id, $provider ), [
+					'status'   => 'cancelled',
+					'progress' => 0,
+					'phase'    => __( 'Upload cancelled', 'backupease' ),
+				], 60 );
+				self::release_slot_and_drain( $backup_id, $provider );
+				$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+			}
+		}
+
+		if ( is_array( $state ) && 'uploading' === ( $state['status'] ?? '' ) && ! empty( $state['total'] ) ) {
+			$seen_key = self::upload_progress_key( $backup_id, $provider ) . '_seen';
+			$seen     = get_transient( $seen_key );
+			$uploaded = (int) ( $state['uploaded'] ?? 0 );
+
+			if ( ! is_array( $seen ) || (int) ( $seen['uploaded'] ?? -1 ) !== $uploaded ) {
+				set_transient( $seen_key, [
+					'uploaded' => $uploaded,
+					'time'     => time(),
+				], self::UPLOAD_SLOT_TTL );
+			} elseif ( time() - (int) $seen['time'] > self::UPLOAD_STALL_SECONDS ) {
+				Logger::error( sprintf(
+					'Upload to %s for backup #%d made no progress for %d minutes at %s; treating it as stopped',
+					$provider,
+					$backup_id,
+					(int) ( self::UPLOAD_STALL_SECONDS / MINUTE_IN_SECONDS ),
+					size_format( $uploaded, 2 )
+				) );
+				self::fail_stopped_upload( $backup_id, $provider );
+				$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+			}
+		}
+
 		if ( false === $state ) {
 			$state = [
 				'status'   => 'not_found',
@@ -4398,6 +4529,8 @@ final class Plugin {
 		if ( ! $backup_id || ! $provider ) {
 			die();
 		}
+
+		register_shutdown_function( [ __CLASS__, 'fail_abandoned_upload' ], $backup_id, $provider );
 
 		if ( self::is_upload_cancelled( $backup_id, $provider ) ) {
 			self::finish_cancelled_upload( $backup_id, $provider );

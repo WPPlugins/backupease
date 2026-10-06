@@ -253,7 +253,7 @@ final class BackupEngine {
 			);
 		} else {
 			$command = sprintf(
-				'cd %s && (%s %s backupease run_background --path=%s --skip-themes --allow-root > %s 2>&1 &) && echo backupease_bg_launched',
+				'cd %s && (%s %s backupease run_background --path=%s --skip-themes --allow-root >> %s 2>&1 &) && echo backupease_bg_launched',
 				escapeshellarg( $wp_root ),
 				escapeshellarg( $php_cli ),
 				escapeshellarg( $wpcli_path ),
@@ -264,13 +264,26 @@ final class BackupEngine {
 		
 		Logger::info( 'Launching WP-CLI background process' );
 		
+		$log_handle = fopen( $log_file, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+
+		if ( false === $log_handle ) {
+			$log_handle = null;
+			Logger::warning( 'WP-CLI debug log could not be opened: ' . $log_file );
+		}
+
 		$pre_log = sprintf(
 			"[%s] BackupEase: Executing command: %s\n",
 			wp_date( 'Y-m-d H:i:s' ),
 			$command
 		);
-		if ( false === file_put_contents( $log_file, $pre_log, FILE_APPEND ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-			Logger::warning( 'WP-CLI debug log write failed: ' . $log_file );
+		if ( $log_handle ) {
+			fwrite( $log_handle, $pre_log ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			fflush( $log_handle );
+		}
+
+		if ( ! $is_windows && $log_handle ) {
+			fclose( $log_handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			$log_handle = null;
 		}
 
 		if ( $is_windows ) {
@@ -279,8 +292,8 @@ final class BackupEngine {
 			if ( function_exists( 'proc_open' ) ) {
 				$descriptorspec = [
 					0 => [ 'file', 'nul', 'r' ],
-					1 => [ 'file', $log_file, 'a' ],
-					2 => [ 'file', $log_file, 'a' ],
+					1 => $log_handle ? $log_handle : [ 'file', $log_file, 'a' ],
+					2 => $log_handle ? $log_handle : [ 'file', $log_file, 'a' ],
 				];
 
 				// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open,Generic.PHP.ForbiddenFunctions.Found
@@ -300,10 +313,13 @@ final class BackupEngine {
 			wp_date( 'Y-m-d H:i:s' ),
 			( null === $exec_result ) ? 'NULL (exec failed, disabled, or unavailable)' : 'string(len=' . strlen( $exec_result ) . ')'
 		);
-		if ( false === file_put_contents( $log_file, $post_log, FILE_APPEND ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		if ( $log_handle ) {
+			fwrite( $log_handle, $post_log ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			fflush( $log_handle );
+		} elseif ( false === file_put_contents( $log_file, $post_log, FILE_APPEND ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 			Logger::warning( 'WP-CLI debug log write failed: ' . $log_file );
 		}
-		
+
 		if ( null === $exec_result && ! $is_windows && function_exists( 'proc_open' ) ) {
 			$descriptorspec = [
 				0 => [ 'pipe', 'r' ],
@@ -1824,9 +1840,7 @@ final class BackupEngine {
 	 * @return bool True on success, false on failure
 	 */
 	public function save_state( array $state ): bool {
-		if ( ! file_exists( $this->staging_dir ) ) {
-			FileHandler::get_instance()->create_staging_dir();
-		}
+		FileHandler::get_instance()->create_staging_dir();
 
 		clearstatcache( true, $this->state_file );
 		$existing = file_exists( $this->state_file ) ? $this->get_state() : null;
@@ -1886,9 +1900,7 @@ final class BackupEngine {
 			return;
 		}
 
-		if ( ! file_exists( $this->staging_dir ) ) {
-			FileHandler::get_instance()->create_staging_dir();
-		}
+		FileHandler::get_instance()->create_staging_dir();
 
 		$payload = wp_json_encode(
 			[

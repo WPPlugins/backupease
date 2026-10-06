@@ -285,8 +285,10 @@ class DatabaseDumper {
 
 		\BackupEase\Logger::info( '[WP-CLI] shell_exec completed' );
 
-		if ( ! empty( $output ) ) {
-			\BackupEase\Logger::info( '[WP-CLI] Command output: ' . trim( $output ) );
+		$reportable = self::strip_benign_output( $output );
+
+		if ( ! empty( $reportable ) ) {
+			\BackupEase\Logger::info( '[WP-CLI] Command output: ' . $reportable );
 		}
 
 		$file_exists = file_exists( $this->output_file );
@@ -507,12 +509,15 @@ class DatabaseDumper {
 			)
 		);
 
-		if ( ! empty( $output ) ) {
-			\BackupEase\Logger::info( '[WP-CLI] STDOUT: ' . trim( $output ) );
+		$reportable_output = self::strip_benign_output( $output );
+		$reportable_error  = self::strip_benign_output( $error_output );
+
+		if ( ! empty( $reportable_output ) ) {
+			\BackupEase\Logger::info( '[WP-CLI] STDOUT: ' . $reportable_output );
 		}
 
-		if ( ! empty( $error_output ) ) {
-			\BackupEase\Logger::info( '[WP-CLI] STDERR: ' . trim( $error_output ) );
+		if ( ! empty( $reportable_error ) ) {
+			\BackupEase\Logger::info( '[WP-CLI] STDERR: ' . $reportable_error );
 		}
 
 		$file_exists = file_exists( $this->output_file );
@@ -545,6 +550,62 @@ class DatabaseDumper {
 
 		\BackupEase\Logger::info( '[WP-CLI] Validating dump file' );
 		return $this->validate_dump_file( $full_output );
+	}
+
+	/**
+	 * Drop the output lines a perfectly healthy WP-CLI child writes anyway.
+	 *
+	 * Two of them are all but guaranteed on Windows and say nothing about the
+	 * dump. `wp db export` decides whether to pass `--skip-column-statistics` by
+	 * running `mysqldump --help | grep "column-statistics"` (DB_Command::export),
+	 * a pipeline cmd.exe cannot run, so every Windows export reports `'grep' is
+	 * not recognized`. And a php.ini declaring an extension the build does not
+	 * ship makes the child announce that at startup - LocalWP does exactly this
+	 * for imagick. Both were logged verbatim beside a backup that had just
+	 * succeeded, where they read as the cause of a failure that never happened.
+	 *
+	 * Only these two exact shapes are dropped. `'mysqldump' is not recognized` is
+	 * a real failure and has to survive, which is why this does not filter the
+	 * general "is not recognized" form. Every failure path in this class reports
+	 * the unfiltered output, so nothing is hidden from a run that went wrong.
+	 *
+	 * @param string $output Raw child output.
+	 *
+	 * @return string Output with the known-benign lines removed.
+	 */
+	private static function strip_benign_output( string $output ): string {
+		$lines = preg_split( '/\R/', $output );
+
+		if ( ! is_array( $lines ) ) {
+			return trim( $output );
+		}
+
+		$kept           = [];
+		$drop_next_hint = false;
+
+		foreach ( $lines as $line ) {
+			$trimmed = trim( $line );
+
+			if ( $drop_next_hint && 'operable program or batch file.' === $trimmed ) {
+				$drop_next_hint = false;
+				continue;
+			}
+
+			$drop_next_hint = false;
+
+			if ( 0 === strpos( $trimmed, "'grep' is not recognized" ) ) {
+				$drop_next_hint = true;
+				continue;
+			}
+
+			if ( preg_match( '/^(PHP )?Warning:\s+PHP Startup: Unable to load dynamic library/', $trimmed ) ) {
+				continue;
+			}
+
+			$kept[] = $line;
+		}
+
+		return trim( implode( "\n", $kept ) );
 	}
 
 	/**

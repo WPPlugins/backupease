@@ -1,58 +1,116 @@
 {
-	"name": "precisionwp/backupease",
-	"description": "Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.",
-	"type": "wordpress-plugin",
-	"version": "2.3.2",
-	"license": "GPL-2.0-or-later",
-	"authors": [
-		{
-			"name": "PrecisionWP",
-			"homepage": "https://precisionwp.net/"
-		}
-	],
-	"homepage": "https://precisionwp.net/product/backupease/",
-	"require": {
-		"php": ">=7.4",
-		"ext-openssl": "*"
-	},
-	"autoload": {
-		"psr-4": {
-			"BackupEase\\": "includes/"
-		}
-	},
-	"config": {
-		"optimize-autoloader": true
-	},
-	"scripts": {
-		"post-install-cmd": [
-			"@composer dump-autoload --optimize"
-		],
-		"post-update-cmd": [
-			"@composer dump-autoload --optimize"
-		],
-		"build": [
-			"php bin/build.php"
-		]
-	},
-	"scripts-descriptions": {
-		"build": "Packs a release archive into dist/backupease-<version>.zip."
-	},
-	"extra": {
-		"precisionwp-build": {
-			"slug": "backupease",
-			"main-file": "backupease.php",
-			"install-dependencies": false,
-			"version-sources": [
-				{
-					"type": "constant",
-					"file": "backupease.php",
-					"name": "BACKUPEASE_VERSION"
-				},
-				{
-					"type": "readme",
-					"file": "README.txt"
-				}
-			]
-		}
-	}
+    "name": "precisionwp/backupease",
+    "description": "Comprehensive WordPress backup solution with automated scheduling, multiple storage options, and easy restoration.",
+    "type": "wordpress-plugin",
+    "version": "2.3.3",
+    "license": "GPL-2.0-or-later",
+    "authors": [
+        {
+            "name": "PrecisionWP",
+            "homepage": "https://precisionwp.net/"
+        }
+    ],
+    "homepage": "https://precisionwp.net/product/backupease/",
+    "require": {
+        "php": ">=7.4",
+        "ext-openssl": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "BackupEase\\": "includes/"
+        }
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        }
+    },
+    "scripts": {
+        "post-install-cmd": [
+            "@composer dump-autoload --optimize"
+        ],
+        "post-update-cmd": [
+            "@composer dump-autoload --optimize"
+        ],
+        "build": [
+            "php bin/build.php"
+        ],
+        "lint": "phpcs --standard=./.phpcs.xml.dist",
+        "lint:fix": "phpcbf --standard=./.phpcs.xml.dist",
+        "test:integration": "phpunit -c phpunit-integration.xml.dist",
+        "test:cli": "phpunit -c phpunit-cli.xml.dist",
+        "test:plugin-check": "php bin/run-plugin-check.php",
+        "test": [
+            "@test:integration",
+            "@test:cli"
+        ],
+        "i18n": "php bin/i18n.php",
+        "i18n:check": "php bin/i18n.php --check",
+        "check": [
+            "@build",
+            "@test:plugin-check"
+        ]
+    },
+    "scripts-descriptions": {
+        "build": "Packs a release archive into dist/backupease-<version>.zip and installs the packed copy onto the LocalWP test site.",
+        "lint": "Advisory only. The ruleset wants long array syntax and the project standard wants short, so a clean run is not reachable and this is not a gate. Read your own lines, and never run lint:fix over the codebase.",
+        "test:integration": "Boots a real WordPress against the pwp_tests_backupease database and runs the integration suite. Needs the LocalWP site's MariaDB reachable; the site itself does not have to be serving.",
+        "test": "Runs the integration suite, which is the whole suite. Deliberately excludes lint, see the lint description.",
+        "test:plugin-check": "Runs `wp plugin check` against the copy `composer build` placed on the LocalWP site. Needs that site running and the Plugin Check plugin active there.",
+        "i18n": "Regenerates languages/backupease.pot from the source, merges it into every .po and compiles the .mo files that ship. It never invents a translation - the wording stays yours in Loco Translate.",
+        "i18n:check": "Writes nothing. Prints how complete each locale is and fails only when a locale listed under extra.precisionwp-i18n.gate is incomplete, or a .po has no compiled .mo. `composer build` runs this.",
+        "check": "Builds, installs onto the LocalWP site, then runs Plugin Check against it. This is the release gate."
+    },
+    "extra": {
+        "precisionwp-build": {
+            "slug": "backupease",
+            "main-file": "backupease.php",
+            "install-dependencies": false,
+            "version-sources": [
+                {
+                    "type": "constant",
+                    "file": "backupease.php",
+                    "name": "BACKUPEASE_VERSION"
+                },
+                {
+                    "type": "readme",
+                    "file": "README.txt"
+                }
+            ],
+            "local-install": [
+                "O:/tests.local/app/public/wp-content/plugins"
+            ]
+        },
+        "precisionwp-i18n": {
+            "domain": "backupease",
+            "locales": [
+                "he_IL",
+                "es_ES"
+            ],
+            "generate-from": {
+                "es_AR": "es_ES",
+                "es_CL": "es_ES",
+                "es_CO": "es_ES",
+                "es_MX": "es_ES",
+                "es_PE": "es_ES",
+                "es_VE": "es_ES"
+            },
+            "gate": [
+                "he_IL",
+                "es_ES"
+            ],
+            "bundled": true
+        },
+        "precisionwp-tests": {
+            "db-name": "pwp_tests_backupease",
+            "load-plugins": [
+                "backupease/backupease.php"
+            ],
+            "install-woocommerce": false,
+            "after-bootstrap": [
+                "tests/integration/class-backupease-testcase.php"
+            ]
+        }
+    }
 }
