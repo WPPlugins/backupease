@@ -66,6 +66,47 @@ final class FileRestorer {
 	private const TEMP_SUFFIX = '.backupease-tmp';
 
 	/**
+	 * Site root used in place of the one WordPress reports, or null.
+	 *
+	 * @var string|null
+	 */
+	private static ?string $site_root = null;
+
+	/**
+	 * Path prefixes used in place of get_skip_prefixes(), when a site root is set.
+	 *
+	 * @var string[]
+	 */
+	private static array $skip_prefixes = [];
+
+	/**
+	 * Restore into a site root given here rather than the one WordPress reports.
+	 *
+	 * Only the emergency restore page uses this. Without WordPress there is no
+	 * get_home_path(), no uploads folder lookup and no filter to build the skip list
+	 * from, so the page works both out from wp-config.php and hands them in.
+	 * ALWAYS_SKIP still applies on top of the prefixes given.
+	 *
+	 * @param string|null $site_root     Absolute site root, or null to go back to WordPress's.
+	 * @param string[]    $skip_prefixes Site-root-relative prefixes never to write to.
+	 *
+	 * @return void
+	 */
+	public static function use_site( ?string $site_root, array $skip_prefixes = [] ): void {
+		self::$site_root     = null === $site_root ? null : rtrim( wp_normalize_path( $site_root ), '/' ) . '/';
+		self::$skip_prefixes = null === $site_root ? [] : array_values( $skip_prefixes );
+	}
+
+	/**
+	 * Absolute site root, with trailing slash.
+	 *
+	 * @return string
+	 */
+	private static function get_site_root(): string {
+		return self::$site_root ?? Paths::get_site_root();
+	}
+
+	/**
 	 * Write the list of entries to restore, in the order to restore them.
 	 *
 	 * @param string $zip_file      Absolute path to the backup archive.
@@ -74,6 +115,10 @@ final class FileRestorer {
 	 * @return int|WP_Error Number of entries to restore.
 	 */
 	public static function build_manifest( string $zip_file, string $manifest_file ) {
+		if ( TarReader::is_plain_tar( $zip_file ) ) {
+			return self::build_tar_manifest( $zip_file, $manifest_file );
+		}
+
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error( 'no_zip_support', __( 'This server cannot open zip files, so file restore is not available here.', 'backupease' ) );
 		}
@@ -108,6 +153,10 @@ final class FileRestorer {
 					continue;
 				}
 
+				if ( self::is_symlink_entry( $zip, $i ) ) {
+					continue;
+				}
+
 				if ( self::is_code_path( $name ) !== $code_pass ) {
 					continue;
 				}
@@ -134,6 +183,76 @@ final class FileRestorer {
 	}
 
 	/**
+	 * Write the restore list for a plain tar archive.
+	 *
+	 * Same order and same exclusions as the zip list. Each line carries the offset and
+	 * size of the entry's data as well as its name, so the restore reads it directly.
+	 *
+	 * @param string $tar_file      Absolute path to the plain tar.
+	 * @param string $manifest_file Absolute path to write the list to.
+	 *
+	 * @return int|WP_Error Number of entries to restore.
+	 */
+	private static function build_tar_manifest( string $tar_file, string $manifest_file ) {
+		if ( ! file_exists( $tar_file ) ) {
+			return new WP_Error( 'zip_missing', __( 'The files archive for this backup could not be found.', 'backupease' ) );
+		}
+
+		$tar    = new TarReader();
+		$opened = $tar->open( $tar_file );
+
+		if ( true !== $opened ) {
+			return $opened;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$handle = fopen( $manifest_file, 'wb' );
+
+		if ( false === $handle ) {
+			$tar->close();
+
+			return new WP_Error( 'manifest_failed', __( 'The restore could not prepare its working files. Please check folder permissions.', 'backupease' ) );
+		}
+
+		$skip_prefixes = self::get_skip_prefixes();
+		$total         = 0;
+
+		foreach ( [ false, true ] as $code_pass ) {
+			$tar->rewind();
+
+			while ( null !== ( $entry = $tar->next_entry() ) ) {
+				if ( self::is_code_path( $entry['name'] ) !== $code_pass || self::should_skip( $entry['name'], $skip_prefixes ) ) {
+					continue;
+				}
+
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+				fwrite( $handle, $entry['offset'] . "\t" . $entry['size'] . "\t" . $entry['name'] . "\n" );
+				++$total;
+			}
+
+			if ( null !== $tar->get_error() ) {
+				break;
+			}
+		}
+
+		$error = $tar->get_error();
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $handle );
+		$tar->close();
+
+		if ( null !== $error ) {
+			return $error;
+		}
+
+		if ( 0 === $total ) {
+			return new WP_Error( 'zip_empty', __( 'This backup archive contains no files that can be restored.', 'backupease' ) );
+		}
+
+		return $total;
+	}
+
+	/**
 	 * Restore one time-budgeted batch of entries.
 	 *
 	 * @param string $zip_file      Absolute path to the backup archive.
@@ -151,9 +270,17 @@ final class FileRestorer {
 	 * }
 	 */
 	public static function restore_batch( string $zip_file, string $manifest_file, int $offset, string $rollback_dir, string $created_list, int $deadline ) {
-		$zip = new ZipArchive();
+		$is_tar = TarReader::is_plain_tar( $zip_file );
 
-		if ( true !== $zip->open( $zip_file ) ) {
+		if ( $is_tar ) {
+			$zip    = new TarReader();
+			$opened = $zip->open( $zip_file );
+		} else {
+			$zip    = new ZipArchive();
+			$opened = $zip->open( $zip_file );
+		}
+
+		if ( true !== $opened ) {
 			return new WP_Error( 'zip_unreadable', __( 'The files archive for this backup could not be opened. It may be incomplete.', 'backupease' ) );
 		}
 
@@ -169,7 +296,7 @@ final class FileRestorer {
 			fseek( $handle, $offset );
 		}
 
-		$site_root = Paths::get_site_root();
+		$site_root = self::get_site_root();
 		$restored  = 0;
 		$warnings  = [];
 		$position  = $offset;
@@ -179,12 +306,27 @@ final class FileRestorer {
 		while ( false !== ( $line = fgets( $handle ) ) ) {
 			$position += strlen( $line );
 			$name      = trim( $line );
+			$entry     = null;
 
 			if ( '' === $name ) {
 				continue;
 			}
 
-			$result = self::restore_entry( $zip, $name, $site_root, $rollback_dir, $created_list );
+			if ( $is_tar ) {
+				$parts = explode( "	", $name, 3 );
+
+				if ( 3 !== count( $parts ) ) {
+					continue;
+				}
+
+				$entry = [
+					'offset' => (int) $parts[0],
+					'size'   => (int) $parts[1],
+				];
+				$name  = $parts[2];
+			}
+
+			$result = self::restore_entry( $zip, $name, $site_root, $rollback_dir, $created_list, $entry );
 
 			if ( is_wp_error( $result ) ) {
 				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
@@ -231,34 +373,43 @@ final class FileRestorer {
 	 * active_plugins is read. A rename is atomic, so the target is either the old file
 	 * or the new one.
 	 *
-	 * @param ZipArchive $zip          Open archive.
-	 * @param string     $name         Entry name, relative to the site root.
-	 * @param string     $site_root    Absolute site root, with trailing slash.
-	 * @param string     $rollback_dir Folder to move replaced files into.
-	 * @param string     $created_list File recording entries that did not exist before.
+	 * @param ZipArchive|TarReader $zip          Open archive.
+	 * @param string               $name         Entry name, relative to the site root.
+	 * @param string               $site_root    Absolute site root, with trailing slash.
+	 * @param string               $rollback_dir Folder to move replaced files into.
+	 * @param string               $created_list File recording entries that did not exist before.
+	 * @param array|null           $entry        Where the entry's data sits in a tar: 'offset' and 'size'.
 	 *
 	 * @return string|WP_Error 'restored', 'skipped' or 'directory'.
 	 */
-	private static function restore_entry( ZipArchive $zip, string $name, string $site_root, string $rollback_dir, string $created_list ) {
+	private static function restore_entry( $zip, string $name, string $site_root, string $rollback_dir, string $created_list, ?array $entry = null ) {
 		$target = wp_normalize_path( $site_root . $name );
 
-		if ( 0 !== strpos( $target, wp_normalize_path( $site_root ) ) || false !== strpos( $name, '..' ) ) {
+		if ( ! self::is_safe_entry_name( $name ) || in_array( strtolower( $name ), self::ALWAYS_SKIP, true ) || 0 !== strpos( $target, wp_normalize_path( $site_root ) ) ) {
 			return 'skipped';
 		}
 
 		if ( '/' === substr( $name, -1 ) ) {
-			wp_mkdir_p( untrailingslashit( $target ) );
+			self::make_directory( untrailingslashit( $target ), $site_root, $created_list );
 
 			return 'directory';
 		}
 
 		$parent = dirname( $target );
 
-		if ( ! is_dir( $parent ) && ! wp_mkdir_p( $parent ) ) {
+		if ( ! is_dir( $parent ) && ! self::make_directory( $parent, $site_root, $created_list ) ) {
 			return 'skipped';
 		}
 
-		$stream = $zip->getStream( $name );
+		$limit  = null;
+		$stream = false;
+
+		if ( $zip instanceof TarReader ) {
+			$limit  = (int) $entry['size'];
+			$stream = $zip->open_entry( (int) $entry['offset'] );
+		} else {
+			$stream = $zip->getStream( $name );
+		}
 
 		if ( false === $stream ) {
 			return 'skipped';
@@ -270,20 +421,29 @@ final class FileRestorer {
 		$out = fopen( $temp, 'wb' );
 
 		if ( false === $out ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-			fclose( $stream );
+			if ( null === $limit ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				fclose( $stream );
+			}
 
 			return 'skipped';
 		}
 
-		$copied = stream_copy_to_stream( $stream, $out );
+		if ( null === $limit ) {
+			$copied = stream_copy_to_stream( $stream, $out );
+		} else {
+			$copied = ( 0 === $limit ) ? 0 : stream_copy_to_stream( $stream, $out, $limit );
+		}
 
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		fclose( $stream );
+		if ( null === $limit ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $stream );
+		}
+
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $out );
 
-		if ( false === $copied ) {
+		if ( false === $copied || ( null !== $limit && $copied !== $limit ) ) {
 			wp_delete_file( $temp );
 
 			return self::write_failed( $name );
@@ -307,6 +467,40 @@ final class FileRestorer {
 		}
 
 		return 'restored';
+	}
+
+	/**
+	 * Create a folder and the folders above it, writing down each one that is new.
+	 *
+	 * The undo removes the folders written down here once their files are gone, so it
+	 * does not leave empty ones behind.
+	 *
+	 * @param string $directory    Absolute path.
+	 * @param string $site_root    Absolute site root, with trailing slash.
+	 * @param string $created_list File recording entries that did not exist before.
+	 *
+	 * @return bool True when the folder exists.
+	 */
+	private static function make_directory( string $directory, string $site_root, string $created_list ): bool {
+		$root    = trailingslashit( wp_normalize_path( $site_root ) );
+		$path    = untrailingslashit( wp_normalize_path( $directory ) );
+		$missing = [];
+
+		while ( 0 === strpos( $path, $root ) && ! is_dir( $path ) ) {
+			$missing[] = $path;
+			$path      = dirname( $path );
+		}
+
+		$made = wp_mkdir_p( $directory );
+
+		foreach ( array_reverse( $missing ) as $folder ) {
+			if ( is_dir( $folder ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+				file_put_contents( $created_list, substr( $folder, strlen( $root ) ) . "/\n", FILE_APPEND );
+			}
+		}
+
+		return $made;
 	}
 
 	/**
@@ -402,8 +596,12 @@ final class FileRestorer {
 		$result   = self::roll_back_batch( $rollback_dir, $manifest_file, 0, PHP_INT_MAX );
 		$restored = (int) $result['restored'];
 
-		self::finish_roll_back( $rollback_dir, $created_list, $manifest_file );
+		self::finish_roll_back( $rollback_dir, $created_list, $manifest_file, (int) $result['failed'] > 0 );
 		Logger::info( sprintf( 'Restore: rolled back %d file(s).', $restored ) );
+
+		if ( (int) $result['failed'] > 0 ) {
+			Logger::error( sprintf( 'Restore: %d file(s) could not be put back. Their old copies are kept in %s.', (int) $result['failed'], $rollback_dir ) );
+		}
 
 		return $restored;
 	}
@@ -443,7 +641,7 @@ final class FileRestorer {
 			fseek( $handle, $offset );
 		}
 
-		$site_root = Paths::get_site_root();
+		$site_root = self::get_site_root();
 		$position  = $offset;
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fgets
@@ -536,6 +734,7 @@ final class FileRestorer {
 	 *     @type int  $offset   Byte offset reached.
 	 *     @type bool $done     Whether the end of the list was reached.
 	 *     @type int  $restored Files put back in this batch.
+	 *     @type int  $failed   Files that could not be put back in this batch.
 	 * }
 	 */
 	public static function roll_back_batch( string $rollback_dir, string $manifest_file, int $offset, int $deadline ): array {
@@ -543,6 +742,7 @@ final class FileRestorer {
 			'offset'   => $offset,
 			'done'     => true,
 			'restored' => 0,
+			'failed'   => 0,
 		];
 
 		$handle = is_readable( $manifest_file ) ? fopen( $manifest_file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
@@ -555,7 +755,7 @@ final class FileRestorer {
 			fseek( $handle, $offset );
 		}
 
-		$site_root     = Paths::get_site_root();
+		$site_root     = self::get_site_root();
 		$rollback_root = trailingslashit( wp_normalize_path( $rollback_dir ) );
 		$position      = $offset;
 
@@ -579,6 +779,8 @@ final class FileRestorer {
 
 					if ( self::put_back_file( $rollback_root . $relative, $target ) ) {
 						++$result['restored'];
+					} else {
+						++$result['failed'];
 					}
 				}
 			}
@@ -627,14 +829,19 @@ final class FileRestorer {
 	/**
 	 * Clear away everything a finished rollback no longer needs.
 	 *
-	 * @param string $rollback_dir  Folder holding the replaced files.
-	 * @param string $created_list  File recording entries that did not exist before.
-	 * @param string $manifest_file Absolute path to the entry list.
+	 * The rollback folder is the only copy of the files the restore replaced, so when
+	 * any of them could not be put back it is kept for the person to recover by hand.
+	 *
+	 * @param string $rollback_dir   Folder holding the replaced files.
+	 * @param string $created_list   File recording entries that did not exist before.
+	 * @param string $manifest_file  Absolute path to the entry list.
+	 * @param bool   $keep_rollback  True when some files could not be put back.
 	 *
 	 * @return void
 	 */
-	public static function finish_roll_back( string $rollback_dir, string $created_list, string $manifest_file ): void {
+	public static function finish_roll_back( string $rollback_dir, string $created_list, string $manifest_file, bool $keep_rollback = false ): void {
 		if ( file_exists( $created_list ) ) {
+			self::remove_created_directories( $created_list );
 			wp_delete_file( $created_list );
 		}
 
@@ -642,7 +849,64 @@ final class FileRestorer {
 			wp_delete_file( $manifest_file );
 		}
 
-		self::delete_directory( $rollback_dir );
+		if ( ! $keep_rollback ) {
+			self::delete_directory( $rollback_dir );
+		}
+	}
+
+	/**
+	 * Remove the folders the restore created, once the files in them are gone.
+	 *
+	 * The list names each folder before anything inside it, so walking it backwards
+	 * takes the deepest first. A folder that is not empty holds something put there
+	 * after the restore, and is left alone.
+	 *
+	 * @param string $created_list File recording entries that did not exist before.
+	 *
+	 * @return void
+	 */
+	private static function remove_created_directories( string $created_list ): void {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$handle = fopen( $created_list, 'rb' );
+
+		if ( false === $handle ) {
+			return;
+		}
+
+		$folders = [];
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fgets
+		while ( false !== ( $line = fgets( $handle ) ) ) {
+			$name = trim( $line );
+
+			if ( '/' === substr( $name, -1 ) && false === strpos( $name, '..' ) ) {
+				$folders[] = $name;
+			}
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $handle );
+
+		$site_root = self::get_site_root();
+
+		foreach ( array_reverse( $folders ) as $name ) {
+			$path = untrailingslashit( wp_normalize_path( $site_root . $name ) );
+
+			if ( ! is_dir( $path ) ) {
+				continue;
+			}
+
+			try {
+				$is_empty = ! ( new \FilesystemIterator( $path ) )->valid();
+			} catch ( \UnexpectedValueException $e ) {
+				continue;
+			}
+
+			if ( $is_empty ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+				rmdir( $path );
+			}
+		}
 	}
 
 	/**
@@ -699,6 +963,10 @@ final class FileRestorer {
 	 * @return string[] Site-root-relative prefixes.
 	 */
 	private static function get_skip_prefixes(): array {
+		if ( null !== self::$site_root ) {
+			return self::$skip_prefixes;
+		}
+
 		$base = Paths::get_base_dir();
 		$skip = [
 			'wp-content/plugins/backupease/',
@@ -731,26 +999,119 @@ final class FileRestorer {
 	/**
 	 * Whether an entry should be left out of the restore.
 	 *
+	 * The comparisons ignore case. Windows and macOS file systems do, so an entry
+	 * named WP-CONFIG.PHP lands on wp-config.php there.
+	 *
 	 * @param string   $name          Entry name, relative to the site root.
 	 * @param string[] $skip_prefixes Path prefixes to leave out.
 	 *
 	 * @return bool True when the entry must not be restored.
 	 */
 	private static function should_skip( string $name, array $skip_prefixes ): bool {
-		if ( in_array( $name, self::ALWAYS_SKIP, true ) ) {
+		if ( ! self::is_safe_entry_name( $name ) ) {
 			return true;
 		}
 
-		if ( false !== strpos( $name, '..' ) ) {
+		$lower = strtolower( $name );
+
+		if ( in_array( $lower, self::ALWAYS_SKIP, true ) ) {
 			return true;
 		}
 
 		foreach ( $skip_prefixes as $prefix ) {
-			if ( 0 === strpos( $name, $prefix ) ) {
+			if ( '' !== $prefix && 0 === strpos( $lower, strtolower( $prefix ) ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether an entry name can only ever mean a path inside the site root.
+	 *
+	 * An archive is not trusted just because BackupEase made it: the file sits in a
+	 * folder the web server can write to, and the emergency restore page restores
+	 * it without WordPress around it. Each rule closes a way a crafted name could
+	 * write somewhere other than where it appears to:
+	 *
+	 * - NUL ends the string early in the file system calls underneath PHP.
+	 * - A backslash is a separator on Windows, so it could hide a .. segment.
+	 * - A leading slash is an absolute path.
+	 * - An empty, . or .. segment changes which folder the rest lands in.
+	 *
+	 * Three more only mean something on Windows, so they are only applied there,
+	 * where a name that breaks them could not be written properly anyway:
+	 *
+	 * - A colon covers drive letters (C:) and NTFS streams (wp-config.php::$DATA).
+	 * - Windows drops a trailing dot or space, so "wp-config.php." is wp-config.php.
+	 * - A ~ followed by a digit can be an 8.3 short name for another file
+	 *   (WP-CON~1.PHP), which Windows resolves to the long name.
+	 *
+	 * @param string $name Entry name, relative to the site root.
+	 *
+	 * @return bool True when the name is safe to write.
+	 */
+	public static function is_safe_entry_name( string $name ): bool {
+		if ( '' === $name || false !== strpbrk( $name, "\0\\" ) || '/' === $name[0] ) {
+			return false;
+		}
+
+		if ( 1 === preg_match( '/[\x00-\x1f\x7f]/', $name ) || trim( $name ) !== $name ) {
+			return false;
+		}
+
+		$windows = '\\' === DIRECTORY_SEPARATOR;
+
+		if ( $windows && false !== strpos( $name, ':' ) ) {
+			return false;
+		}
+
+		$segments = explode( '/', '/' === substr( $name, -1 ) ? substr( $name, 0, -1 ) : $name );
+
+		foreach ( $segments as $segment ) {
+			if ( '' === $segment || '.' === $segment || '..' === $segment ) {
+				return false;
+			}
+
+			if ( ! $windows ) {
+				continue;
+			}
+
+			$last = substr( $segment, -1 );
+
+			if ( '.' === $last || ' ' === $last || 1 === preg_match( '/~\d/', $segment ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether an archive entry is a symbolic link.
+	 *
+	 * ZipArchive writes a link entry out as a plain file holding the link target, so
+	 * restoring one would not create a link, but it would put the target path where a
+	 * file was expected. Neither is ever wanted, and BackupEase does not store links.
+	 *
+	 * @param ZipArchive $zip   Open archive.
+	 * @param int        $index Entry index.
+	 *
+	 * @return bool True for a link entry.
+	 */
+	private static function is_symlink_entry( ZipArchive $zip, int $index ): bool {
+		$opsys      = 0;
+		$attributes = 0;
+
+		if ( ! $zip->getExternalAttributesIndex( $index, $opsys, $attributes ) ) {
+			return false;
+		}
+
+		if ( ZipArchive::OPSYS_UNIX !== $opsys ) {
+			return false;
+		}
+
+		return 0120000 === ( ( $attributes >> 16 ) & 0170000 );
 	}
 }

@@ -12,6 +12,8 @@ final class Features {
 
 	private ?Features\Scheduler $scheduler = null;
 	private ?Features\Exclusions $exclusions = null;
+	private ?Features\UpdatePrompt $update_prompt = null;
+	private ?Features\UpdateHold $update_hold = null;
 
 	/**
 	 * Prevents cloning of the singleton instance
@@ -60,6 +62,10 @@ final class Features {
 		$this->exclusions = Features\Exclusions::get_instance();
 
 		$this->scheduler = Features\Scheduler::get_instance();
+
+		$this->update_prompt = Features\UpdatePrompt::get_instance();
+
+		$this->update_hold = Features\UpdateHold::get_instance();
 	}
 
 	/**
@@ -78,5 +84,23 @@ final class Features {
 	 */
 	public function get_scheduler(): Features\Scheduler {
 		return $this->scheduler;
+	}
+
+	/**
+	 * Get UpdatePrompt feature instance
+	 *
+	 * @return Features\UpdatePrompt
+	 */
+	public function get_update_prompt(): Features\UpdatePrompt {
+		return $this->update_prompt;
+	}
+
+	/**
+	 * Get UpdateHold feature instance
+	 *
+	 * @return Features\UpdateHold
+	 */
+	public function get_update_hold(): Features\UpdateHold {
+		return $this->update_hold;
 	}
 }

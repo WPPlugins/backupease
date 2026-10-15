@@ -4,6 +4,7 @@ namespace BackupEase\Restore;
 use BackupEase\BackupEngine;
 use BackupEase\FileHandler;
 use BackupEase\Logger;
+use BackupEase\Msg;
 use BackupEase\Paths;
 use WP_Error;
 
@@ -32,6 +33,14 @@ defined( 'ABSPATH' ) || exit;
  * @package BackupEase
  */
 final class RestoreEngine {
+
+	/**
+	 * State fields that hold a message for the admin. The failure waiting for an undo to finish
+	 * is one of them, because it is copied into the error once the undo ends.
+	 *
+	 * @var string[]
+	 */
+	const MESSAGE_FIELDS = [ 'phase', 'error', 'message', 'undo_error', 'failure' ];
 
 	const STATE_IDLE            = 'idle';
 	const STATE_PREPARING       = 'preparing';
@@ -92,6 +101,17 @@ final class RestoreEngine {
 	 * Hours the undo data is kept before it is cleaned up automatically.
 	 */
 	const UNDO_LIFETIME_HOURS = 24;
+
+	/**
+	 * Value of the state's driver key for runs the emergency restore page drives.
+	 * Same as EmergencyRunner::DRIVER.
+	 */
+	const EMERGENCY_DRIVER = 'emergency';
+
+	/**
+	 * Seconds an emergency run may go without a step before WordPress takes it over.
+	 */
+	const EMERGENCY_STALE_AFTER = 900;
 
 	/**
 	 * Singleton instance.
@@ -184,15 +204,19 @@ final class RestoreEngine {
 		}
 
 		if ( self::MODE_VERIFY === $mode ) {
-			$include_db    = true;
-			$include_files = false;
+			$include_db    = RestorePoints::has_copy( $backup, 'db' );
+			$include_files = ! $include_db;
 		}
 
 		if ( ! $include_db && ! $include_files ) {
 			return new WP_Error( 'nothing_selected', __( 'Choose the database, the files, or both before starting a restore.', 'backupease' ) );
 		}
 
-		if ( $include_files && ! class_exists( 'ZipArchive' ) ) {
+		if ( $include_files && TarReader::is_tar_file( (string) $backup['zip_file'] ) ) {
+			if ( ! TarReader::can_read( (string) $backup['zip_file'] ) ) {
+				return new WP_Error( 'no_tar_support', __( 'This server cannot open this backup\'s archive format, so files cannot be restored here. The database can still be restored.', 'backupease' ) );
+			}
+		} elseif ( $include_files && ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error( 'no_zip_support', __( 'This server cannot open zip files, so files cannot be restored here. The database can still be restored.', 'backupease' ) );
 		}
 
@@ -209,7 +233,7 @@ final class RestoreEngine {
 			'run_id'            => $run_id,
 			'mode'              => $mode,
 			'status'            => self::STATE_PREPARING,
-			'phase'             => __( 'Getting ready', 'backupease' ),
+			'phase'             => Msg::t( static fn() => __( 'Getting ready', 'backupease' ) ),
 			'progress'          => 1,
 			'backup_id'         => $backup_id,
 			'backup_label'      => $backup['label'],
@@ -218,6 +242,8 @@ final class RestoreEngine {
 			'include_files'     => $include_files,
 			'db_file'           => '',
 			'zip_file'          => '',
+			'unpacked_file'     => '',
+			'unpack_attempts'   => 0,
 			'run_dir'           => $run_dir,
 			'manifest_file'     => $run_dir . '/files.txt',
 			'created_list'      => $run_dir . '/created.txt',
@@ -232,6 +258,7 @@ final class RestoreEngine {
 			'sql_statements'    => 0,
 			'imported_tables'   => [],
 			'restored_tables'   => [],
+			'added_tables'      => [],
 			'backup_url'        => '',
 			'current_url'       => '',
 			'backup_home'       => '',
@@ -301,8 +328,34 @@ final class RestoreEngine {
 			return $this->get_public_state( $state );
 		}
 
+		if ( self::is_emergency_run( $state ) ) {
+			if ( ! $this->is_emergency_run_abandoned( $state ) ) {
+				return $this->get_public_state( $state );
+			}
+
+			Logger::warning( 'A restore started from the emergency restore page stopped advancing. WordPress has taken it over.' );
+
+			$state['driver'] = '';
+
+			if ( self::STATE_UNDOING !== $state['status'] ) {
+				$this->save_state( $state );
+
+				return $this->fail( $state, Msg::t( static fn() => __( 'Restore cancelled. Your site was put back the way it was.', 'backupease' ) ) );
+			}
+
+			$state['self_driven']   = true;
+			$state['driver_rounds'] = 0;
+
+			if ( empty( $state['driver_key'] ) ) {
+				$state['driver_key'] = wp_generate_password( 32, false, false );
+			}
+
+			$this->save_state( $state );
+			$this->schedule_driver_watchdog();
+		}
+
 		if ( ! empty( $state['cancelled'] ) && self::STATE_UNDOING !== $state['status'] ) {
-			return $this->fail( $state, __( 'Restore cancelled. Your site was put back the way it was.', 'backupease' ) );
+			return $this->fail( $state, Msg::t( static fn() => __( 'Restore cancelled. Your site was put back the way it was.', 'backupease' ) ) );
 		}
 
 		if ( ! $this->acquire_step_lock() ) {
@@ -364,7 +417,7 @@ final class RestoreEngine {
 				return $this->step_undo( $state );
 		}
 
-		return $this->fail( $state, __( 'The restore reached a step it does not recognise and was stopped.', 'backupease' ) );
+		return $this->fail( $state, Msg::t( static fn() => __( 'The restore reached a step it does not recognise and was stopped.', 'backupease' ) ) );
 	}
 
 	/**
@@ -378,15 +431,15 @@ final class RestoreEngine {
 		$backup = RestorePoints::get( (int) $state['backup_id'] );
 
 		if ( null === $backup ) {
-			return $this->fail( $state, __( 'That backup could not be found.', 'backupease' ) );
+			return $this->fail( $state, Msg::t( static fn() => __( 'That backup could not be found.', 'backupease' ) ) );
 		}
 
-		if ( $state['include_db'] && ! $backup['db_exists'] && empty( $backup['googledrive_db_file_id'] ) ) {
-			return $this->fail( $state, __( 'The database file for this backup is not available, so the database cannot be restored.', 'backupease' ) );
+		if ( $state['include_db'] && ! RestorePoints::has_copy( $backup, 'db' ) ) {
+			return $this->fail( $state, Msg::t( static fn() => __( 'The database file for this backup is not available, so the database cannot be restored.', 'backupease' ) ) );
 		}
 
-		if ( $state['include_files'] && ! $backup['zip_exists'] && empty( $backup['googledrive_zip_file_id'] ) ) {
-			return $this->fail( $state, __( 'The files archive for this backup is not available, so the files cannot be restored.', 'backupease' ) );
+		if ( $state['include_files'] && ! RestorePoints::has_copy( $backup, 'zip' ) ) {
+			return $this->fail( $state, Msg::t( static fn() => __( 'The files archive for this backup is not available, so the files cannot be restored.', 'backupease' ) ) );
 		}
 
 		$state['db_file']  = $state['include_db'] && $backup['db_exists'] ? $backup['db_file'] : '';
@@ -395,7 +448,7 @@ final class RestoreEngine {
 		$needs_download = ( $state['include_db'] && '' === $state['db_file'] ) || ( $state['include_files'] && '' === $state['zip_file'] );
 
 		if ( $needs_download ) {
-			return $this->advance( $state, self::STATE_DOWNLOADING, __( 'Downloading the backup', 'backupease' ), 5 );
+			return $this->advance( $state, self::STATE_DOWNLOADING, Msg::t( static fn() => __( 'Downloading the backup', 'backupease' ) ), 5 );
 		}
 
 		return $this->advance_to_work( $state );
@@ -415,7 +468,7 @@ final class RestoreEngine {
 		$backup = RestorePoints::get( (int) $state['backup_id'] );
 
 		if ( null === $backup ) {
-			return $this->fail( $state, __( 'That backup could not be found.', 'backupease' ) );
+			return $this->fail( $state, Msg::t( static fn() => __( 'That backup could not be found.', 'backupease' ) ) );
 		}
 
 		if ( $state['include_db'] && '' === $state['db_file'] ) {
@@ -463,7 +516,7 @@ final class RestoreEngine {
 
 			SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['temp_prefix'] ) );
 
-			return $this->advance( $state, self::STATE_IMPORTING_DB, __( 'Reading the database backup', 'backupease' ), 15 );
+			return $this->advance( $state, self::STATE_IMPORTING_DB, Msg::t( static fn() => __( 'Reading the database backup', 'backupease' ) ), 15 );
 		}
 
 		return $this->start_file_phase( $state );
@@ -495,7 +548,7 @@ final class RestoreEngine {
 		if ( ! $result['done'] ) {
 			$total             = max( 1, (int) $state['sql_total'] );
 			$state['progress'] = 15 + (int) round( ( $state['sql_offset'] / $total ) * 40 );
-			$state['phase']    = __( 'Reading the database backup', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Reading the database backup', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $this->get_public_state( $state );
@@ -503,7 +556,7 @@ final class RestoreEngine {
 
 		Logger::info( sprintf( 'Restore: imported %d statement(s) into %d temporary table(s).', (int) $state['sql_statements'], count( $state['imported_tables'] ) ) );
 
-		return $this->advance( $state, self::STATE_CHECKING, __( 'Checking the backup', 'backupease' ), 56 );
+		return $this->advance( $state, self::STATE_CHECKING, Msg::t( static fn() => __( 'Checking the backup', 'backupease' ) ), 56 );
 	}
 
 	/**
@@ -525,16 +578,16 @@ final class RestoreEngine {
 			if ( empty( $state['imported_tables'] ) ) {
 				return $this->fail(
 					$state,
-					__( 'This backup contains no database tables, so there was nothing to restore. Nothing on your site was changed.', 'backupease' )
+					Msg::t( static fn() => __( 'This backup contains no database tables, so there was nothing to restore. Nothing on your site was changed.', 'backupease' ) )
 				);
 			}
 
 			if ( ! empty( $inspection['missing'] ) ) {
 				return $this->fail(
 					$state,
-					sprintf(
+					Msg::t(
 						/* translators: %s: comma-separated list of database table names */
-						__( 'This backup holds only some of the tables WordPress itself needs, so putting it back would leave your site with mismatched data. These are missing: %s. Nothing on your site was changed.', 'backupease' ),
+						static fn() => __( 'This backup holds only some of the tables WordPress itself needs, so putting it back would leave your site with mismatched data. These are missing: %s. Nothing on your site was changed.', 'backupease' ),
 						implode( ', ', $inspection['missing'] )
 					)
 				);
@@ -542,7 +595,7 @@ final class RestoreEngine {
 
 			return $this->fail(
 				$state,
-				__( 'The settings table in this backup is empty, so your site would not be able to load after restoring it. Nothing on your site was changed.', 'backupease' )
+				Msg::t( static fn() => __( 'The settings table in this backup is empty, so your site would not be able to load after restoring it. Nothing on your site was changed.', 'backupease' ) )
 			);
 		}
 
@@ -555,7 +608,7 @@ final class RestoreEngine {
 		];
 
 		if ( self::MODE_VERIFY === $state['mode'] ) {
-			return $this->advance( $state, self::STATE_FINALIZING, __( 'Finishing the check', 'backupease' ), 95 );
+			return $this->advance( $state, self::STATE_FINALIZING, Msg::t( static fn() => __( 'Finishing the check', 'backupease' ) ), 95 );
 		}
 
 		$backup_url   = untrailingslashit( $inspection['site_url'] );
@@ -587,9 +640,9 @@ final class RestoreEngine {
 			if ( ! $allowed ) {
 				return $this->fail(
 					$state,
-					sprintf(
+					Msg::t(
 						/* translators: 1: address the backup was taken from, 2: address of this site */
-						__( 'This backup was taken from %1$s and this site is at %2$s. Moving a backup to a different address needs BackupEase Pro 2.1 or newer, which rewrites every address stored inside the backup as it restores. Nothing on your site was changed.', 'backupease' ),
+						static fn() => __( 'This backup was taken from %1$s and this site is at %2$s. Moving a backup to a different address needs BackupEase Pro 2.1 or newer, which rewrites every address stored inside the backup as it restores. Nothing on your site was changed.', 'backupease' ),
 						$shown_backup,
 						$shown_current
 					)
@@ -603,14 +656,14 @@ final class RestoreEngine {
 			$state['url_changed']    = true;
 			$state['rewrite_cursor'] = [];
 
-			return $this->advance( $state, self::STATE_REWRITING_URLS, __( 'Updating the addresses saved in the backup', 'backupease' ), 56 );
+			return $this->advance( $state, self::STATE_REWRITING_URLS, Msg::t( static fn() => __( 'Updating the addresses saved in the backup', 'backupease' ) ), 56 );
 		}
 
 		if ( $state['include_files'] ) {
 			return $this->start_file_phase( $state );
 		}
 
-		return $this->advance( $state, self::STATE_SWAPPING, __( 'Putting the database back', 'backupease' ), 90 );
+		return $this->advance( $state, self::STATE_SWAPPING, Msg::t( static fn() => __( 'Putting the database back', 'backupease' ) ), 90 );
 	}
 
 	/**
@@ -667,7 +720,7 @@ final class RestoreEngine {
 		if ( ! is_array( $result ) ) {
 			return $this->fail(
 				$state,
-				__( 'The addresses saved in this backup could not be updated, so the restore stopped without changing anything on your site.', 'backupease' )
+				Msg::t( static fn() => __( 'The addresses saved in this backup could not be updated, so the restore stopped without changing anything on your site.', 'backupease' ) )
 			);
 		}
 
@@ -676,7 +729,7 @@ final class RestoreEngine {
 		if ( empty( $result['done'] ) ) {
 			$share             = max( 0, min( 100, (int) ( $result['progress'] ?? 0 ) ) );
 			$state['progress'] = 56 + (int) round( $share * 0.04 );
-			$state['phase']    = __( 'Updating the addresses saved in the backup', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Updating the addresses saved in the backup', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $this->get_public_state( $state );
@@ -696,7 +749,7 @@ final class RestoreEngine {
 			return $this->start_file_phase( $state );
 		}
 
-		return $this->advance( $state, self::STATE_SWAPPING, __( 'Putting the database back', 'backupease' ), 90 );
+		return $this->advance( $state, self::STATE_SWAPPING, Msg::t( static fn() => __( 'Putting the database back', 'backupease' ) ), 90 );
 	}
 
 	/**
@@ -708,17 +761,45 @@ final class RestoreEngine {
 	 */
 	private function start_file_phase( array $state ): array {
 		if ( ! $state['include_files'] ) {
-			return $this->advance( $state, self::STATE_SWAPPING, __( 'Putting the database back', 'backupease' ), 90 );
+			return $this->advance( $state, self::STATE_SWAPPING, Msg::t( static fn() => __( 'Putting the database back', 'backupease' ) ), 90 );
 		}
 
-		$total = FileRestorer::build_manifest( $state['zip_file'], $state['manifest_file'] );
+		$source = (string) $state['zip_file'];
+
+		if ( TarReader::needs_unpacking( $source ) ) {
+			$unpacked = $state['run_dir'] . '/files.tar';
+
+			if ( (int) ( $state['unpack_attempts'] ?? 0 ) >= 2 ) {
+				return $this->fail( $state, Msg::t( static fn() => __( 'The backup archive could not be unpacked in the time this server allows. Nothing on your site was changed.', 'backupease' ) ) );
+			}
+
+			$state['unpack_attempts'] = (int) ( $state['unpack_attempts'] ?? 0 ) + 1;
+			$this->save_state( $state );
+
+			$result = TarReader::unpack( $source, $unpacked );
+
+			if ( is_wp_error( $result ) ) {
+				return $this->fail( $state, $result->get_error_message() );
+			}
+
+			$state['unpacked_file'] = $unpacked;
+			$source                = $unpacked;
+		}
+
+		$total = FileRestorer::build_manifest( $source, $state['manifest_file'] );
 
 		if ( is_wp_error( $total ) ) {
 			return $this->fail( $state, $total->get_error_message() );
 		}
 
+		if ( self::MODE_VERIFY === $state['mode'] ) {
+			$state['report'] = [ 'files' => $total ];
+
+			return $this->advance( $state, self::STATE_FINALIZING, Msg::t( static fn() => __( 'Finishing the check', 'backupease' ) ), 95 );
+		}
+
 		if ( ! wp_mkdir_p( $state['rollback_dir'] ) ) {
-			return $this->fail( $state, __( 'The restore could not create the folder it needs to undo file changes, so it stopped before changing anything.', 'backupease' ) );
+			return $this->fail( $state, Msg::t( static fn() => __( 'The restore could not create the folder it needs to undo file changes, so it stopped before changing anything.', 'backupease' ) ) );
 		}
 
 		RestoreGuard::install();
@@ -727,7 +808,7 @@ final class RestoreEngine {
 		$state['files_offset'] = 0;
 		$state['files_done']   = 0;
 
-		return $this->advance( $state, self::STATE_RESTORING_FILES, __( 'Restoring your files', 'backupease' ), 60 );
+		return $this->advance( $state, self::STATE_RESTORING_FILES, Msg::t( static fn() => __( 'Restoring your files', 'backupease' ) ), 60 );
 	}
 
 	/**
@@ -742,7 +823,7 @@ final class RestoreEngine {
 		$this->save_state( $state );
 
 		$result = FileRestorer::restore_batch(
-			$state['zip_file'],
+			'' !== (string) ( $state['unpacked_file'] ?? '' ) ? $state['unpacked_file'] : $state['zip_file'],
 			$state['manifest_file'],
 			(int) $state['files_offset'],
 			$state['rollback_dir'],
@@ -764,7 +845,7 @@ final class RestoreEngine {
 		if ( ! $result['done'] ) {
 			$total             = max( 1, (int) $state['files_total'] );
 			$state['progress'] = 60 + (int) round( ( min( $state['files_done'], $total ) / $total ) * 28 );
-			$state['phase']    = __( 'Restoring your files', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Restoring your files', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $this->get_public_state( $state );
@@ -772,11 +853,16 @@ final class RestoreEngine {
 
 		Logger::info( sprintf( 'Restore: restored %d file(s).', (int) $state['files_done'] ) );
 
-		if ( ! $state['include_db'] ) {
-			return $this->advance( $state, self::STATE_FINALIZING, __( 'Finishing up', 'backupease' ), 95 );
+		if ( '' !== (string) ( $state['unpacked_file'] ?? '' ) ) {
+			wp_delete_file( $state['unpacked_file'] );
+			$state['unpacked_file'] = '';
 		}
 
-		return $this->advance( $state, self::STATE_SWAPPING, __( 'Putting the database back', 'backupease' ), 90 );
+		if ( ! $state['include_db'] ) {
+			return $this->advance( $state, self::STATE_FINALIZING, Msg::t( static fn() => __( 'Finishing up', 'backupease' ) ), 95 );
+		}
+
+		return $this->advance( $state, self::STATE_SWAPPING, Msg::t( static fn() => __( 'Putting the database back', 'backupease' ) ), 90 );
 	}
 
 	/**
@@ -799,11 +885,12 @@ final class RestoreEngine {
 		}
 
 		$state['restored_tables'] = $result['restored'];
+		$state['added_tables']    = $result['added'];
 		$state['swapped']         = true;
 
 		Logger::info( sprintf( 'Restore: swapped in %d table(s). The previous tables are kept under the %s prefix.', count( $result['restored'] ), $state['old_prefix'] ) );
 
-		return $this->advance( $state, self::STATE_FINALIZING, __( 'Finishing up', 'backupease' ), 95 );
+		return $this->advance( $state, self::STATE_FINALIZING, Msg::t( static fn() => __( 'Finishing up', 'backupease' ) ), 95 );
 	}
 
 	/**
@@ -821,7 +908,7 @@ final class RestoreEngine {
 			$this->cleanup_run_dir( $state );
 
 			$state['status']   = self::STATE_COMPLETE;
-			$state['phase']    = __( 'This backup can be restored', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'This backup can be restored', 'backupease' ) );
 			$state['progress'] = 100;
 			$this->save_state( $state );
 
@@ -850,7 +937,7 @@ final class RestoreEngine {
 		$this->schedule_undo_cleanup();
 
 		$state['status']       = self::STATE_COMPLETE;
-		$state['phase']        = __( 'Restore finished', 'backupease' );
+		$state['phase']        = Msg::t( static fn() => __( 'Restore finished', 'backupease' ) );
 		$state['progress']     = 100;
 		$state['completed_at'] = time();
 		$this->save_state( $state );
@@ -869,10 +956,14 @@ final class RestoreEngine {
 	 * @return array Public state after the failure.
 	 */
 	private function fail( array $state, string $message ): array {
+		if ( self::STATE_UNDOING === $state['status'] ) {
+			return $this->stop_undo( $state, $message );
+		}
+
 		Logger::error( 'Restore failed: ' . $message );
 
 		if ( ! empty( $state['swapped'] ) ) {
-			$undone = SqlImporter::unswap_tables( $state['restored_tables'], $state['old_prefix'] );
+			$undone = SqlImporter::unswap_tables( $state['restored_tables'], $state['old_prefix'], (array) ( $state['added_tables'] ?? [] ) );
 
 			if ( is_wp_error( $undone ) ) {
 				Logger::error( 'Restore rollback could not put the previous database back: ' . $undone->get_error_message() );
@@ -882,23 +973,70 @@ final class RestoreEngine {
 			}
 		}
 
+		SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['temp_prefix'] ) );
+
 		if ( ! empty( $state['files_started'] ) ) {
-			FileRestorer::roll_back( $state['rollback_dir'], $state['created_list'] );
-			$state['files_started'] = false;
+			return $this->roll_back_failed_run( $state, $message );
 		}
 
-		SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['temp_prefix'] ) );
 		$this->cleanup_run_dir( $state );
 
 		RestoreGuard::remove();
+		self::remove_maintenance_file( $state );
 
+		return $this->end_failed_run( $state, $message );
+	}
+
+	/**
+	 * Leave a failed run at rest with its error.
+	 *
+	 * @param array  $state   Current state.
+	 * @param string $message Message to show the user.
+	 *
+	 * @return array Public state.
+	 */
+	private function end_failed_run( array $state, string $message ): array {
 		$state['status']   = self::STATE_ERROR;
 		$state['error']    = $message;
-		$state['phase']    = __( 'Restore stopped', 'backupease' );
+		$state['phase']    = Msg::t( static fn() => __( 'Restore stopped', 'backupease' ) );
 		$state['progress'] = 100;
 		$this->save_state( $state );
 
 		return $this->get_public_state( $state );
+	}
+
+	/**
+	 * Hand a failed run whose files were already touched to the undo.
+	 *
+	 * The guard and the maintenance file stay until the undo has put the files back.
+	 *
+	 * @param array  $state   Current state.
+	 * @param string $message Message to show the user once the files are back.
+	 *
+	 * @return array Public state after the hand over.
+	 */
+	private function roll_back_failed_run( array $state, string $message ): array {
+		$state['failure']       = $message;
+		$state['undo_manifest'] = $state['run_dir'] . '/rollback.txt';
+		$state['undo_stage']    = self::UNDO_STAGE_CREATED;
+		$state['undo_offset']   = 0;
+		$state['undo_error']    = '';
+		$state['files_total']   = 0;
+		$state['files_done']    = 0;
+		$state['driver_rounds'] = 0;
+		$state['self_driven']   = true;
+
+		if ( empty( $state['driver_key'] ) ) {
+			$state['driver_key'] = wp_generate_password( 32, false, false );
+		}
+
+		wp_mkdir_p( $state['run_dir'] );
+
+		$public = $this->advance( $state, self::STATE_UNDOING, Msg::t( static fn() => __( 'Removing the files the restore added', 'backupease' ) ), 10 );
+
+		$this->schedule_driver_watchdog();
+
+		return $public;
 	}
 
 	/**
@@ -965,12 +1103,13 @@ final class RestoreEngine {
 		$state['files_done']    = 0;
 		$state['driver_rounds'] = 0;
 		$state['self_driven']   = true;
+		$state['driver']        = '';
 
 		if ( empty( $state['driver_key'] ) ) {
 			$state['driver_key'] = wp_generate_password( 32, false, false );
 		}
 
-		$public = $this->advance( $state, self::STATE_UNDOING, __( 'Putting your site back', 'backupease' ), 1 );
+		$public = $this->advance( $state, self::STATE_UNDOING, Msg::t( static fn() => __( 'Putting your site back', 'backupease' ) ), 1 );
 
 		Logger::info( 'Undo of the last restore started.' );
 
@@ -1017,7 +1156,7 @@ final class RestoreEngine {
 	 */
 	private function undo_database( array $state ): array {
 		if ( ! empty( $state['swapped'] ) ) {
-			$undone = SqlImporter::unswap_tables( $state['restored_tables'], $state['old_prefix'] );
+			$undone = SqlImporter::unswap_tables( $state['restored_tables'], $state['old_prefix'], (array) ( $state['added_tables'] ?? [] ) );
 
 			if ( is_wp_error( $undone ) ) {
 				return $this->stop_undo( $state, $undone->get_error_message() );
@@ -1034,7 +1173,7 @@ final class RestoreEngine {
 		$state['undo_stage']  = self::UNDO_STAGE_CREATED;
 		$state['undo_offset'] = 0;
 
-		return $this->advance( $state, self::STATE_UNDOING, __( 'Removing the files the restore added', 'backupease' ), 10 );
+		return $this->advance( $state, self::STATE_UNDOING, Msg::t( static fn() => __( 'Removing the files the restore added', 'backupease' ) ), 10 );
 	}
 
 	/**
@@ -1050,7 +1189,7 @@ final class RestoreEngine {
 		$state['undo_offset'] = $result['offset'];
 
 		if ( ! $result['done'] ) {
-			$state['phase'] = __( 'Removing the files the restore added', 'backupease' );
+			$state['phase'] = Msg::t( static fn() => __( 'Removing the files the restore added', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $this->get_public_state( $state );
@@ -1060,8 +1199,9 @@ final class RestoreEngine {
 		$state['undo_offset'] = 0;
 		$state['files_total'] = FileRestorer::build_rollback_manifest( $state['rollback_dir'], $state['undo_manifest'] );
 		$state['files_done']  = 0;
+		$state['undo_failed'] = 0;
 
-		return $this->advance( $state, self::STATE_UNDOING, __( 'Putting your old files back', 'backupease' ), 20 );
+		return $this->advance( $state, self::STATE_UNDOING, Msg::t( static fn() => __( 'Putting your old files back', 'backupease' ) ), 20 );
 	}
 
 	/**
@@ -1081,11 +1221,12 @@ final class RestoreEngine {
 
 		$state['undo_offset'] = $result['offset'];
 		$state['files_done'] += $result['restored'];
+		$state['undo_failed'] = (int) ( $state['undo_failed'] ?? 0 ) + (int) $result['failed'];
 
 		if ( ! $result['done'] ) {
 			$total             = max( 1, (int) $state['files_total'] );
 			$state['progress'] = 20 + (int) round( ( min( $state['files_done'], $total ) / $total ) * 75 );
-			$state['phase']    = __( 'Putting your old files back', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Putting your old files back', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $this->get_public_state( $state );
@@ -1102,20 +1243,52 @@ final class RestoreEngine {
 	 * @return array Public state after the step.
 	 */
 	private function finish_undo( array $state ): array {
+		$kept_dir = '';
+
 		if ( ! empty( $state['files_started'] ) ) {
-			FileRestorer::finish_roll_back( $state['rollback_dir'], $state['created_list'], $state['undo_manifest'] );
+			$left_behind = (int) ( $state['undo_failed'] ?? 0 );
+
+			FileRestorer::finish_roll_back( $state['rollback_dir'], $state['created_list'], $state['undo_manifest'], $left_behind > 0 );
+
+			if ( $left_behind > 0 ) {
+				$kept_dir = (string) $state['rollback_dir'];
+
+				$state['rollback_dir'] = '';
+			}
 		}
 
 		RestoreGuard::remove();
+		self::remove_maintenance_file( $state );
 
 		$this->cleanup_run_dir( $state );
+
+		if ( '' !== $kept_dir ) {
+			Logger::error( sprintf( 'Undo finished with %d file(s) that could not be put back. Their old copies are kept in %s.', $left_behind, $kept_dir ) );
+
+			$notice = Msg::t(
+				/* translators: 1: number of files, 2: folder path */
+				static fn() => __( 'Some of your old files (%1$d) could not be put back. Their copies were kept in %2$s so you can copy them over by hand.', 'backupease' ),
+				$left_behind,
+				$kept_dir
+			);
+
+			return $this->end_failed_run( $state, empty( $state['failure'] ) ? $notice : trim( $state['failure'] . ' ' . $notice ) );
+		}
+
+		if ( ! empty( $state['failure'] ) ) {
+			Logger::info( sprintf( 'Restore rolled back. %d file(s) put back.', (int) $state['files_done'] ) );
+
+			return $this->end_failed_run( $state, (string) $state['failure'] );
+		}
+
 		$this->clear_state();
+		$this->close_emergency_access( $state );
 		wp_clear_scheduled_hook( self::CLEANUP_HOOK );
 
 		Logger::info( sprintf( 'Restore undone. %d file(s) put back. The site is back to how it was before the restore.', (int) $state['files_done'] ) );
 
 		$state['status']   = self::STATE_IDLE;
-		$state['phase']    = __( 'Your site is back to how it was before the restore.', 'backupease' );
+		$state['phase']    = Msg::t( static fn() => __( 'Your site is back to how it was before the restore.', 'backupease' ) );
 		$state['progress'] = 100;
 
 		return $this->get_public_state( $state );
@@ -1134,8 +1307,15 @@ final class RestoreEngine {
 
 		RestoreGuard::remove();
 
+		if ( ! empty( $state['failure'] ) ) {
+			self::remove_maintenance_file( $state );
+			$state['undo_error'] = $message;
+
+			return $this->end_failed_run( $state, (string) $state['failure'] );
+		}
+
 		$state['status']     = self::STATE_COMPLETE;
-		$state['phase']      = __( 'Restore finished', 'backupease' );
+		$state['phase']      = Msg::t( static fn() => __( 'Restore finished', 'backupease' ) );
 		$state['progress']   = 100;
 		$state['undo_error'] = $message;
 		$this->save_state( $state );
@@ -1157,12 +1337,124 @@ final class RestoreEngine {
 			SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['old_prefix'] ?? SqlImporter::OLD_PREFIX ) );
 			FileRestorer::delete_directory( $state['rollback_dir'] ?? '' );
 			$this->cleanup_run_dir( $state );
+			$this->close_emergency_access( $state );
 		}
 
 		$this->clear_state();
 		wp_clear_scheduled_hook( self::CLEANUP_HOOK );
 
 		return [ 'message' => __( 'Restore kept. The old copy has been cleared away.', 'backupease' ) ];
+	}
+
+	/**
+	 * Forget a run that has ended and has nothing left to decide.
+	 *
+	 * The screen shows the last run until something clears it, so closing the panel without
+	 * this brings it back on the next page load. A run that is moving, a restore waiting to
+	 * be kept or undone, and a failure whose rollback did not finish are all left alone: each
+	 * of those still has something the admin needs to see.
+	 *
+	 * @return bool True when the run was cleared.
+	 */
+	public function dismiss(): bool {
+		$state = $this->get_state();
+
+		if ( ! is_array( $state ) ) {
+			return true;
+		}
+
+		if ( self::STATE_ERROR === $state['status'] ) {
+			if ( '' !== (string) ( $state['undo_error'] ?? '' ) ) {
+				return false;
+			}
+		} elseif ( self::STATE_COMPLETE !== $state['status'] || ! empty( $this->get_public_state( $state )['can_undo'] ) ) {
+			return false;
+		}
+
+		$this->cleanup_run_dir( $state );
+		$this->clear_state();
+
+		return true;
+	}
+
+	/**
+	 * Give a restore finished from the emergency page the same one day undo window
+	 * a restore from WordPress has.
+	 *
+	 * The emergency page cannot schedule anything, so the first admin page load after
+	 * it finishes does. Runs on admin_init.
+	 *
+	 * @return void
+	 */
+	public function adopt_emergency_restore(): void {
+		$state = $this->get_state();
+
+		if ( ! is_array( $state ) || self::STATE_COMPLETE !== $state['status'] || ! self::is_emergency_run( $state ) || wp_next_scheduled( self::CLEANUP_HOOK ) ) {
+			return;
+		}
+
+		$completed = (int) ( $state['completed_at'] ?? time() );
+
+		wp_schedule_single_event( max( time() + MINUTE_IN_SECONDS, $completed + ( self::UNDO_LIFETIME_HOURS * HOUR_IN_SECONDS ) ), self::CLEANUP_HOOK );
+	}
+
+	/**
+	 * Whether the emergency restore page started this run.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return bool
+	 */
+	private static function is_emergency_run( array $state ): bool {
+		return self::EMERGENCY_DRIVER === ( $state['driver'] ?? '' );
+	}
+
+	/**
+	 * Whether the emergency restore page stopped driving a run partway through.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return bool
+	 */
+	private function is_emergency_run_abandoned( array $state ): bool {
+		$last = (int) ( $state['last_updated_at'] ?? 0 );
+
+		return $last > 0 && ( time() - $last ) > self::EMERGENCY_STALE_AFTER;
+	}
+
+	/**
+	 * Close the emergency link once the run it was made for is decided.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return void
+	 */
+	private function close_emergency_access( array $state ): void {
+		if ( self::is_emergency_run( $state ) ) {
+			( new EmergencyAccess( $this->staging_dir ) )->delete();
+			Logger::info( 'The emergency restore link was closed, because the restore it was used for is decided.' );
+		}
+	}
+
+	/**
+	 * Take the site out of the maintenance mode the emergency page put it in.
+	 *
+	 * Only ever the .maintenance file in the WordPress folder, whatever the state says.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return void
+	 */
+	private static function remove_maintenance_file( array $state ): void {
+		if ( empty( $state['maintenance_file'] ) ) {
+			return;
+		}
+
+		$file = wp_normalize_path( ABSPATH . '.maintenance' );
+
+		if ( wp_normalize_path( (string) $state['maintenance_file'] ) === $file && file_exists( $file ) ) {
+			wp_delete_file( $file );
+		}
 	}
 
 	/**
@@ -1197,6 +1489,12 @@ final class RestoreEngine {
 			];
 		}
 
+		if ( self::is_emergency_run( $state ) && ! in_array( $state['status'], [ self::STATE_IDLE, self::STATE_COMPLETE, self::STATE_ERROR ], true ) && $this->is_emergency_run_abandoned( $state ) ) {
+			$result = $this->process_step();
+
+			return is_array( $result ) ? $result : $this->get_public_state( $state );
+		}
+
 		if ( $this->is_stalled( $state ) ) {
 			$this->spawn_driver( $state );
 		}
@@ -1212,7 +1510,7 @@ final class RestoreEngine {
 	 * @return bool True when the run has not advanced recently.
 	 */
 	private function is_stalled( array $state ): bool {
-		if ( in_array( $state['status'], [ self::STATE_IDLE, self::STATE_COMPLETE, self::STATE_ERROR ], true ) ) {
+		if ( in_array( $state['status'], [ self::STATE_IDLE, self::STATE_COMPLETE, self::STATE_ERROR ], true ) || self::is_emergency_run( $state ) ) {
 			return false;
 		}
 
@@ -1248,6 +1546,8 @@ final class RestoreEngine {
 	 * @return array Public state.
 	 */
 	private function get_public_state( array $state ): array {
+		$state = Msg::localize( $state, self::MESSAGE_FIELDS );
+
 		return [
 			'status'       => $state['status'],
 			'mode'         => $state['mode'],
@@ -1311,7 +1611,7 @@ final class RestoreEngine {
 	}
 
 	/**
-	 * Make sure BackupEase is still active after the restored options are in place.
+	 * Make sure BackupEase is still active, and first, after the restored options are in place.
 	 *
 	 * Without this, restoring a backup taken before BackupEase was installed would
 	 * deactivate the plugin in the middle of its own restore.
@@ -1338,6 +1638,13 @@ final class RestoreEngine {
 				$active[] = $plugin;
 				$changed  = true;
 			}
+		}
+
+		$ordered = RecoveryEmail::load_first( $active );
+
+		if ( $ordered !== $active ) {
+			$active  = $ordered;
+			$changed = true;
 		}
 
 		if ( $changed ) {
@@ -1428,9 +1735,10 @@ final class RestoreEngine {
 	private function clear_previous_run(): void {
 		$state = $this->get_state();
 
+		SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['temp_prefix'] ?? SqlImporter::TEMP_PREFIX ) );
+		SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['old_prefix'] ?? SqlImporter::OLD_PREFIX ) );
+
 		if ( is_array( $state ) ) {
-			SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['temp_prefix'] ?? SqlImporter::TEMP_PREFIX ) );
-			SqlImporter::drop_tables( SqlImporter::list_tables_with_prefix( $state['old_prefix'] ?? SqlImporter::OLD_PREFIX ) );
 			FileRestorer::delete_directory( $state['rollback_dir'] ?? '' );
 			$this->cleanup_run_dir( $state );
 		}
@@ -1531,7 +1839,8 @@ final class RestoreEngine {
 			[
 				'blocking'  => false,
 				'timeout'   => 0.01,
-				'sslverify' => false,
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core filter, consumed here; matches spawn_cron() pattern.
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
 				'body'      => [
 					'action'     => self::DRIVER_ACTION,
 					'driver_key' => $state['driver_key'],
@@ -1623,7 +1932,7 @@ final class RestoreEngine {
 		$rounds = (int) ( $state['driver_rounds'] ?? 0 );
 
 		if ( $rounds >= self::DRIVER_MAX_ROUNDS ) {
-			$this->fail( $state, __( 'The restore stopped making progress and was given up on. Your site was put back the way it was.', 'backupease' ) );
+			$this->fail( $state, Msg::t( static fn() => __( 'The restore stopped making progress and was given up on. Your site was put back the way it was.', 'backupease' ) ) );
 
 			return;
 		}
@@ -1732,6 +2041,8 @@ final class RestoreEngine {
 		}
 
 		$state['last_updated_at'] = time();
+
+		$state = Msg::attach( $state, self::MESSAGE_FIELDS );
 
 		$json = wp_json_encode( $state );
 

@@ -12,6 +12,12 @@ defined( 'ABSPATH' ) || exit;
  * Handles staging directory, disk operations, and file cleanup
  */
 final class FileHandler {
+	/**
+	 * Single cron event, one per download link, that removes the link an hour after it is made.
+	 * The argument is the link's token.
+	 */
+	public const EXPIRE_LINK_HOOK = 'backupease_expire_download_link';
+
 	private static ?FileHandler $instance = null;
 	private ?WP_Filesystem_Base $filesystem = null;
 	
@@ -449,7 +455,7 @@ final class FileHandler {
 			);
 		}
 
-		set_transient( 'backupease_dl_' . $token, $link_path, HOUR_IN_SECONDS );
+		wp_schedule_single_event( time() + HOUR_IN_SECONDS + MINUTE_IN_SECONDS, self::EXPIRE_LINK_HOOK, [ $token ] );
 
 		return Paths::get_downloads_url() . '/' . $token . '/' . $basename;
 	}
@@ -482,7 +488,7 @@ final class FileHandler {
 
 			$candidate = Paths::get_downloads_dir() . '/' . $item . '/' . $basename;
 			if ( is_file( $candidate ) ) {
-				$age = $now - (int) @filemtime( $candidate ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$age = $now - (int) @filemtime( Paths::get_downloads_dir() . '/' . $item ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
 				if ( $age < $max_age ) {
 					return Paths::get_downloads_url() . '/' . $item . '/' . $basename;
@@ -540,6 +546,80 @@ final class FileHandler {
 		}
 	}
 	
+	/**
+	 * Remove one download link folder and the link inside it.
+	 *
+	 * @param string $link_dir Absolute path of a token folder inside the downloads directory.
+	 *
+	 * @return void
+	 */
+	private function remove_link_dir( string $link_dir ): void {
+		foreach ( (array) @scandir( $link_dir ) as $inner ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( '.' !== $inner && '..' !== $inner ) {
+				@unlink( $link_dir . '/' . $inner ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.unlink_unlink
+			}
+		}
+
+		@rmdir( $link_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+	}
+
+	/**
+	 * Cron callback: remove the download link with the given token, then sweep any other expired ones.
+	 *
+	 * @param string $token Token of the link, as returned in its URL.
+	 *
+	 * @return void
+	 */
+	public function expire_download_link( $token = '' ): void {
+		if ( is_string( $token ) && 1 === preg_match( '/^[A-Za-z0-9]{32}$/', $token ) ) {
+			$link_dir = Paths::get_downloads_dir() . '/' . $token;
+
+			if ( is_dir( $link_dir ) ) {
+				$this->remove_link_dir( $link_dir );
+			}
+		}
+
+		$this->cleanup_download_links();
+	}
+
+	/**
+	 * Remove every download link that points at a backup file.
+	 *
+	 * A link is a hard link, so it keeps serving the file after the backup itself is
+	 * deleted. Links are matched by file name, which carries the backup's timestamp.
+	 *
+	 * @param string $file_path Absolute path of the backup file being deleted.
+	 *
+	 * @return void
+	 */
+	public function remove_download_links_for_file( string $file_path ): void {
+		$downloads_dir = Paths::get_downloads_dir();
+
+		if ( '' === $file_path || ! is_dir( $downloads_dir ) ) {
+			return;
+		}
+
+		$items = @scandir( $downloads_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( ! is_array( $items ) ) {
+			return;
+		}
+
+		$basename = basename( $file_path );
+
+		foreach ( $items as $item ) {
+			if ( in_array( $item, [ '.', '..', 'index.php', '.htaccess' ], true ) ) {
+				continue;
+			}
+
+			$link_dir = $downloads_dir . '/' . $item;
+			$link     = $link_dir . '/' . $basename;
+
+			if ( is_dir( $link_dir ) && ( is_file( $link ) || is_link( $link ) ) ) {
+				$this->remove_link_dir( $link_dir );
+			}
+		}
+	}
+
 	/**
 	 * Clean up downloads directory.
 	 *
@@ -820,7 +900,7 @@ final class FileHandler {
 		foreach ( $list as $item ) {
 			$item_path = trailingslashit( Paths::get_staging_dir() ) . $item['name'];
 			
-			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php', 'web.config' ], true ) ) {
+			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME ], true ) ) {
 				continue;
 			}
 			
@@ -934,11 +1014,13 @@ final class FileHandler {
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
 	public function delete_file( string $file_path ) {
+		$this->remove_download_links_for_file( $file_path );
+
 		$fs = $this->get_filesystem();
 		if ( is_wp_error( $fs ) ) {
 			return $fs;
 		}
-		
+
 		if ( ! $fs->exists( $file_path ) ) {
 			return true;
 		}

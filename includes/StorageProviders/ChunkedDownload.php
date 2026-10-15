@@ -2,6 +2,7 @@
 namespace BackupEase\StorageProviders;
 
 use WP_Error;
+use BackupEase\Msg;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -37,7 +38,7 @@ trait ChunkedDownload {
 		if ( false === $handle ) {
 			return new WP_Error(
 				'file_open_failed',
-				__( 'The downloaded backup could not be written. Please check folder permissions.', 'backupease' )
+				Msg::t( static fn() => __( 'The downloaded backup could not be written. Please check folder permissions.', 'backupease' ) )
 			);
 		}
 
@@ -49,7 +50,7 @@ trait ChunkedDownload {
 		if ( false === $written || $written < $length ) {
 			return new WP_Error(
 				'write_failed',
-				__( 'The downloaded backup could not be written in full. The server may be out of disk space.', 'backupease' )
+				Msg::t( static fn() => __( 'The downloaded backup could not be written in full. The server may be out of disk space.', 'backupease' ) )
 			);
 		}
 

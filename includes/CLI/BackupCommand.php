@@ -3,10 +3,12 @@ namespace BackupEase\CLI;
 
 use WP_CLI;
 use BackupEase\BackupEngine;
+use BackupEase\Msg;
 use BackupEase\Paths;
 use BackupEase\Backup\DatabaseDumper;
 use BackupEase\Backup\ArchiveBuilder;
 use BackupEase\Features\Scheduler;
+use BackupEase\Restore\EmergencyLink;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -61,11 +63,23 @@ class BackupCommand {
 			$schedule = Scheduler::get_instance()->get_schedule( $schedule_id );
 
 			if ( null === $schedule ) {
-				WP_CLI::error( sprintf( 'Schedule "%s" not found in backupease_schedules.', $schedule_id ) );
+				WP_CLI::error(
+					sprintf(
+						/* translators: %s: schedule ID */
+						__( 'Schedule "%s" not found in backupease_schedules.', 'backupease' ),
+						$schedule_id
+					)
+				);
 			}
 
 			if ( empty( $schedule['enabled'] ) ) {
-				WP_CLI::error( sprintf( 'Schedule "%s" is disabled - enable it first or omit --schedule to run an ad-hoc backup.', $schedule['name'] ?? $schedule_id ) );
+				WP_CLI::error(
+					sprintf(
+						/* translators: %s: schedule name */
+						__( 'Schedule "%s" is disabled - enable it first or omit --schedule to run an ad-hoc backup.', 'backupease' ),
+						$schedule['name'] ?? $schedule_id
+					)
+				);
 			}
 
 			$include_db           = ! empty( $schedule['include_db'] );
@@ -73,7 +87,13 @@ class BackupCommand {
 			$storage_destinations = ! empty( $schedule['storage_destinations'] ) ? (array) $schedule['storage_destinations'] : [ 'local' ];
 
 			if ( ! $include_db && ! $include_files ) {
-				WP_CLI::error( sprintf( 'Schedule "%s" has neither database nor files selected - nothing to back up.', $schedule['name'] ?? $schedule_id ) );
+				WP_CLI::error(
+					sprintf(
+						/* translators: %s: schedule name */
+						__( 'Schedule "%s" has neither database nor files selected - nothing to back up.', 'backupease' ),
+						$schedule['name'] ?? $schedule_id
+					)
+				);
 			}
 
 			$trigger = 'scheduled';
@@ -83,13 +103,20 @@ class BackupCommand {
 				'schedule_id'     => $schedule_id,
 			];
 
-			WP_CLI::log( sprintf( 'BackupEase: Starting scheduled backup "%s" (id %s)...', $schedule['name'] ?? $schedule_id, $schedule_id ) );
+			WP_CLI::log(
+				sprintf(
+					/* translators: 1: schedule name, 2: schedule ID */
+					__( 'BackupEase: Starting scheduled backup "%1$s" (id %2$s)...', 'backupease' ),
+					$schedule['name'] ?? $schedule_id,
+					$schedule_id
+				)
+			);
 		} else {
 			$database_only = isset( $assoc_args['database-only'] );
 			$files_only    = isset( $assoc_args['files-only'] );
 			$storage       = $assoc_args['storage'] ?? 'local';
 
-			WP_CLI::log( 'BackupEase: Starting backup process...' );
+			WP_CLI::log( __( 'BackupEase: Starting backup process...', 'backupease' ) );
 
 			$include_db    = ! $files_only;
 			$include_files = ! $database_only;
@@ -112,7 +139,7 @@ class BackupCommand {
 			WP_CLI::error( $result->get_error_message() );
 		}
 
-		WP_CLI::log( 'Backup initiated successfully.' );
+		WP_CLI::log( __( 'Backup initiated successfully.', 'backupease' ) );
 
 		$max_iterations = 1000;
 		$iteration      = 0;
@@ -123,7 +150,7 @@ class BackupCommand {
 			$status = $engine->get_backup_status();
 
 			if ( ! $status ) {
-				WP_CLI::error( 'Failed to get backup status' );
+				WP_CLI::error( __( 'Failed to get backup status', 'backupease' ) );
 			}
 
 			$progress_bar = str_repeat( '=', (int) ( $status['progress'] / 2 ) );
@@ -139,20 +166,38 @@ class BackupCommand {
 			);
 
 			if ( 'complete' === $status['status'] ) {
-				WP_CLI::success( 'Backup completed successfully!' );
-				WP_CLI::log( sprintf( 'Database file: %s', $status['db_file'] ?? 'N/A' ) );
-				WP_CLI::log( sprintf( 'Archive file: %s', $status['zip_file'] ?? 'N/A' ) );
+				WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
+				WP_CLI::log(
+					sprintf(
+						/* translators: %s: file path */
+						__( 'Database file: %s', 'backupease' ),
+						$status['db_file'] ?? __( 'N/A', 'backupease' )
+					)
+				);
+				WP_CLI::log(
+					sprintf(
+						/* translators: %s: file path */
+						__( 'Archive file: %s', 'backupease' ),
+						$status['zip_file'] ?? __( 'N/A', 'backupease' )
+					)
+				);
 				return;
 			}
 
 			if ( 'error' === $status['status'] ) {
-				WP_CLI::error( sprintf( 'Backup failed: %s', $status['error'] ?? 'Unknown error' ) );
+				WP_CLI::error(
+					sprintf(
+						/* translators: %s: error message */
+						__( 'Backup failed: %s', 'backupease' ),
+						$status['error'] ?? __( 'Unknown error', 'backupease' )
+					)
+				);
 			}
 
 			$iteration++;
 		}
 
-		WP_CLI::error( 'Backup timeout - maximum iterations reached' );
+		WP_CLI::error( __( 'Backup timeout - maximum iterations reached', 'backupease' ) );
 	}
 
 	/**
@@ -164,7 +209,7 @@ class BackupCommand {
 	private function check_cancellation( $engine ) {
 		$state = $engine->get_state();
 		if ( $state && ( $state['cancelled'] ?? false ) ) {
-			throw new \Exception( 'Backup cancelled by user' );
+			throw new \Exception( BackupEngine::cancel_message() );
 		}
 	}
 
@@ -173,7 +218,7 @@ class BackupCommand {
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     wp backupease run-background
+	 *     wp backupease run_background
 	 *
 	 * @when after_wp_load
 	 */
@@ -182,7 +227,7 @@ class BackupCommand {
 		$state  = $engine->get_state();
 
 		if ( ! $state ) {
-			WP_CLI::error( 'No active backup state found' );
+			WP_CLI::error( __( 'No active backup state found', 'backupease' ) );
 		}
 
 		try {
@@ -193,12 +238,12 @@ class BackupCommand {
 				$this->check_cancellation( $engine );
 
 				$state['status']   = BackupEngine::STATE_DUMPING_DB;
-				$state['phase']    = 'Dumping database...';
+				$state['phase']    = Msg::t( static fn() => __( 'Dumping database...', 'backupease' ) );
 				$state['progress'] = 5;
 				$engine->save_state( $state );
 
 				$dumper  = new DatabaseDumper();
-				$db_file = Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+				$db_file = Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.sql';
 				
 				$state['dumping'] = true;
 				$engine->save_state( $state );
@@ -212,7 +257,7 @@ class BackupCommand {
 				}
 
 				if ( $dumper->used_php_fallback() ) {
-					$state['phase']              = 'Dumping database (PHP fallback)...';
+					$state['phase']              = Msg::t( static fn() => __( 'Dumping database (PHP fallback)...', 'backupease' ) );
 					$state['db_tables_total']    = $dumper->get_table_count();
 					$state['db_tables_excluded'] = $dumper->get_excluded_applied();
 					$state['db_tables_done']     = 0;
@@ -229,7 +274,7 @@ class BackupCommand {
 
 						if ( isset( $chunk_result['progress'] ) ) {
 							$state['progress']        = 5 + (int) ( $chunk_result['progress'] * 0.3 );
-							$state['phase']           = $chunk_result['message'] ?? 'Exporting database…';
+							$state['phase']           = $chunk_result['message'] ?? Msg::t( static fn() => __( 'Exporting database…', 'backupease' ) );
 							if ( isset( $chunk_result['tables_done'] ) ) {
 								$state['db_tables_done'] = (int) $chunk_result['tables_done'] + 1;
 							}
@@ -257,19 +302,20 @@ class BackupCommand {
 			if ( $include_files ) {
 				$state = $engine->get_state();
 				if ( $state && ( $state['cancelled'] ?? false ) ) {
-					throw new \Exception( 'Backup cancelled by user' );
+					throw new \Exception( BackupEngine::cancel_message() );
 				}
 
 				$state['status']   = BackupEngine::STATE_ZIPPING;
-				$state['phase']    = 'Creating files archive...';
+				$state['phase']    = Msg::t( static fn() => __( 'Creating files archive...', 'backupease' ) );
 				$state['progress'] = 35;
 				$engine->save_state( $state );
 
 				$settings = \BackupEase\Plugin::get_settings();
 				$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
 
-				$builder  = new ArchiveBuilder();
-				$zip_file = Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
+				/** @var \BackupEase\Backup\CompressionInterface $builder */
+				$builder  = apply_filters( 'backupease_make_archive_builder', new ArchiveBuilder(), $settings );
+				$zip_file = Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.' . $builder->get_archive_extension();
 				
 				$state['zip_file']        = $zip_file;
 				$state['last_updated_at'] = time();
@@ -288,7 +334,7 @@ class BackupCommand {
 					while ( true ) {
 						$state = $engine->get_state();
 						if ( $state && ( $state['cancelled'] ?? false ) ) {
-							throw new \Exception( 'Backup cancelled by user' );
+							throw new \Exception( BackupEngine::cancel_message() );
 						}
 
 						$chunk_result = $builder->process_chunk();
@@ -298,7 +344,7 @@ class BackupCommand {
 						}
 
 						$state['progress']        = 35 + ( $chunk_result['progress'] * 0.4 );
-						$state['phase']           = $chunk_result['message'] ?? 'Creating archive...';
+						$state['phase']           = $chunk_result['message'] ?? Msg::t( static fn() => __( 'Creating archive...', 'backupease' ) );
 						$state['files_total']     = (int) ( $chunk_result['files_total'] ?? ( $state['files_total'] ?? 0 ) );
 						$state['files_done']      = min( (int) ( $chunk_result['files_processed'] ?? 0 ), (int) ( $chunk_result['files_total'] ?? 0 ) );
 						$state['last_updated_at'] = time();
@@ -321,11 +367,11 @@ class BackupCommand {
 
 			$state = $engine->get_state();
 			if ( $state && ( $state['cancelled'] ?? false ) ) {
-				throw new \Exception( 'Backup cancelled by user' );
+				throw new \Exception( BackupEngine::cancel_message() );
 			}
 
 			$state['status']  = BackupEngine::STATE_UPLOADING;
-			$state['phase']   = 'Starting uploads...';
+			$state['phase']   = Msg::t( static fn() => __( 'Starting uploads...', 'backupease' ) );
 			$state['progress'] = 75;
 			$engine->save_state( $state );
 
@@ -336,7 +382,7 @@ class BackupCommand {
 			foreach ( $storage_destinations as $destination ) {
 				if ( 'local' === $destination ) {
 					$uploads_complete[] = 'local';
-					$state['phase']    = 'Uploaded to local storage';
+					$state['phase']    = Msg::t( static fn() => __( 'Uploaded to local storage', 'backupease' ) );
 					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 					$state['uploads_complete'] = $uploads_complete;
 					$engine->save_state( $state );
@@ -344,7 +390,7 @@ class BackupCommand {
 				}
 
 				if ( 'googledrive' === $destination ) {
-					$state['phase']    = 'Uploading to Google Drive...';
+					$state['phase']    = Msg::t( static fn() => __( 'Uploading to Google Drive...', 'backupease' ) );
 					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 					$engine->save_state( $state );
 
@@ -368,11 +414,15 @@ class BackupCommand {
 					\BackupEase\Logger::info( '[WP-CLI] Attempting Google Drive authentication' );
 					$auth_result = $drive->authenticate( $credentials );
 					if ( is_wp_error( $auth_result ) ) {
-						$auth_error_msg = 'Google Drive authentication failed: ' . $auth_result->get_error_message();
+						$auth_error_msg = Msg::t(
+							/* translators: %s: error message */
+							static fn() => __( 'Google Drive authentication failed: %s', 'backupease' ),
+							$auth_result->get_error_message()
+						);
 						\BackupEase\Logger::error( $auth_error_msg );
 						\BackupEase\Plugin::record_google_drive_auth_error( $auth_error_msg );
 						$failed_destinations[] = 'googledrive';
-						$state['phase'] = 'Google Drive upload failed';
+						$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
 						$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 						$engine->save_state( $state );
 						continue;
@@ -388,7 +438,7 @@ class BackupCommand {
 							$err = 'Database file does not exist: ' . $db_file_name;
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = 'Google Drive upload failed';
+							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
 							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 							$engine->save_state( $state );
 							continue;
@@ -399,7 +449,7 @@ class BackupCommand {
 							$err = 'Failed to upload database to Google Drive: ' . $result->get_error_message();
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = 'Google Drive upload failed';
+							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
 							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 							$engine->save_state( $state );
 							continue;
@@ -422,7 +472,7 @@ class BackupCommand {
 							$err = 'Archive file does not exist: ' . $zip_file_name;
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = 'Google Drive upload failed';
+							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
 							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 							$engine->save_state( $state );
 							continue;
@@ -433,7 +483,7 @@ class BackupCommand {
 							$err = 'Failed to upload archive to Google Drive: ' . $result->get_error_message();
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = 'Google Drive upload failed';
+							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
 							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 							$engine->save_state( $state );
 							continue;
@@ -447,7 +497,7 @@ class BackupCommand {
 					}
 
 					$uploads_complete[] = 'googledrive';
-					$state['phase']    = 'Uploaded to Google Drive';
+					$state['phase']    = Msg::t( static fn() => __( 'Uploaded to Google Drive', 'backupease' ) );
 					$state['progress'] = 90 + ( count( $uploads_complete ) * 10 / count( $storage_destinations ) );
 					$state['uploads_complete'] = $uploads_complete;
 					$engine->save_state( $state );
@@ -457,7 +507,7 @@ class BackupCommand {
 					/* translators: %s: storage destination name */
 					\BackupEase\Logger::info( sprintf( __( 'Uploading backup to %s...', 'backupease' ), $label ) );
 					/* translators: %s: storage destination name */
-					$state['phase']    = sprintf( __( 'Uploading to %s...', 'backupease' ), $label );
+					$state['phase']    = Msg::t( static fn() => __( 'Uploading to %s...', 'backupease' ), $label );
 					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
 					$engine->save_state( $state );
 
@@ -491,7 +541,7 @@ class BackupCommand {
 						\BackupEase\Logger::info( sprintf( __( 'Uploaded to %s', 'backupease' ), $label ) );
 						$uploads_complete[] = $destination;
 						/* translators: %s: storage destination name */
-						$state['phase']            = sprintf( __( 'Uploaded to %s', 'backupease' ), $label );
+						$state['phase']            = Msg::t( static fn() => __( 'Uploaded to %s', 'backupease' ), $label );
 						$state['progress']         = 90 + ( count( $uploads_complete ) * 10 / count( $storage_destinations ) );
 						$state['uploads_complete'] = $uploads_complete;
 						$engine->save_state( $state );
@@ -503,11 +553,11 @@ class BackupCommand {
 							   ( ! empty( $state['zip_file'] ) && file_exists( $state['zip_file'] ) );
 
 			if ( empty( $uploads_complete ) && ! $has_local_files ) {
-				throw new \Exception( 'Backup failed: no storage providers succeeded and no local files' );
+				throw new \Exception( Msg::t( static fn() => __( 'Backup failed: no storage providers succeeded and no local files', 'backupease' ) ) );
 			}
 
 			$state['status']     = 'complete';
-			$state['phase']      = 'Backup completed successfully';
+			$state['phase']      = Msg::t( static fn() => __( 'Backup completed successfully', 'backupease' ) );
 			$state['progress']   = 100;
 			$state['files_done'] = $state['files_total'] ?? 0;
 			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -555,6 +605,7 @@ class BackupCommand {
 							'method'                    => 'wpcli',
 							'trigger'                   => $state['trigger'] ?? 'manual',
 							'label'                     => $state['label'] ?? '',
+							'schedule_id'               => $state['schedule_id'] ?? '',
 							'db_file'                   => $state['db_file'] ?? '',
 							'zip_file'                  => $state['zip_file'] ?? '',
 							'include_db'                => (bool) ( $state['include_db'] ?? true ),
@@ -596,17 +647,17 @@ class BackupCommand {
 
 			if ( ! empty( $backup_id ) ) {
 				\BackupEase\Logger::info( 'Backup completed successfully' );
-				WP_CLI::success( 'Backup completed successfully!' );
+				WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
 			} else {
 				\BackupEase\Logger::error( 'Backup completed but the history record could not be saved; files remain on disk' );
-				WP_CLI::warning( 'Backup completed but the history record could not be saved; files remain on disk' );
+				WP_CLI::warning( __( 'Backup completed but the history record could not be saved; files remain on disk', 'backupease' ) );
 			}
 		} catch ( \Exception $e ) {
 			if ( false !== strpos( $e->getMessage(), 'Google Drive authentication failed' ) ) {
 				\BackupEase\Plugin::record_google_drive_auth_error( $e->getMessage() );
 			}
 
-			$is_cancelled = false !== strpos( $e->getMessage(), 'cancelled' );
+			$is_cancelled = BackupEngine::cancel_message() === $e->getMessage() || false !== strpos( $e->getMessage(), 'cancelled' );
 
 			if ( $is_cancelled ) {
 				$state['cancelled'] = true;
@@ -639,21 +690,32 @@ class BackupCommand {
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     wp backupease dump-database
-	 *     wp backupease dump-database --output=/tmp/database.sql
+	 *     wp backupease dump_database
+	 *     wp backupease dump_database --output=/tmp/database.sql
 	 *
 	 * @when after_wp_load
 	 */
 	public function dump_database( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.sql';
 
-		WP_CLI::log( 'Starting database dump...' );
+		WP_CLI::log( __( 'Starting database dump...', 'backupease' ) );
 
 		$dumper = new DatabaseDumper();
 		$result = $dumper->start_dump( $output_file );
 
 		if ( is_wp_error( $result ) ) {
 			WP_CLI::error( $result->get_error_message() );
+		}
+
+		if ( ! $dumper->used_php_fallback() ) {
+			WP_CLI::success(
+				sprintf(
+					/* translators: %s: file path */
+					__( 'Database dumped to: %s', 'backupease' ),
+					$output_file
+				)
+			);
+			return;
 		}
 
 		while ( true ) {
@@ -667,10 +729,16 @@ class BackupCommand {
 				break;
 			}
 
-			WP_CLI::log( $chunk_result['message'] ?? 'Processing...' );
+			WP_CLI::log( $chunk_result['message'] ?? __( 'Processing...', 'backupease' ) );
 		}
 
-		WP_CLI::success( sprintf( 'Database dumped to: %s', $output_file ) );
+		WP_CLI::success(
+			sprintf(
+				/* translators: %s: file path */
+				__( 'Database dumped to: %s', 'backupease' ),
+				$output_file
+			)
+		);
 	}
 
 	/**
@@ -679,32 +747,51 @@ class BackupCommand {
 	 * ## OPTIONS
 	 *
 	 * [--output=<file>]
-	 * : Output ZIP file path
+	 * : Output file path. The archive follows the compression format chosen in the settings
+	 * (.zip, .tar.gz or .tar.zst). A path ending in .zip always writes a ZIP.
 	 *
 	 * [--source=<dir>]
-	 * : Source directory to archive
-	 * ---
-	 * default: ABSPATH
-	 * ---
+	 * : Source directory to archive. Defaults to the site root.
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     wp backupease create-archive
-	 *     wp backupease create-archive --output=/tmp/files.zip
+	 *     wp backupease create_archive
+	 *     wp backupease create_archive --output=/tmp/files.zip
 	 *
 	 * @when after_wp_load
 	 */
 	public function create_archive( $args, $assoc_args ) {
-		$output_file = $assoc_args['output'] ?? Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.zip';
-		$source_dir  = $assoc_args['source'] ?? Paths::get_site_root();
+		$source_dir = $assoc_args['source'] ?? Paths::get_site_root();
 
-		WP_CLI::log( 'Starting archive creation...' );
+		WP_CLI::log( __( 'Starting archive creation...', 'backupease' ) );
 
 		$settings   = \BackupEase\Plugin::get_settings();
 		$exclusions = $settings['exclusions'] ?? [];
 
-		$builder = new ArchiveBuilder();
-		$result  = $builder->start_archive( $output_file, $source_dir, $exclusions );
+		$builder   = apply_filters( 'backupease_make_archive_builder', new ArchiveBuilder(), $settings );
+		$extension = $builder->get_archive_extension();
+
+		if ( isset( $assoc_args['output'] ) ) {
+			$output_file = (string) $assoc_args['output'];
+
+			if ( 'zip' !== $extension && 1 !== preg_match( '/\.' . preg_quote( $extension, '/' ) . '$/i', $output_file ) ) {
+				if ( 1 === preg_match( '/\.zip$/i', $output_file ) ) {
+					$builder = new ArchiveBuilder();
+				} else {
+					WP_CLI::error(
+						sprintf(
+							/* translators: 1: archive extension, 2: archive extension */
+							__( 'The archive format is set to .%1$s, so the output file must end in .%2$s (or .zip for a ZIP).', 'backupease' ),
+							$extension, $extension
+						)
+					);
+				}
+			}
+		} else {
+			$output_file = Paths::get_staging_dir() . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.' . $extension;
+		}
+
+		$result = $builder->start_archive( $output_file, $source_dir, $exclusions );
 
 		if ( is_wp_error( $result ) ) {
 			WP_CLI::error( $result->get_error_message() );
@@ -724,13 +811,19 @@ class BackupCommand {
 			WP_CLI::log(
 				sprintf(
 					'%s (%d%%)',
-					$chunk_result['message'] ?? 'Processing...',
+					$chunk_result['message'] ?? __( 'Processing...', 'backupease' ),
 					$chunk_result['progress'] ?? 0
 				)
 			);
 		}
 
-		WP_CLI::success( sprintf( 'Archive created: %s', $output_file ) );
+		WP_CLI::success(
+			sprintf(
+				/* translators: %s: file path */
+				__( 'Archive created: %s', 'backupease' ),
+				$output_file
+			)
+		);
 	}
 
 	/**
@@ -747,18 +840,48 @@ class BackupCommand {
 		$status = $engine->get_backup_status();
 
 		if ( ! $status ) {
-			WP_CLI::log( 'No active backup process' );
+			WP_CLI::log( __( 'No active backup process', 'backupease' ) );
 			return;
 		}
 
-		WP_CLI::log( 'Current backup status:' );
-		WP_CLI::log( sprintf( '  Status: %s', $status['status'] ) );
-		WP_CLI::log( sprintf( '  Progress: %d%%', $status['progress'] ) );
-		WP_CLI::log( sprintf( '  Phase: %s', $status['phase'] ) );
-		WP_CLI::log( sprintf( '  Started: %s', $status['started_at'] ?? 'Unknown' ) );
+		WP_CLI::log( __( 'Current backup status:', 'backupease' ) );
+		WP_CLI::log(
+			'  ' . sprintf(
+				/* translators: %s: backup status */
+				__( 'Status: %s', 'backupease' ),
+				$status['status']
+			)
+		);
+		WP_CLI::log(
+			'  ' . sprintf(
+				/* translators: %d: percent complete */
+				__( 'Progress: %d%%', 'backupease' ),
+				$status['progress']
+			)
+		);
+		WP_CLI::log(
+			'  ' . sprintf(
+				/* translators: %s: current backup phase */
+				__( 'Phase: %s', 'backupease' ),
+				$status['phase']
+			)
+		);
+		WP_CLI::log(
+			'  ' . sprintf(
+				/* translators: %s: start time */
+				__( 'Started: %s', 'backupease' ),
+				$status['started_at'] ?? __( 'Unknown', 'backupease' )
+			)
+		);
 
 		if ( ! empty( $status['error'] ) ) {
-			WP_CLI::warning( sprintf( 'Error: %s', $status['error'] ) );
+			WP_CLI::warning(
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Error: %s', 'backupease' ),
+					$status['error']
+				)
+			);
 		}
 	}
 
@@ -779,6 +902,58 @@ class BackupCommand {
 			WP_CLI::error( $result->get_error_message() );
 		}
 
-		WP_CLI::success( 'Staging directory cleaned up' );
+		WP_CLI::success( __( 'Staging directory cleaned up', 'backupease' ) );
+	}
+
+	/**
+	 * Make a link to the emergency restore page, which restores a backup when WordPress cannot load.
+	 *
+	 * The link works once and expires in 24 hours. Opening it still asks for an
+	 * administrator's username and password. Making a new link replaces the old one.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--backup=<id>]
+	 * : Backup to preselect on the page. Defaults to the newest.
+	 *
+	 * [--close]
+	 * : Close the current link and sign out of the page instead of making a link.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease emergency-link
+	 *     wp backupease emergency-link --backup=123
+	 *     wp backupease emergency-link --close
+	 *
+	 * @subcommand emergency-link
+	 * @when after_wp_load
+	 */
+	public function emergency_link( $args, $assoc_args ) {
+		if ( ! empty( $assoc_args['close'] ) ) {
+			EmergencyLink::close();
+			WP_CLI::success( __( 'Emergency restore link closed.', 'backupease' ) );
+
+			return;
+		}
+
+		$result = EmergencyLink::create( isset( $assoc_args['backup'] ) ? absint( $assoc_args['backup'] ) : 0 );
+
+		if ( is_wp_error( $result ) ) {
+			WP_CLI::error( $result->get_error_message() );
+		}
+
+		WP_CLI::log( $result['url'] );
+
+		if ( '' !== $result['problem'] ) {
+			WP_CLI::warning( $result['problem'] );
+		}
+
+		WP_CLI::success(
+			sprintf(
+				/* translators: %s: expiry date and time */
+				__( 'Emergency restore link made. It works once and expires on %s.', 'backupease' ),
+				wp_date( 'Y-m-d H:i', $result['expires'] )
+			)
+		);
 	}
 }

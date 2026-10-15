@@ -15,6 +15,7 @@
 defined( 'ABSPATH' ) || exit;
 
 use BackupEase\Icons;
+use BackupEase\Msg;
 use BackupEase\UiIcons;
 
 // ── Static SVG icons ─────────────────────────────────────────────────────────
@@ -123,7 +124,7 @@ if ( empty( $backups ) ) {
 			<td>
 				<span class="pwp-pill <?php echo esc_attr( $backupease_status_class ); ?>"><?php echo esc_html( $backupease_status_label ); ?></span>
 				<?php if ( ! empty( $backupease_backup['error'] ) ) { ?>
-					<div class="be-log-error-hint"><?php echo esc_html( $backupease_backup['error'] ); ?></div>
+					<div class="be-log-error-hint"><?php echo esc_html( Msg::render_stored( (string) $backupease_backup['error'], $backupease_backup['error_msg'] ?? null ) ); ?></div>
 				<?php } ?>
 			</td>
 			<td>
@@ -143,9 +144,9 @@ if ( empty( $backups ) ) {
 									</a>
 								<?php } ?>
 								<?php if ( $backupease_download_zip_url ) { ?>
-									<a role="menuitem" class="pwp-menu-item backupease-log-download-zip" href="<?php echo esc_url( $backupease_download_zip_url ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+									<a role="menuitem" class="pwp-menu-item backupease-log-download-zip" href="<?php echo esc_url( $backupease_download_zip_url ); ?>" title="<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_attr( sprintf( __( 'Download Files (%s)', 'backupease' ), $backupease_backup['zip_format'] ?? 'ZIP' ) ); ?>">
 										<?php UiIcons::render( 'files' ); ?>
-										<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+										<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_html( sprintf( __( 'Files (%s)', 'backupease' ), $backupease_backup['zip_format'] ?? 'ZIP' ) ); ?>
 									</a>
 								<?php } ?>
 							</div>

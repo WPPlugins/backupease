@@ -97,17 +97,54 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
             </p>
         </div>
 	<?php } ?>
-	
+
+	<?php
+	// An upload failed after every automatic restart while nobody watched its
+	// card. Shown once; the progress poll clears it when the card shows the tip.
+	$backupease_upload_hint_key      = 'backupease_upload_hint_' . get_current_user_id();
+	$backupease_upload_hint_provider = get_transient( $backupease_upload_hint_key );
+	$backupease_upload_hint          = '';
+	if ( false !== $backupease_upload_hint_provider ) {
+		delete_transient( $backupease_upload_hint_key );
+		$backupease_upload_hint = BackupEase\Plugin::upload_aggressiveness_hint();
+	}
+	if ( '' !== $backupease_upload_hint ) {
+		$backupease_upload_hint_label = $backupease_storage_labels[ $backupease_upload_hint_provider ] ?? ucfirst( (string) $backupease_upload_hint_provider );
+		?>
+        <div class="notice notice-warning is-dismissible below-h2">
+            <p>
+                <strong>
+					<?php
+					/* translators: %s: storage provider name, e.g. OneDrive */
+					echo esc_html( sprintf( __( 'An upload to %s kept stopping and did not finish.', 'backupease' ), $backupease_upload_hint_label ) );
+					?>
+                </strong>
+				<?php echo esc_html( $backupease_upload_hint ); ?>
+            </p>
+        </div>
+	<?php } ?>
+
 	<?php
 	if ( isset( $_GET['google_oauth_error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only redirect param from nonce-verified OAuth callback
 		$backupease_oauth_error_raw = sanitize_text_field( urldecode( wp_unslash( $_GET['google_oauth_error'] ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Display-only redirect param from nonce-verified OAuth callback; value is sanitize_text_field()'d above and esc_html()'d at line 119, but PHPCS cannot trace through urldecode().
+		$backupease_oauth_code = isset( $_GET['google_oauth_code'] ) ? sanitize_key( wp_unslash( $_GET['google_oauth_code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only redirect param from nonce-verified OAuth callback
 		?>
         <div class="notice notice-error is-dismissible below-h2">
             <p>
                 <strong><?php esc_html_e( 'Google Drive Connection Failed', 'backupease' ); ?></strong><br/>
 				<?php echo esc_html( $backupease_oauth_error_raw ); ?>
             </p>
-			<?php if ( false !== strpos( $backupease_oauth_error_raw, 'redirect_uri_mismatch' ) || false !== strpos( $backupease_oauth_error_raw, 'redirect URI' ) ) { ?>
+			<?php if ( 'state' === $backupease_oauth_code ) { ?>
+                <p>
+                    <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
+					<?php esc_html_e( 'The connection request timed out or the page was refreshed mid-flow. Return to the Settings tab, click "Connect to Google Drive" again and complete the Google authorization within 10 minutes without refreshing the page.', 'backupease' ); ?>
+                </p>
+			<?php } elseif ( 'permissions' === $backupease_oauth_code ) { ?>
+                <p>
+                    <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
+					<?php esc_html_e( 'Your WordPress login session could not be verified during the Google redirect. Please log out, log back in to WordPress as an Administrator, then return to the Settings tab and reconnect Google Drive.', 'backupease' ); ?>
+                </p>
+			<?php } elseif ( false !== strpos( $backupease_oauth_error_raw, 'redirect_uri_mismatch' ) || false !== strpos( $backupease_oauth_error_raw, 'redirect URI' ) ) { ?>
                 <p>
                     <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
 					<?php esc_html_e( 'The redirect URI registered in Google Cloud Console does not match the one used by this plugin. Copy the Authorized redirect URI shown in the Settings tab below, then go to Google Cloud Console → APIs & Services → Credentials → your OAuth 2.0 Client ID → Authorized redirect URIs and replace the old value with it. Save and retry.', 'backupease' ); ?>
@@ -116,16 +153,6 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                 <p>
                     <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
 					<?php esc_html_e( 'Your authorization has been revoked. This typically happens after changing your Google password or manually revoking app access. Click "Reconnect Google Drive" in the Settings tab to re-authorize. If the error reappears, go to Google Account → Security → Third-party apps with account access, remove the old BackupEase entry, then reconnect.', 'backupease' ); ?>
-                </p>
-			<?php } elseif ( false !== strpos( $backupease_oauth_error_raw, 'Invalid or expired OAuth state' ) ) { ?>
-                <p>
-                    <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
-					<?php esc_html_e( 'The connection request timed out or the page was refreshed mid-flow. Return to the Settings tab, click "Connect to Google Drive" again and complete the Google authorization within 10 minutes without refreshing the page.', 'backupease' ); ?>
-                </p>
-			<?php } elseif ( false !== strpos( $backupease_oauth_error_raw, 'permissions' ) ) { ?>
-                <p>
-                    <strong><?php esc_html_e( 'How to fix:', 'backupease' ); ?></strong>
-					<?php esc_html_e( 'Your WordPress login session could not be verified during the Google redirect. Please log out, log back in to WordPress as an Administrator, then return to the Settings tab and reconnect Google Drive.', 'backupease' ); ?>
                 </p>
 			<?php } else { ?>
                 <p>
@@ -409,8 +436,11 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 											// which replaces this markup on every refresh.
 											$backupease_drive_db_id  = $backupease_backup['googledrive_db_file_id'] ?? '';
 											$backupease_drive_zip_id = $backupease_backup['googledrive_zip_file_id'] ?? '';
-											$backupease_has_db       = $backupease_backup['db_exists'] || '' !== $backupease_drive_db_id;
-											$backupease_has_zip      = $backupease_backup['zip_exists'] || '' !== $backupease_drive_zip_id;
+											// An add-on destination (S3, for one) can also hand the browser a direct link.
+											$backupease_remote_db_provider  = \BackupEase\Restore\RestorePoints::direct_download_provider( $backupease_backup, 'db' );
+											$backupease_remote_zip_provider = \BackupEase\Restore\RestorePoints::direct_download_provider( $backupease_backup, 'zip' );
+											$backupease_has_db              = $backupease_backup['db_exists'] || '' !== $backupease_drive_db_id || '' !== $backupease_remote_db_provider;
+											$backupease_has_zip             = $backupease_backup['zip_exists'] || '' !== $backupease_drive_zip_id || '' !== $backupease_remote_zip_provider;
 											?>
                                             <tr>
                                                 <td>
@@ -446,7 +476,12 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 											</span>
                                                 </td>
                                                 <td>
-													<?php if ( 'scheduled' === ( $backupease_backup['trigger'] ?? 'manual' ) ) { ?>
+													<?php if ( \BackupEase\Features\UpdatePrompt::TRIGGER === ( $backupease_backup['trigger'] ?? '' ) ) { ?>
+                                                        <span class="backupease-trigger-badge pwp-pill pwp-pill-muted backupease-trigger-pre-update">
+														<?php UiIcons::render( 'restore' ); ?>
+														<?php esc_html_e( 'Before update', 'backupease' ); ?>
+													</span>
+													<?php } elseif ( 'scheduled' === ( $backupease_backup['trigger'] ?? 'manual' ) ) { ?>
                                                         <span class="backupease-trigger-badge pwp-pill pwp-pill-citron backupease-trigger-scheduled">
 													<?php UiIcons::render( 'schedule' ); ?>
 													<?php esc_html_e( 'Scheduled', 'backupease' ); ?>
@@ -493,7 +528,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 																	<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
                                                                 </button>
                                                                 <div class="pwp-menu-panel" role="menu" hidden>
-																	<?php if ( $backupease_backup['db_exists'] ) { ?>
+																	<?php if ( $backupease_backup['db_exists'] || '' !== $backupease_remote_db_provider ) { ?>
                                                                         <a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
 																			<?php UiIcons::render( 'database' ); ?>
 																			<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
@@ -504,15 +539,15 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 																			<?php esc_html_e( 'Database (SQL) on Google Drive', 'backupease' ); ?>
                                                                         </a>
 																	<?php } ?>
-																	<?php if ( $backupease_backup['zip_exists'] ) { ?>
-                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+																	<?php if ( $backupease_backup['zip_exists'] || '' !== $backupease_remote_zip_provider ) { ?>
+                                                                        <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backupease_backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_attr( sprintf( __( 'Download Files (%s)', 'backupease' ), \BackupEase\BackupHistory::archive_format_label( (string) ( $backupease_backup['zip_file'] ?? '' ) ) ) ); ?>">
 																			<?php UiIcons::render( 'files' ); ?>
-																			<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+																			<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_html( sprintf( __( 'Files (%s)', 'backupease' ), \BackupEase\BackupHistory::archive_format_label( (string) ( $backupease_backup['zip_file'] ?? '' ) ) ) ); ?>
                                                                         </a>
 																	<?php } elseif ( '' !== $backupease_drive_zip_id ) { ?>
                                                                         <a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $backupease_drive_zip_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the files archive in Google Drive', 'backupease' ); ?>">
 																			<?php UiIcons::render( 'files' ); ?>
-																			<?php esc_html_e( 'Files (ZIP) on Google Drive', 'backupease' ); ?>
+																			<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_html( sprintf( __( 'Files (%s) on Google Drive', 'backupease' ), \BackupEase\BackupHistory::archive_format_label( (string) ( $backupease_backup['zip_file'] ?? '' ) ) ) ); ?>
                                                                         </a>
 																	<?php } ?>
                                                                 </div>
@@ -1168,17 +1203,50 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                         </div>
 
                                         <div class="pwp-field-group">
-                                            <label class="pwp-field-label" for="backupease-schedule-retention">
-												<?php esc_html_e( 'Retain (copies)', 'backupease' ); ?>
+                                            <label class="pwp-field-label" for="backupease-schedule-local-retention-policy">
+												<?php esc_html_e( 'Local Retention', 'backupease' ); ?>
+                                            </label>
+                                            <select id="backupease-schedule-local-retention-policy"
+                                                    name="local_retention_policy"
+                                                    class="pwp-field-select">
+                                                <option value="global"><?php esc_html_e( 'Use global setting', 'backupease' ); ?></option>
+                                                <option value="count"><?php esc_html_e( 'Keep by Count', 'backupease' ); ?></option>
+                                                <option value="days"><?php esc_html_e( 'Keep by Age (Days)', 'backupease' ); ?></option>
+                                                <option value="both"><?php esc_html_e( 'Keep by Count AND Age', 'backupease' ); ?></option>
+                                            </select>
+                                            <p class="description"><?php esc_html_e( 'Applies only to this schedule\'s backups on this server. Remote destinations use their own rules in Settings > Retention.', 'backupease' ); ?></p>
+                                        </div>
+                                    </div>
+
+                                    <div class="form-row" id="backupease-schedule-local-retention-values" style="display: none;">
+                                        <div class="pwp-field-group" id="backupease-schedule-local-count-row">
+                                            <label class="pwp-field-label" for="backupease-schedule-local-retention-count">
+												<?php esc_html_e( 'Local Backups to Keep', 'backupease' ); ?>
                                             </label>
                                             <input type="number"
-                                                   id="backupease-schedule-retention"
-                                                   name="retention_count"
+                                                   id="backupease-schedule-local-retention-count"
+                                                   name="local_retention_count"
                                                    class="pwp-field-input"
-                                                   min="0"
+                                                   min="1"
+                                                   max="100"
+                                                   step="1"
+                                                   value="<?php echo esc_attr( $backupease_settings['retention_local_count'] ?? 5 ); ?>"
+                                                   data-default="<?php echo esc_attr( $backupease_settings['retention_local_count'] ?? 5 ); ?>"/>
+                                        </div>
+
+                                        <div class="pwp-field-group" id="backupease-schedule-local-days-row">
+                                            <label class="pwp-field-label" for="backupease-schedule-local-retention-days">
+												<?php esc_html_e( 'Maximum Local Age (Days)', 'backupease' ); ?>
+                                            </label>
+                                            <input type="number"
+                                                   id="backupease-schedule-local-retention-days"
+                                                   name="local_retention_days"
+                                                   class="pwp-field-input"
+                                                   min="1"
                                                    max="365"
                                                    step="1"
-                                                   value="7"/>
+                                                   value="<?php echo esc_attr( $backupease_settings['retention_local_days'] ?? 30 ); ?>"
+                                                   data-default="<?php echo esc_attr( $backupease_settings['retention_local_days'] ?? 30 ); ?>"/>
                                         </div>
                                     </div>
 
@@ -1354,14 +1422,31 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									$backupease_sched_next_label = __( 'Not scheduled', 'backupease' );
 								}
 								
-								$backupease_sched_retention = isset( $backupease_sched['retention_count'] ) ? (int) $backupease_sched['retention_count'] : 0;
-								
-								if ( $backupease_sched_retention > 0 ) {
-									/* translators: %d: number of backup copies to retain */
-									$backupease_sched_retention_label = sprintf( _n( 'Retain %d copy', 'Retain %d copies', $backupease_sched_retention, 'backupease' ), $backupease_sched_retention );
+								// Local retention is this schedule's own rule (or the global one).
+								// Remote copies always follow each destination's rule in
+								// Settings > Retention, so the card only points there.
+								$backupease_sched_local = \BackupEase\Features\Scheduler::get_local_retention( $backupease_sched );
+
+								if ( 'count' === $backupease_sched_local['policy'] ) {
+									/* translators: %d: number of local backup copies to keep */
+									$backupease_sched_local_label = sprintf( _n( 'Local: keep %d copy', 'Local: keep %d copies', $backupease_sched_local['count'], 'backupease' ), $backupease_sched_local['count'] );
+								} elseif ( 'days' === $backupease_sched_local['policy'] ) {
+									/* translators: %d: number of days local backups are kept */
+									$backupease_sched_local_label = sprintf( _n( 'Local: keep %d day', 'Local: keep %d days', $backupease_sched_local['days'], 'backupease' ), $backupease_sched_local['days'] );
+								} elseif ( 'both' === $backupease_sched_local['policy'] ) {
+									$backupease_sched_local_label = sprintf(
+										/* translators: 1: number of copies, e.g. "5 copies", 2: number of days, e.g. "30 days" */
+										__( 'Local: keep %1$s for up to %2$s', 'backupease' ),
+										/* translators: %d: number of local backup copies to keep */
+										sprintf( _n( '%d copy', '%d copies', $backupease_sched_local['count'], 'backupease' ), $backupease_sched_local['count'] ),
+										/* translators: %d: number of days local backups are kept */
+										sprintf( _n( '%d day', '%d days', $backupease_sched_local['days'], 'backupease' ), $backupease_sched_local['days'] )
+									);
 								} else {
-									$backupease_sched_retention_label = __( 'Retain: global setting', 'backupease' );
+									$backupease_sched_local_label = __( 'Local: global setting', 'backupease' );
 								}
+
+								$backupease_sched_has_remote = ! empty( array_diff( (array) ( $backupease_sched['storage_destinations'] ?? [ 'local' ] ), [ 'local' ] ) );
 								
 								// Compose the crontab snippet for this schedule.
 								$backupease_cron_time_parts = explode( ':', $backupease_sched_time );
@@ -1416,8 +1501,14 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             </div>
                                             <div class="schedule-meta-item">
 												<?php UiIcons::render( 'copy' ); ?>
-												<?php echo esc_html( $backupease_sched_retention_label ); ?>
+												<?php echo esc_html( $backupease_sched_local_label ); ?>
                                             </div>
+											<?php if ( $backupease_sched_has_remote ) { ?>
+                                            <div class="schedule-meta-item">
+												<?php UiIcons::render( 'cloud' ); ?>
+												<?php esc_html_e( 'Remote: each destination\'s own rule', 'backupease' ); ?>
+                                            </div>
+											<?php } ?>
 											<?php
 											$backupease_sched_excl_files  = isset( $backupease_sched['excluded_files'] ) ? (array) $backupease_sched['excluded_files'] : [];
 											$backupease_sched_excl_tables = isset( $backupease_sched['excluded_tables'] ) ? (array) $backupease_sched['excluded_tables'] : [];
@@ -1796,6 +1887,22 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                     </svg>
                                 </span>
 								<?php esc_html_e( 'Cleanup', 'backupease' ); ?>
+                            </button>
+                            <button type="button" class="pwp-settings-nav-btn" data-settings-panel="safety">
+                                <span class="settings-nav-icon">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                    </svg>
+                                </span>
+								<?php esc_html_e( 'Safety', 'backupease' ); ?>
+                            </button>
+                            <button type="button" class="pwp-settings-nav-btn" data-settings-panel="emergency">
+                                <span class="settings-nav-icon">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="M4.93 4.93l4.24 4.24M14.83 14.83l4.24 4.24M14.83 9.17l4.24-4.24M4.93 19.07l4.24-4.24"/>
+                                    </svg>
+                                </span>
+								<?php esc_html_e( 'Emergency restore', 'backupease' ); ?>
                             </button>
                         </nav>
 
@@ -2373,6 +2480,8 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                     </div>
                                     <div class="backupease-card-body pwp-form-card-body">
 
+                                        <p><?php esc_html_e( 'This is the rule for manual backups, and the default for schedules set to "Use global setting". Each schedule counts only its own backups, so schedules never delete each other\'s copies. A schedule can set its own rule in its settings.', 'backupease' ); ?></p>
+
                                         <div class="pwp-field-group">
                                             <label class="backupease-checkbox-label pwp-checkbox-label">
                                                 <input type="checkbox" name="backupease[retention_local_enabled]" id="retention-local-enabled" value="1" <?php checked( $backupease_settings['retention_local_enabled'] ?? true, true ); ?> />
@@ -2469,36 +2578,61 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                     </div>
                                     <div class="backupease-card-body pwp-form-card-body">
                                         <p><?php esc_html_e( 'Choose the archive format for backups. Zstandard (zstd) offers faster compression and smaller archives than ZIP, but requires the zstd binary or PHP extension on the server.', 'backupease' ); ?></p>
+                                        <?php
+                                        // A format the server cannot build is shown greyed out and cannot be picked, so the
+                                        // saved choice never silently falls back to ZIP. This plugin only writes ZIP, so a tar
+                                        // format is offered only when Pro is there to build it and answers for the format.
+                                        $backupease_has_tar_builder = false !== has_filter( 'backupease_compression_format_available' );
+                                        $backupease_zstd_available  = $backupease_has_tar_builder && (bool) apply_filters( 'backupease_compression_format_available', false, 'zstd' );
+                                        $backupease_format_saved   = is_string( $backupease_settings['compression_format'] ?? null ) ? $backupease_settings['compression_format'] : 'zip';
+                                        if ( 'zstd' === $backupease_format_saved && ! $backupease_zstd_available ) {
+                                            $backupease_format_saved = 'zip';
+                                        } elseif ( ! in_array( $backupease_format_saved, [ 'zip', 'zstd' ], true ) && ! (bool) apply_filters( 'backupease_compression_format_available', false, $backupease_format_saved ) ) {
+                                            $backupease_format_saved = 'zip';
+                                        }
+                                        ?>
                                         <div class="pwp-field-group">
                                             <div class="type-card-radio-list">
-                                                <label class="type-card type-card-radio <?php echo ( 'zip' === ( $backupease_settings['compression_format'] ?? 'zip' ) ) ? 'selected' : ''; ?>">
+                                                <label class="type-card type-card-radio <?php echo ( 'zip' === $backupease_format_saved ) ? 'selected' : ''; ?>">
                                                     <span class="type-radio"><span class="type-radio-dot"></span></span>
                                                     <span class="type-card-radio-body">
                                                         <span class="type-card-radio-title">ZIP</span>
                                                         <span class="type-card-radio-desc"><?php esc_html_e( 'Default. Compatible with all servers and extraction tools.', 'backupease' ); ?></span>
                                                     </span>
-                                                    <input type="radio" name="backupease[compression_format]" value="zip" <?php checked( $backupease_settings['compression_format'] ?? 'zip', 'zip' ); ?> />
+                                                    <input type="radio" name="backupease[compression_format]" value="zip" <?php checked( $backupease_format_saved, 'zip' ); ?> />
                                                 </label>
-                                                <label class="type-card type-card-radio <?php echo ( 'zstd' === ( $backupease_settings['compression_format'] ?? 'zip' ) ) ? 'selected' : ''; ?>">
+                                                <label class="type-card type-card-radio <?php echo ( 'zstd' === $backupease_format_saved ) ? 'selected' : ''; ?> <?php echo $backupease_zstd_available ? '' : 'is-disabled'; ?>">
                                                     <span class="type-radio"><span class="type-radio-dot"></span></span>
                                                     <span class="type-card-radio-body">
                                                         <span class="type-card-radio-title">Zstandard (zstd) &mdash; .tar.zst</span>
                                                         <span class="type-card-radio-desc"><?php esc_html_e( 'Faster compression, smaller archives. Requires system zstd binary or PHP zstd extension.', 'backupease' ); ?></span>
+                                                        <?php if ( ! $backupease_zstd_available ) { ?>
+                                                            <span class="field-status-err">
+                                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                                                                <?php
+                                                                if ( $backupease_has_tar_builder ) {
+                                                                    esc_html_e( 'Not available on this server.', 'backupease' );
+                                                                } else {
+                                                                    esc_html_e( 'Requires BackupEase Pro.', 'backupease' );
+                                                                }
+                                                                ?>
+                                                            </span>
+                                                        <?php } ?>
                                                     </span>
-                                                    <input type="radio" name="backupease[compression_format]" value="zstd" <?php checked( $backupease_settings['compression_format'] ?? 'zip', 'zstd' ); ?> />
+                                                    <input type="radio" name="backupease[compression_format]" value="zstd" <?php checked( $backupease_format_saved, 'zstd' ); ?> <?php disabled( ! $backupease_zstd_available ); ?> />
                                                 </label>
+                                                <?php do_action( 'backupease_compression_formats', array_merge( $backupease_settings, [ 'compression_format' => $backupease_format_saved ] ) ); ?>
                                             </div>
-											<?php
-											$backupease_zstd_available = \BackupEase\ServerCapabilities::is_zstd_binary_available() || \BackupEase\ServerCapabilities::is_php_zstd_available();
-											if ( $backupease_zstd_available ) { ?>
+                                            <?php if ( $backupease_zstd_available ) { ?>
                                                 <div class="field-status-ok" style="margin-top: 4px;">
                                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                                                         <path d="M20 6L9 17l-5-5"/>
                                                     </svg>
-													<?php esc_html_e( 'System zstd binary detected. fast system path will be used.', 'backupease' ); ?>
+                                                    <?php esc_html_e( 'System zstd binary detected. fast system path will be used.', 'backupease' ); ?>
                                                 </div>
-											<?php } ?>
+                                            <?php } ?>
                                         </div>
+										<?php do_action( 'backupease_compression_options', $backupease_settings ); ?>
                                     </div>
                                 </div>
 								<?php do_action( 'backupease_settings_sections', $backupease_settings ); ?>
@@ -2525,6 +2659,170 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                         </p>
                                         <p id="cleanup-preview" class="description" style="display: none;"></p>
                                         <p id="run-cleanup-result" style="display: none;"></p>
+
+                                        <div class="pwp-field-group delete-on-uninstall-field">
+											<?php $backupease_delete_on_uninstall = filter_var( Plugin::get_settings( 'delete_on_uninstall' ), FILTER_VALIDATE_BOOLEAN ); ?>
+                                            <label class="toggle-wrap">
+                                                <div class="toggle-track <?php echo $backupease_delete_on_uninstall ? 'on' : ''; ?>">
+                                                    <div class="toggle-thumb"></div>
+                                                </div>
+                                                <input type="checkbox" id="delete-on-uninstall" name="backupease[delete_on_uninstall]" value="1" <?php checked( $backupease_delete_on_uninstall, true ); ?> />
+												<?php esc_html_e( 'Delete backups and settings when the plugin is deleted', 'backupease' ); ?>
+                                            </label>
+                                            <p class="description"><?php esc_html_e( 'Off by default. When on, deleting BackupEase from the Plugins page also removes every backup stored on this server, your settings and the saved Google Drive connection. Backups already on Google Drive are not touched.', 'backupease' ); ?></p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Safety Panel -->
+                            <div id="settings-panel-safety" class="pwp-settings-panel">
+								<?php
+								$backupease_update_prompt_on     = \BackupEase\Features\UpdatePrompt::is_enabled();
+								$backupease_update_prompt_scope  = \BackupEase\Features\UpdatePrompt::get_scope();
+								$backupease_update_prompt_remote = \BackupEase\Features\UpdatePrompt::sends_remote();
+								$backupease_update_prompt_keep   = \BackupEase\Features\UpdatePrompt::get_keep();
+								$backupease_update_hold_on       = \BackupEase\Features\UpdateHold::is_enabled();
+								?>
+                                <div class="backupease-card pwp-form-card">
+                                    <div class="backupease-card-header pwp-form-card-head">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="be-icon">
+                                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                        </svg>
+                                        <h3 class="card-label"><?php esc_html_e( 'Restore point before updates', 'backupease' ); ?></h3>
+                                    </div>
+                                    <div class="backupease-card-body pwp-form-card-body">
+
+                                        <p><?php esc_html_e( 'Before you update WordPress, a plugin or a theme from the Updates, Plugins or Themes screen, BackupEase can offer to make a quick backup first. If the update breaks something, you can go back to it. Automatic updates, WP-CLI and remote dashboards are not covered.', 'backupease' ); ?></p>
+
+                                        <div class="pwp-field-group">
+                                            <label class="toggle-wrap">
+                                                <div class="toggle-track <?php echo $backupease_update_prompt_on ? 'on' : ''; ?>">
+                                                    <div class="toggle-thumb"></div>
+                                                </div>
+                                                <input type="checkbox" id="update-prompt" name="backupease[update_prompt]" value="1" <?php checked( $backupease_update_prompt_on, true ); ?> />
+												<?php esc_html_e( 'Offer a restore point before updates', 'backupease' ); ?>
+                                            </label>
+                                        </div>
+
+                                        <div class="pwp-field-children<?php echo $backupease_update_prompt_on ? '' : ' is-off'; ?>" id="update-prompt-children">
+                                        <div class="pwp-field-group">
+                                            <div class="pwp-field-label"><?php esc_html_e( 'What to include', 'backupease' ); ?></div>
+                                            <select name="backupease[update_prompt_scope]" id="update-prompt-scope" class="pwp-field-select">
+                                                <option value="db" <?php selected( $backupease_update_prompt_scope, 'db' ); ?>><?php esc_html_e( 'Database only (seconds)', 'backupease' ); ?></option>
+                                                <option value="items" <?php selected( $backupease_update_prompt_scope, 'items' ); ?>><?php esc_html_e( 'Database and only what is being updated (fast, misses other changes)', 'backupease' ); ?></option>
+                                                <option value="code" <?php selected( $backupease_update_prompt_scope, 'code' ); ?>><?php esc_html_e( 'Database and code, without uploads (fast, recommended)', 'backupease' ); ?></option>
+                                                <option value="full" <?php selected( $backupease_update_prompt_scope, 'full' ); ?>><?php esc_html_e( 'Full backup (slowest)', 'backupease' ); ?></option>
+                                            </select>
+                                            <p class="description"><?php esc_html_e( 'The recommended choice covers WordPress, plugins and themes, and skips the uploads folder, which is usually most of the size. A database only restore point cannot bring back a plugin\'s files.', 'backupease' ); ?></p>
+                                        </div>
+
+                                        <div class="pwp-field-group">
+                                            <div class="pwp-field-label"><?php esc_html_e( 'Restore points to keep', 'backupease' ); ?></div>
+                                            <input type="number" name="backupease[update_prompt_keep]" id="update-prompt-keep" value="<?php echo esc_attr( $backupease_update_prompt_keep ); ?>" min="1" max="<?php echo esc_attr( \BackupEase\Features\UpdatePrompt::MAX_KEEP ); ?>" class="pwp-field-input"/>
+                                            <p class="description"><?php esc_html_e( 'Older restore points are deleted. They are counted on their own, so they never push your scheduled or manual backups out.', 'backupease' ); ?></p>
+                                        </div>
+
+                                        <div class="pwp-field-group">
+                                            <label class="toggle-wrap">
+                                                <div class="toggle-track <?php echo $backupease_update_prompt_remote ? 'on' : ''; ?>">
+                                                    <div class="toggle-thumb"></div>
+                                                </div>
+                                                <input type="checkbox" id="update-prompt-remote" name="backupease[update_prompt_remote]" value="1" <?php checked( $backupease_update_prompt_remote, true ); ?> />
+												<?php esc_html_e( 'Also send restore points to my remote destinations', 'backupease' ); ?>
+                                            </label>
+                                            <p class="description"><?php esc_html_e( 'Off by default. A copy always stays on this server, because the emergency restore page can only use those.', 'backupease' ); ?></p>
+                                        </div>
+                                        </div>
+
+                                        <div class="pwp-field-group update-hold-field">
+                                            <h4><?php esc_html_e( 'Automatic updates', 'backupease' ); ?></h4>
+											<?php if ( \BackupEase\Features\UpdateHold::auto_updates_are_off() ) { ?>
+                                                <p class="description"><?php esc_html_e( 'Automatic updates are switched off on this site, so there is nothing to hold.', 'backupease' ); ?></p>
+											<?php } else { ?>
+                                                <label class="toggle-wrap">
+                                                    <div class="toggle-track <?php echo $backupease_update_hold_on ? 'on' : ''; ?>">
+                                                        <div class="toggle-thumb"></div>
+                                                    </div>
+                                                    <input type="checkbox" id="update-prompt-hold" name="backupease[update_prompt_hold]" value="1" <?php checked( $backupease_update_hold_on, true ); ?> />
+													<?php esc_html_e( 'Hold automatic updates until a restore point exists', 'backupease' ); ?>
+                                                </label>
+                                                <p class="description"><?php esc_html_e( 'Off by default. When WordPress is about to update something by itself, BackupEase waits, makes a restore point, and lets the next update run go ahead. It never waits more than a day: if the restore point fails, updates go ahead and you get an email.', 'backupease' ); ?></p>
+											<?php } ?>
+                                        </div>
+
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Emergency Restore Panel -->
+                            <div id="settings-panel-emergency" class="pwp-settings-panel">
+                                <div class="backupease-card pwp-form-card">
+                                    <div class="backupease-card-header pwp-form-card-head">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="be-icon">
+                                            <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="M4.93 4.93l4.24 4.24M14.83 14.83l4.24 4.24M14.83 9.17l4.24-4.24M4.93 19.07l4.24-4.24"/>
+                                        </svg>
+                                        <h3 class="card-label"><?php esc_html_e( 'Emergency restore', 'backupease' ); ?></h3>
+                                    </div>
+                                    <div class="backupease-card-body">
+                                        <p>
+											<?php esc_html_e( 'If an update or a change breaks your site so badly that WordPress will not load, the emergency restore page can still put back a backup kept on this server.', 'backupease' ); ?>
+                                        </p>
+                                        <p class="description">
+											<?php esc_html_e( 'Make a link before a risky change and keep it somewhere safe. If your site breaks, open the link, sign in with an administrator username and password, and choose the backup to put back. The link works once and expires after 24 hours. Making a new link replaces the old one. With WP-CLI: wp backupease emergency-link', 'backupease' ); ?>
+                                        </p>
+                                        <div class="pwp-field-group emergency-link-field">
+                                            <label for="emergency-link-password" class="pwp-field-label"><?php esc_html_e( 'Your WordPress password', 'backupease' ); ?></label>
+                                            <input type="password" id="emergency-link-password" class="pwp-field-input" autocomplete="new-password" />
+                                            <p class="description">
+												<?php esc_html_e( 'Type the password you use to log in to this site. It only confirms that it is you before the link is made, and it is not saved.', 'backupease' ); ?>
+                                            </p>
+                                        </div>
+                                        <p>
+                                            <button type="button" id="create-emergency-link-btn" class="pwp-btn pwp-btn-ghost button button-secondary">
+                                                <span class="dashicons dashicons-admin-links"></span>
+												<?php esc_html_e( 'Create emergency restore link', 'backupease' ); ?>
+                                            </button>
+                                        </p>
+                                        <div id="emergency-link-result" style="display: none;">
+                                            <p>
+                                                <input type="text" id="emergency-link-url" class="large-text code" readonly />
+                                            </p>
+                                            <p>
+                                                <button type="button" id="copy-emergency-link-btn" class="pwp-btn pwp-btn-ghost button button-secondary"><?php esc_html_e( 'Copy link', 'backupease' ); ?></button>
+                                            </p>
+                                            <p id="emergency-link-expires" class="description"></p>
+                                        </div>
+                                        <p id="emergency-link-message" style="display: none;"></p>
+
+                                        <div class="pwp-field-group emergency-email-field">
+											<?php
+											$backupease_email_link_on = \BackupEase\Restore\RecoveryEmail::is_enabled();
+											$backupease_blocking      = $backupease_email_link_on ? \BackupEase\Restore\RecoveryEmail::get_blocking_plugin() : '';
+											?>
+                                            <label class="toggle-wrap">
+                                                <div class="toggle-track <?php echo $backupease_email_link_on ? 'on' : ''; ?>">
+                                                    <div class="toggle-thumb"></div>
+                                                </div>
+                                                <input type="checkbox" id="emergency-email-link" name="backupease[emergency_email_link]" value="1" <?php checked( $backupease_email_link_on, true ); ?> />
+												<?php esc_html_e( 'Add an emergency restore link to the email WordPress sends when a plugin or theme breaks the site', 'backupease' ); ?>
+                                            </label>
+                                            <p class="description"><?php esc_html_e( 'On by default. The link works once, expires after a day, and still asks for an administrator password. Nothing is added when there is no backup on this server.', 'backupease' ); ?></p>
+											<?php if ( '' !== $backupease_blocking ) { ?>
+                                                <p class="description">
+													<?php
+													echo wp_kses(
+														sprintf(
+															/* translators: %s: plugin name. */
+															esc_html__( '%s loads before BackupEase. If it is the one that breaks the site, the email will not carry the link, so keep an emergency restore link made above somewhere safe.', 'backupease' ),
+															'<strong>' . esc_html( $backupease_blocking ) . '</strong>'
+														),
+														[ 'strong' => [] ]
+													);
+													?>
+                                                </p>
+											<?php } ?>
+                                        </div>
                                     </div>
                                 </div>
                             </div>

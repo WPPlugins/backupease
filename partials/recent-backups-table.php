@@ -14,7 +14,9 @@
 defined( 'ABSPATH' ) || exit;
 
 use BackupEase\BackupHistory;
+use BackupEase\Features\UpdatePrompt;
 use BackupEase\Icons;
+use BackupEase\Restore\RestorePoints;
 use BackupEase\UiIcons;
 ?>
 <div class="pwp-table-wrap" style="overflow-x:auto;">
@@ -42,8 +44,12 @@ use BackupEase\UiIcons;
 			// like empty rows with no way to retrieve them.
 			$drive_db_id  = $backup['googledrive_db_file_id'] ?? ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			$drive_zip_id = $backup['googledrive_zip_file_id'] ?? ''; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-			$has_db       = $backup['db_exists'] || '' !== $drive_db_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
-			$has_zip      = $backup['zip_exists'] || '' !== $drive_zip_id; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			// An add-on destination (S3, for one) can also hand the browser a direct link.
+			$remote_db_provider  = RestorePoints::direct_download_provider( $backup, 'db' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$remote_zip_provider = RestorePoints::direct_download_provider( $backup, 'zip' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$has_db              = $backup['db_exists'] || '' !== $drive_db_id || '' !== $remote_db_provider; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$has_zip             = $backup['zip_exists'] || '' !== $drive_zip_id || '' !== $remote_zip_provider; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+			$zip_format   = BackupHistory::archive_format_label( (string) ( $backup['zip_file'] ?? '' ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			?>
 			<tr>
 				<td>
@@ -79,7 +85,12 @@ use BackupEase\UiIcons;
 					</span>
 				</td>
 				<td>
-					<?php if ( 'scheduled' === ( $backup['trigger'] ?? 'manual' ) ) { ?>
+					<?php if ( UpdatePrompt::TRIGGER === ( $backup['trigger'] ?? '' ) ) { ?>
+							<span class="backupease-trigger-badge backupease-trigger-pre-update pwp-pill pwp-pill-muted">
+								<?php UiIcons::render( 'restore' ); ?>
+								<?php esc_html_e( 'Before update', 'backupease' ); ?>
+							</span>
+						<?php } elseif ( 'scheduled' === ( $backup['trigger'] ?? 'manual' ) ) { ?>
 						<span class="backupease-trigger-badge backupease-trigger-scheduled pwp-pill pwp-pill-citron">
 							<?php UiIcons::render( 'schedule' ); ?>
 							<?php esc_html_e( 'Scheduled', 'backupease' ); ?>
@@ -126,7 +137,7 @@ use BackupEase\UiIcons;
 								<?php UiIcons::render( 'chevron-d', 'pwp-menu-caret' ); ?>
 							</button>
 							<div class="pwp-menu-panel" role="menu" hidden>
-								<?php if ( $backup['db_exists'] ) { ?>
+								<?php if ( $backup['db_exists'] || '' !== $remote_db_provider ) { ?>
 									<a role="menuitem" class="pwp-menu-item backupease-download-db" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=db' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Database (SQL)', 'backupease' ); ?>">
 										<?php UiIcons::render( 'database' ); ?>
 										<?php esc_html_e( 'Database (SQL)', 'backupease' ); ?>
@@ -137,15 +148,15 @@ use BackupEase\UiIcons;
 										<?php esc_html_e( 'Database (SQL) on Google Drive', 'backupease' ); ?>
 									</a>
 								<?php } ?>
-								<?php if ( $backup['zip_exists'] ) { ?>
-									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php esc_attr_e( 'Download Files (ZIP)', 'backupease' ); ?>">
+								<?php if ( $backup['zip_exists'] || '' !== $remote_zip_provider ) { ?>
+									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-ajax.php?action=backupease_download_backup&backup_id=' . $backup['id'] . '&file_type=zip' ), 'download_backup', 'security' ) ); ?>" title="<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_attr( sprintf( __( 'Download Files (%s)', 'backupease' ), $zip_format ) ); ?>">
 										<?php UiIcons::render( 'files' ); ?>
-										<?php esc_html_e( 'Files (ZIP)', 'backupease' ); ?>
+										<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_html( sprintf( __( 'Files (%s)', 'backupease' ), $zip_format ) ); ?>
 									</a>
 								<?php } elseif ( '' !== $drive_zip_id ) { ?>
 									<a role="menuitem" class="pwp-menu-item backupease-download-zip" href="<?php echo esc_url( 'https://drive.google.com/file/d/' . $drive_zip_id . '/view' ); ?>" target="_blank" rel="noopener noreferrer" title="<?php esc_attr_e( 'Open the files archive in Google Drive', 'backupease' ); ?>">
 										<?php UiIcons::render( 'files' ); ?>
-										<?php esc_html_e( 'Files (ZIP) on Google Drive', 'backupease' ); ?>
+										<?php /* translators: %s: archive format, e.g. ZIP or TAR.ZST */ echo esc_html( sprintf( __( 'Files (%s) on Google Drive', 'backupease' ), $zip_format ) ); ?>
 									</a>
 								<?php } ?>
 							</div>

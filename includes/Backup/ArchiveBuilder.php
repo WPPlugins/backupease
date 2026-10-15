@@ -6,6 +6,7 @@ use ZipArchive;
 use BackupEase\FileHandler;
 use BackupEase\BackupEngine;
 use BackupEase\Paths;
+use BackupEase\Msg;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -179,7 +180,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( false === $list_handle ) {
 			return new WP_Error(
 				'file_list_write_failed',
-				__( 'Failed to write file list for system ZIP.', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to write file list for system ZIP.', 'backupease' ) )
 			);
 		}
 
@@ -207,7 +208,7 @@ class ArchiveBuilder implements CompressionInterface {
 
 			return new WP_Error(
 				'file_list_write_failed',
-				__( 'Failed to write file list for system ZIP.', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to write file list for system ZIP.', 'backupease' ) )
 			);
 		}
 
@@ -251,9 +252,9 @@ class ArchiveBuilder implements CompressionInterface {
 				wp_delete_file( $file_list_path );
 				return new WP_Error(
 					'system_zip_failed',
-					sprintf(
+					Msg::t(
 						/* translators: %s: command output */
-						__( 'System zip command failed: %s', 'backupease' ),
+						static fn() => __( 'System zip command failed: %s', 'backupease' ),
 						$output
 					)
 				);
@@ -303,7 +304,7 @@ class ArchiveBuilder implements CompressionInterface {
 			\BackupEase\Logger::error( '[ZIP] Failed to start system ZIP process via proc_open' );
 			return new WP_Error(
 				'proc_open_failed',
-				__( 'Failed to start system ZIP process.', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to start system ZIP process.', 'backupease' ) )
 			);
 		}
 
@@ -354,7 +355,7 @@ class ArchiveBuilder implements CompressionInterface {
 
 				return new WP_Error(
 					'zip_cancelled',
-					__( 'Archive creation cancelled by user.', 'backupease' )
+					Msg::t( static fn() => __( 'Archive creation cancelled by user.', 'backupease' ) )
 				);
 			}
 
@@ -412,9 +413,9 @@ class ArchiveBuilder implements CompressionInterface {
 						if ( ! empty( $state['files_total'] ) && $state['files_total'] > 0 ) {
 							$progress = min( 100, ( $files_added_count / $state['files_total'] ) * 100 );
 							$state['progress'] = 35 + ( $progress * 0.40 );
-							$state['phase'] = sprintf(
+							$state['phase'] = Msg::t(
 								/* translators: 1: files done, 2: total files */
-								__( 'Archiving files: %1$d / %2$d', 'backupease' ),
+								static fn() => __( 'Archiving files: %1$d / %2$d', 'backupease' ),
 								min( $files_added_count, $state['files_total'] ),
 								$state['files_total']
 							);
@@ -466,7 +467,7 @@ class ArchiveBuilder implements CompressionInterface {
 
 			return new WP_Error(
 				'zip_cancelled',
-				__( 'Archive creation cancelled by user.', 'backupease' )
+				Msg::t( static fn() => __( 'Archive creation cancelled by user.', 'backupease' ) )
 			);
 		}
 
@@ -480,9 +481,9 @@ class ArchiveBuilder implements CompressionInterface {
 			\BackupEase\Logger::error( '[ZIP] Archive file not created, exit code: ' . $exit_code );
 			return new WP_Error(
 				'system_zip_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: command output */
-					__( 'System zip command failed: %s', 'backupease' ),
+					static fn() => __( 'System zip command failed: %s', 'backupease' ),
 					$full_output
 				)
 			);
@@ -522,11 +523,11 @@ class ArchiveBuilder implements CompressionInterface {
 		}
 
 		$state['progress']        = round( $zip_progress, 2 );
-		$state['phase']           = sprintf(
+		$state['phase']           = Msg::t(
 			/* translators: 1: current size, 2: estimated size */
-			__( 'Creating archive: %1$s / %2$s', 'backupease' ),
-			size_format( $current_size, 2 ),
-			size_format( $estimated_size, 2 )
+			static fn() => __( 'Creating archive: %1$s / %2$s', 'backupease' ),
+			Msg::bytes( $current_size ),
+			Msg::bytes( $estimated_size )
 		);
 		$state['last_updated_at'] = time();
 
@@ -548,7 +549,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
-				__( 'ZipArchive extension is not available. Please enable it in PHP.', 'backupease' )
+				Msg::t( static fn() => __( 'ZipArchive extension is not available. Please enable it in PHP.', 'backupease' ) )
 			);
 		}
 
@@ -561,7 +562,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( empty( $files ) ) {
 			return new WP_Error(
 				'no_files',
-				__( 'No files found to archive', 'backupease' )
+				Msg::t( static fn() => __( 'No files found to archive', 'backupease' ) )
 			);
 		}
 
@@ -578,9 +579,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( true !== $result ) {
 			return new WP_Error(
 				'zip_create_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: error code */
-					__( 'Failed to create ZIP archive. Error code: %s', 'backupease' ),
+					static fn() => __( 'Failed to create ZIP archive. Error code: %s', 'backupease' ),
 					$result
 				)
 			);
@@ -609,7 +610,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
-				__( 'ZipArchive extension is not available', 'backupease' )
+				Msg::t( static fn() => __( 'ZipArchive extension is not available', 'backupease' ) )
 			);
 		}
 
@@ -619,9 +620,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( true !== $result ) {
 			return new WP_Error(
 				'zip_open_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: error code */
-					__( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
+					static fn() => __( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
 					$result
 				)
 			);
@@ -642,7 +643,7 @@ class ArchiveBuilder implements CompressionInterface {
 					$zip->close();
 					return new WP_Error(
 						'archive_cancelled',
-						__( 'Archive creation cancelled by user.', 'backupease' )
+						Msg::t( static fn() => __( 'Archive creation cancelled by user.', 'backupease' ) )
 					);
 				}
 			}
@@ -658,7 +659,7 @@ class ArchiveBuilder implements CompressionInterface {
 				$zip    = new ZipArchive();
 				$result = $zip->open( $this->output_file, ZipArchive::CREATE );
 				if ( true !== $result ) {
-					return new WP_Error( 'zip_reopen_failed', __( 'Failed to reopen ZIP archive after memory flush.', 'backupease' ) );
+					return new WP_Error( 'zip_reopen_failed', Msg::t( static fn() => __( 'Failed to reopen ZIP archive after memory flush.', 'backupease' ) ) );
 				}
 				$files_since_flush = 0;
 			}
@@ -672,9 +673,9 @@ class ArchiveBuilder implements CompressionInterface {
 				$zip->close();
 				return new WP_Error(
 					'archive_failures',
-					sprintf(
+					Msg::t(
 						/* translators: 1: failure count, 2: last failed file */
-						__( 'Too many files failed to archive (%1$d failures). Last failed: %2$s', 'backupease' ),
+						static fn() => __( 'Too many files failed to archive (%1$d failures). Last failed: %2$s', 'backupease' ),
 						count( $this->failed_files ),
 						$file_path
 					)
@@ -690,7 +691,7 @@ class ArchiveBuilder implements CompressionInterface {
 				$zip    = new ZipArchive();
 				$result = $zip->open( $this->output_file, ZipArchive::CREATE );
 				if ( true !== $result ) {
-					return new WP_Error( 'zip_reopen_failed', __( 'Failed to reopen ZIP archive.', 'backupease' ) );
+					return new WP_Error( 'zip_reopen_failed', Msg::t( static fn() => __( 'Failed to reopen ZIP archive.', 'backupease' ) ) );
 				}
 				$files_since_flush = 0;
 				$bytes_since_flush = 0;
@@ -704,9 +705,9 @@ class ArchiveBuilder implements CompressionInterface {
 				$state['progress']    = 35 + (int) ( $progress * 0.4 );
 				$state['files_total'] = $total_files;
 				$state['files_done']  = min( $this->files_processed, $total_files );
-				$state['phase']    = sprintf(
+				$state['phase']    = Msg::t(
 					/* translators: 1: files processed, 2: total files */
-					__( 'Archiving files: %1$d / %2$d', 'backupease' ),
+					static fn() => __( 'Archiving files: %1$d / %2$d', 'backupease' ),
 					min( $this->files_processed, $total_files ),
 					$total_files
 				);
@@ -719,7 +720,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( false === $close_result ) {
 			return new WP_Error(
 				'zip_close_failed',
-				__( 'Failed to finalize ZIP archive. Disk may be full or file corrupted.', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to finalize ZIP archive. Disk may be full or file corrupted.', 'backupease' ) )
 			);
 		}
 
@@ -727,9 +728,9 @@ class ArchiveBuilder implements CompressionInterface {
 
 		$state['files_total'] = $total_files;
 		$state['files_done']  = $total_files;
-		$state['phase']       = sprintf(
+		$state['phase']       = Msg::t(
 			/* translators: 1: files processed, 2: total files */
-			__( 'Archiving files: %1$d / %2$d', 'backupease' ),
+			static fn() => __( 'Archiving files: %1$d / %2$d', 'backupease' ),
 			$total_files,
 			$total_files
 		);
@@ -747,7 +748,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
-				__( 'ZipArchive extension is not available', 'backupease' )
+				Msg::t( static fn() => __( 'ZipArchive extension is not available', 'backupease' ) )
 			);
 		}
 
@@ -761,9 +762,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( true !== $result ) {
 			return new WP_Error(
 				'zip_open_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: error code */
-					__( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
+					static fn() => __( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
 					$result
 				)
 			);
@@ -811,9 +812,9 @@ class ArchiveBuilder implements CompressionInterface {
 				$zip->close();
 				return new WP_Error(
 					'archive_failures',
-					sprintf(
+					Msg::t(
 						/* translators: 1: failure count, 2: last failed file */
-						__( 'Too many files failed to archive (%1$d failures). Last failed: %2$s', 'backupease' ),
+						static fn() => __( 'Too many files failed to archive (%1$d failures). Last failed: %2$s', 'backupease' ),
 						count( $this->failed_files ),
 						$file_path
 					)
@@ -834,7 +835,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( false === $close_result ) {
 			return new WP_Error(
 				'zip_close_failed',
-				__( 'Failed to finalize ZIP archive. Disk may be full or file corrupted.', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to finalize ZIP archive. Disk may be full or file corrupted.', 'backupease' ) )
 			);
 		}
 
@@ -857,9 +858,9 @@ class ArchiveBuilder implements CompressionInterface {
 				'failed_files'      => count( $this->failed_files ),
 				'bytes_total'       => $this->total_bytes,
 				'bytes_processed'   => $this->bytes_processed,
-				'message'           => sprintf(
+				'message'           => Msg::t(
 					/* translators: 1: files processed, 2: total files */
-					__( 'Archiving files: %1$d / %2$d', 'backupease' ),
+					static fn() => __( 'Archiving files: %1$d / %2$d', 'backupease' ),
 					$total_files,
 					$total_files
 				),
@@ -875,9 +876,9 @@ class ArchiveBuilder implements CompressionInterface {
 			'failed_files'      => count( $this->failed_files ),
 			'bytes_total'       => $this->total_bytes,
 			'bytes_processed'   => $this->bytes_processed,
-			'message'           => sprintf(
+			'message'           => Msg::t(
 				/* translators: 1: files processed, 2: total files */
-				__( 'Archiving files: %1$d / %2$d', 'backupease' ),
+				static fn() => __( 'Archiving files: %1$d / %2$d', 'backupease' ),
 				min( $this->files_processed, $total_files ),
 				$total_files
 			),
@@ -895,16 +896,16 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
-				__( 'ZipArchive extension is not available', 'backupease' )
+				Msg::t( static fn() => __( 'ZipArchive extension is not available', 'backupease' ) )
 			);
 		}
 
 		if ( ! file_exists( $file_path ) ) {
 			return new WP_Error(
 				'file_not_found',
-				sprintf(
+				Msg::t(
 					/* translators: %s: file path */
-					__( 'File not found: %s', 'backupease' ),
+					static fn() => __( 'File not found: %s', 'backupease' ),
 					$file_path
 				)
 			);
@@ -916,9 +917,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( true !== $result ) {
 			return new WP_Error(
 				'zip_open_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: error code */
-					__( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
+					static fn() => __( 'Failed to open ZIP archive. Error code: %s', 'backupease' ),
 					$result
 				)
 			);
@@ -932,9 +933,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! $add_result ) {
 			return new WP_Error(
 				'add_file_failed',
-				sprintf(
+				Msg::t(
 					/* translators: %s: file path */
-					__( 'Failed to add file to archive: %s', 'backupease' ),
+					static fn() => __( 'Failed to add file to archive: %s', 'backupease' ),
 					$file_path
 				)
 			);
@@ -954,9 +955,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! file_exists( $sql_file ) ) {
 			return new WP_Error(
 				'sql_file_not_found',
-				sprintf(
+				Msg::t(
 					/* translators: %s: file path */
-					__( 'Database SQL file not found: %s', 'backupease' ),
+					static fn() => __( 'Database SQL file not found: %s', 'backupease' ),
 					$sql_file
 				)
 			);
@@ -974,7 +975,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! file_exists( $this->output_file ) ) {
 			return new WP_Error(
 				'archive_not_found',
-				__( 'Archive file not found', 'backupease' )
+				Msg::t( static fn() => __( 'Archive file not found', 'backupease' ) )
 			);
 		}
 
@@ -983,7 +984,7 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( false === $size ) {
 			return new WP_Error(
 				'size_check_failed',
-				__( 'Failed to get archive file size', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to get archive file size', 'backupease' ) )
 			);
 		}
 
@@ -999,14 +1000,14 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			return new WP_Error(
 				'ziparchive_unavailable',
-				__( 'ZipArchive extension is not available', 'backupease' )
+				Msg::t( static fn() => __( 'ZipArchive extension is not available', 'backupease' ) )
 			);
 		}
 
 		if ( ! file_exists( $this->output_file ) ) {
 			return new WP_Error(
 				'archive_not_found',
-				__( 'Archive file not found', 'backupease' )
+				Msg::t( static fn() => __( 'Archive file not found', 'backupease' ) )
 			);
 		}
 
@@ -1016,9 +1017,9 @@ class ArchiveBuilder implements CompressionInterface {
 		if ( true !== $result ) {
 			return new WP_Error(
 				'archive_corrupted',
-				sprintf(
+				Msg::t(
 					/* translators: %s: error code */
-					__( 'Archive verification failed. Error code: %s', 'backupease' ),
+					static fn() => __( 'Archive verification failed. Error code: %s', 'backupease' ),
 					$result
 				)
 			);

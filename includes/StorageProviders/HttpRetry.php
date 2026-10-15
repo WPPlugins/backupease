@@ -64,15 +64,30 @@ trait HttpRetry {
 	private function request_with_retry( string $url, array $args ) {
 		$attempt = 0;
 
+		$drop_stalled = static function ( $handle ): void {
+			curl_setopt( $handle, CURLOPT_LOW_SPEED_LIMIT, 1 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt
+			curl_setopt( $handle, CURLOPT_LOW_SPEED_TIME, 120 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt
+		};
+
 		while ( true ) {
+			add_action( 'http_api_curl', $drop_stalled );
 			$response = wp_remote_request( $url, $args );
+			remove_action( 'http_api_curl', $drop_stalled );
 			++$attempt;
 
-			if ( $attempt > self::$http_retry_max_attempts || ! $this->is_transient_failure( $response ) ) {
+			$transient = $this->is_transient_failure( $response );
+
+			if ( $attempt > self::$http_retry_max_attempts || ! $transient ) {
+				\BackupEase\Plugin::record_request_outcome( $transient );
+
 				return $response;
 			}
 
-			sleep( $this->retry_delay( $response, $attempt ) );
+			$delay  = $this->retry_delay( $response, $attempt );
+			$reason = is_wp_error( $response ) ? $response->get_error_message() : 'HTTP ' . wp_remote_retrieve_response_code( $response );
+			\BackupEase\Logger::warning( sprintf( 'Request to %s failed (%s); retry %d of %d in %d s', (string) wp_parse_url( $url, PHP_URL_HOST ), $reason, $attempt, self::$http_retry_max_attempts, $delay ) );
+
+			sleep( $delay );
 		}
 	}
 

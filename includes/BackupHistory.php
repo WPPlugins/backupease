@@ -14,10 +14,18 @@ class BackupHistory {
 	const POST_TYPE = 'backupease_backup';
 
 	/**
+	 * Retention group of the restore points made before updates. Matches the key
+	 * get_retention_group() builds for a run with that trigger.
+	 */
+	const RESTORE_POINT_GROUP = 'trigger:' . Features\UpdatePrompt::TRIGGER;
+
+	/**
 	 * Initialize backup history
 	 */
 	public static function init(): void {
 		add_action( 'init', [ __CLASS__, 'register_post_type' ] );
+
+		Restore\RestorePointIndex::init();
 	}
 
 	/**
@@ -89,6 +97,10 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_label', sanitize_text_field( $data['label'] ) );
 		}
 
+		if ( ! empty( $data['schedule_id'] ) ) {
+			update_post_meta( $post_id, '_backupease_schedule_id', sanitize_key( $data['schedule_id'] ) );
+		}
+
 		if ( isset( $data['db_file'] ) ) {
 			$db_file = wp_normalize_path( $data['db_file'] );
 			update_post_meta( $post_id, '_backupease_db_file', $db_file );
@@ -137,6 +149,10 @@ class BackupHistory {
 
 		if ( isset( $data['failed_destinations'] ) && is_array( $data['failed_destinations'] ) && ! empty( $data['failed_destinations'] ) ) {
 			update_post_meta( $post_id, '_backupease_failed_destinations', $data['failed_destinations'] );
+		}
+
+		if ( isset( $data['status'] ) && 'complete' === $data['status'] ) {
+			Restore\RestorePointIndex::backup_saved( $post_id );
 		}
 
 		return $post_id;
@@ -248,9 +264,14 @@ class BackupHistory {
 	/**
 	 * Cleanup old backups based on retention policy (legacy - calls new provider-specific methods)
 	 *
+	 * @param array $context Optional. The run that just finished, as `trigger` and
+	 *                       `schedule_id`. When given, local retention only looks at
+	 *                       backups from that same source. Empty (the Run Cleanup
+	 *                       button) checks every source, each against its own rule.
+	 *
 	 * @return array Stats about cleanup operation
 	 */
-	public static function cleanup_old_backups(): array {
+	public static function cleanup_old_backups( array $context = [] ): array {
 		/**
 		 * Storage providers whose retention policy runs during cleanup.
 		 *
@@ -267,7 +288,7 @@ class BackupHistory {
 		$kept_ids    = [];
 
 		foreach ( $providers as $provider ) {
-			$results     = self::cleanup_backups_by_provider( (string) $provider );
+			$results     = self::cleanup_backups_by_provider( (string) $provider, $context );
 			$deleted_ids = array_merge( $deleted_ids, $results['deleted_ids'] );
 			$kept_ids    = array_merge( $kept_ids, $results['kept_ids'] );
 		}
@@ -504,7 +525,7 @@ class BackupHistory {
 			return [ 'count' => 0, 'size' => 0 ];
 		}
 
-		$protected        = [ '.', '..', '.htaccess', 'index.php', 'web.config' ];
+		$protected        = [ '.', '..', '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME ];
 		$referenced_files = self::get_referenced_files();
 
 		foreach ( $items as $item ) {
@@ -573,10 +594,12 @@ class BackupHistory {
 	 *
 	 * @param string $provider Storage provider slug - 'local' or 'googledrive' here,
 	 *                         plus whatever `backupease_retention_providers` adds.
+	 * @param array  $context  Optional. See cleanup_old_backups(). Only the local
+	 *                         provider uses it; remote retention stays global.
 	 *
 	 * @return array Stats about cleanup operation
 	 */
-	public static function cleanup_backups_by_provider( string $provider ): array {
+	public static function cleanup_backups_by_provider( string $provider, array $context = [] ): array {
 		$settings = Plugin::get_settings();
 
 		/**
@@ -586,7 +609,9 @@ class BackupHistory {
 		 * inside its own settings option. Pro stores its five providers as
 		 * `{slug}_retention_*` in a separate option, so it overrides this filter;
 		 * without it the free defaults would silently be applied to Pro
-		 * destinations. Returning `enabled => false` skips the provider entirely.
+		 * destinations. Returning `enabled => false` skips the provider entirely,
+		 * except for `local`, where it only switches off the global rule: a
+		 * schedule with its own local rule still applies it.
 		 *
 		 * @param array  $config   Keys: enabled (bool), policy (string), count (int), days (int).
 		 * @param string $provider Provider slug.
@@ -602,7 +627,9 @@ class BackupHistory {
 			$provider
 		);
 
-		if ( empty( $config['enabled'] ) ) {
+		$is_local = ( 'local' === $provider );
+
+		if ( ! $is_local && empty( $config['enabled'] ) ) {
 			return [
 				'deleted'     => 0,
 				'kept'        => 0,
@@ -612,7 +639,6 @@ class BackupHistory {
 			];
 		}
 
-		$policy = $config['policy'];
 		$backups_to_delete = [];
 
 		$all_backups = get_posts(
@@ -627,6 +653,10 @@ class BackupHistory {
 
 		$provider_backups = [];
 		foreach ( $all_backups as $backup ) {
+			if ( $is_local && 'failed' === get_post_meta( $backup->ID, '_backupease_status', true ) ) {
+				continue;
+			}
+
 			$storage_locations = get_post_meta( $backup->ID, '_backupease_storage_locations', true );
 
 			if ( empty( $storage_locations ) ) {
@@ -643,38 +673,46 @@ class BackupHistory {
 			}
 		}
 
-		$total_backups = count( $provider_backups );
+		$groups = [];
+		if ( $is_local ) {
+			foreach ( $provider_backups as $backup ) {
+				$group = self::get_retention_group(
+					(string) get_post_meta( $backup->ID, '_backupease_schedule_id', true ),
+					(string) get_post_meta( $backup->ID, '_backupease_trigger', true )
+				);
 
-		if ( 'count' === $policy || 'both' === $policy ) {
-			$retention_count = intval( $config['count'] );
-
-			if ( $retention_count < 1 ) {
-				$retention_count = 5;
+				$groups[ $group ][] = $backup;
 			}
 
-			if ( $total_backups > $retention_count ) {
-				$excess_backups = array_slice( $provider_backups, $retention_count );
-				foreach ( $excess_backups as $backup ) {
-					$backups_to_delete[ $backup->ID ] = $backup;
-				}
+			if ( ! empty( $context ) ) {
+				$scope  = self::get_retention_group(
+					(string) ( $context['schedule_id'] ?? '' ),
+					(string) ( $context['trigger'] ?? 'manual' )
+				);
+				$groups = isset( $groups[ $scope ] ) ? [ $scope => $groups[ $scope ] ] : [];
+			}
+		} else {
+			foreach ( $provider_backups as $backup ) {
+				$is_restore_point = Features\UpdatePrompt::TRIGGER === get_post_meta( $backup->ID, '_backupease_trigger', true );
+
+				$groups[ $is_restore_point ? self::RESTORE_POINT_GROUP : '' ][] = $backup;
 			}
 		}
 
-		if ( 'days' === $policy || 'both' === $policy ) {
-			$retention_days = intval( $config['days'] );
-
-			if ( $retention_days < 1 ) {
-				$retention_days = 30;
+		$checked_backups = [];
+		foreach ( $groups as $group => $group_backups ) {
+			if ( self::RESTORE_POINT_GROUP === $group ) {
+				$group_config = self::get_restore_point_config();
+			} else {
+				$group_config = $is_local ? self::get_local_group_config( (string) $group, $config ) : $config;
 			}
 
-			$cutoff_date = current_time( 'timestamp' ) - ( $retention_days * DAY_IN_SECONDS );
-
-			foreach ( $provider_backups as $backup ) {
-				$backup_date = strtotime( $backup->post_date );
-				if ( $backup_date < $cutoff_date ) {
-					$backups_to_delete[ $backup->ID ] = $backup;
-				}
+			if ( empty( $group_config['enabled'] ) ) {
+				continue;
 			}
+
+			$checked_backups    = array_merge( $checked_backups, $group_backups );
+			$backups_to_delete += self::select_expired_backups( $group_backups, $group_config );
 		}
 
 		$deleted_ids = [];
@@ -685,7 +723,7 @@ class BackupHistory {
 		}
 
 		$deleted_count = count( $deleted_ids );
-		$kept_ids      = array_values( array_diff( wp_list_pluck( $provider_backups, 'ID' ), $deleted_ids ) );
+		$kept_ids      = array_values( array_diff( wp_list_pluck( $checked_backups, 'ID' ), $deleted_ids ) );
 		$kept_count    = count( $kept_ids );
 
 		return [
@@ -701,6 +739,129 @@ class BackupHistory {
 				$kept_count
 			),
 		];
+	}
+
+	/**
+	 * Which local retention group a backup, or a finished run, belongs to.
+	 *
+	 * A schedule ID wins. Without one, a known trigger ('manual', or Pro's
+	 * 'scheduled_pro') forms its own group. A 'scheduled' backup with no schedule
+	 * ID, or one with no trigger at all, was made before backups recorded their
+	 * schedule. Its schedule cannot be told reliably (names change), so those share
+	 * a 'legacy' group that no newer backup competes with.
+	 *
+	 * @param string $schedule_id Schedule ID, or ''.
+	 * @param string $trigger     Trigger, or ''.
+	 *
+	 * @return string Group key.
+	 */
+	private static function get_retention_group( string $schedule_id, string $trigger ): string {
+		if ( '' !== $schedule_id ) {
+			return 'schedule:' . $schedule_id;
+		}
+
+		if ( '' === $trigger || 'scheduled' === $trigger ) {
+			return 'legacy';
+		}
+
+		return 'trigger:' . $trigger;
+	}
+
+	/**
+	 * Local retention rule for one group.
+	 *
+	 * A schedule set to its own rule uses that rule. Everything else (manual
+	 * backups, older backups, a schedule on "Use global setting", a schedule that
+	 * has since been deleted) uses the global local rule.
+	 *
+	 * @param string $group  Group key from get_retention_group().
+	 * @param array  $global Global local config: enabled, policy, count, days.
+	 *
+	 * @return array Config in the same shape.
+	 */
+	private static function get_local_group_config( string $group, array $global ): array {
+		if ( 0 !== strpos( $group, 'schedule:' ) ) {
+			return $global;
+		}
+
+		$schedule = Features\Scheduler::get_instance()->get_schedule( substr( $group, strlen( 'schedule:' ) ) );
+		if ( null === $schedule ) {
+			return $global;
+		}
+
+		$local = Features\Scheduler::get_local_retention( $schedule );
+		if ( 'global' === $local['policy'] ) {
+			return $global;
+		}
+
+		return [
+			'enabled' => true,
+			'policy'  => $local['policy'],
+			'count'   => $local['count'],
+			'days'    => $local['days'],
+		];
+	}
+
+	/**
+	 * Retention rule for restore points made before updates.
+	 *
+	 * They have a count of their own, always on, so the global local rule (which may
+	 * be off, or set to a count that suits scheduled backups) never decides how many
+	 * are kept, and they never take a slot from any other backup.
+	 *
+	 * @return array Config in the same shape as the other groups.
+	 */
+	private static function get_restore_point_config(): array {
+		return [
+			'enabled' => true,
+			'policy'  => 'count',
+			'count'   => Features\UpdatePrompt::get_keep(),
+			'days'    => 30,
+		];
+	}
+
+	/**
+	 * Backups a retention rule marks for deletion.
+	 *
+	 * @param \WP_Post[] $backups Backups, newest first.
+	 * @param array      $config  Keys: policy (string), count (int), days (int).
+	 *
+	 * @return array<int,\WP_Post> Backups to delete, keyed by post ID.
+	 */
+	private static function select_expired_backups( array $backups, array $config ): array {
+		$policy            = $config['policy'] ?? 'count';
+		$backups_to_delete = [];
+
+		if ( 'count' === $policy || 'both' === $policy ) {
+			$retention_count = intval( $config['count'] ?? 0 );
+
+			if ( $retention_count < 1 ) {
+				$retention_count = 5;
+			}
+
+			foreach ( array_slice( $backups, $retention_count ) as $backup ) {
+				$backups_to_delete[ $backup->ID ] = $backup;
+			}
+		}
+
+		if ( 'days' === $policy || 'both' === $policy ) {
+			$retention_days = intval( $config['days'] ?? 0 );
+
+			if ( $retention_days < 1 ) {
+				$retention_days = 30;
+			}
+
+			$cutoff_date = current_time( 'timestamp' ) - ( $retention_days * DAY_IN_SECONDS );
+
+			foreach ( $backups as $backup ) {
+				$backup_date = strtotime( $backup->post_date );
+				if ( $backup_date < $cutoff_date ) {
+					$backups_to_delete[ $backup->ID ] = $backup;
+				}
+			}
+		}
+
+		return $backups_to_delete;
 	}
 
 	/**
@@ -865,6 +1026,11 @@ class BackupHistory {
 		}
 
 		update_post_meta( $post_id, '_backupease_storage_locations', $storage_locations );
+
+		if ( 'local' === $provider ) {
+			Restore\RestorePointIndex::refresh();
+		}
+
 		return true;
 	}
 
@@ -910,6 +1076,30 @@ class BackupHistory {
 		}
 
 		return self::has_local_copy( $post_id );
+	}
+
+	/**
+	 * Name the format of a files archive from its file name.
+	 *
+	 * The download menu used to say "ZIP" for every files archive, which hid the
+	 * real file of a .tar.gz or .tar.zst backup.
+	 *
+	 * @param string $file Archive path or name.
+	 *
+	 * @return string "TAR.ZST", "TAR.GZ" or "ZIP".
+	 */
+	public static function archive_format_label( string $file ): string {
+		$name = strtolower( basename( $file ) );
+
+		if ( '.tar.zst' === substr( $name, -8 ) ) {
+			return 'TAR.ZST';
+		}
+
+		if ( '.tar.gz' === substr( $name, -7 ) || '.tgz' === substr( $name, -4 ) ) {
+			return 'TAR.GZ';
+		}
+
+		return 'ZIP';
 	}
 
 	/**

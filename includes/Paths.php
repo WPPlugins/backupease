@@ -227,6 +227,19 @@ final class Paths {
 	}
 
 	/**
+	 * Random part appended to backup file names so they cannot be guessed.
+	 *
+	 * A name built only from the host and the start time can be worked out by
+	 * anyone who knows roughly when a backup ran. Nothing reads these names back
+	 * (history stores the full path), so older backups without the part keep working.
+	 *
+	 * @return string 12 lowercase letters and digits.
+	 */
+	public static function get_random_suffix(): string {
+		return strtolower( wp_generate_password( 12, false ) );
+	}
+
+	/**
 	 * Normalize a path relative to the WordPress site root.
 	 *
 	 * Resilient against hosts where get_home_path() resolves through a

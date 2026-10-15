@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.3.3
+Stable tag: 2.4.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -239,6 +239,9 @@ For support, please visit our [support page](https://precisionwp.net/my-account/
 
 Unlock all Pro features with BackupEase Pro.
 
+= Where do I report security bugs found in this plugin? =
+Please report security bugs found in the source code of the BackupEase plugin through the [Patchstack Vulnerability Disclosure Program](https://patchstack.com/database/vdp/4065caa0-41fc-4811-ab88-ce768e1f03a0). The Patchstack team will assist you with verification, CVE assignment, and notify the developers of this plugin.
+
 == Screenshots ==
 
 1. Dashboard
@@ -251,6 +254,32 @@ Unlock all Pro features with BackupEase Pro.
 8. Settings
 
 == Changelog ==
+
+= 2.4.0 =
+
+- Added: Emergency restore. Create a private, one-time link in Settings that puts your site back even when WordPress will not load. It is also available from the command line, and from the email WordPress sends when a plugin breaks your site.
+- Added: Offer to save a backup before you update WordPress, a plugin or a theme, so you can go back if something breaks. Choose what it saves and how many to keep in Settings. Automatic updates can wait for one too, if you turn that on.
+- Added: Backups saved as .tar.gz or Zstandard (with BackupEase Pro) can now be restored, and the download buttons show the real format.
+- Added: The Test button now works on backups that hold only files.
+- Added: Each schedule can now keep its own number of local backups.
+- Added: An upload that stalls or is cut off by your server now starts again on its own.
+- Added: A setting to delete your backups and settings when the plugin is deleted. It is off by default.
+- Fixed: Cleaning up old backups could delete another schedule's backups, or your last good one.
+- Fixed: Progress messages and errors now show in your language.
+- Fixed: Backups kept only in cloud storage could not always be restored.
+- Fixed: Closing a "Restore stopped" message brought it back when the page was refreshed.
+- Fixed: An undo that could not put back every file now keeps your old copies and tells you where they are.
+- Fixed: A backup that stopped or hit a database error part way could be saved as if it had finished.
+- Fixed: A restore that failed part way could leave temporary files and database tables behind.
+- Fixed: A backup that failed to start now shows an error straight away.
+- Fixed: Restoring a damaged backup could write files outside your site or replace files that should never be touched.
+- Fixed: The Zstandard option could be chosen without BackupEase Pro, and the backup then came out as a ZIP.
+- Fixed: The command line backup tool always made a ZIP, whatever format was chosen in Settings.
+- Fixed: Backup downloads could be refused on Windows servers.
+- Fixed: Security improvements, including who can manage backups on multisite networks, download links that did not always expire, backup file names that were easy to guess, private details kept in database copies, and restores that could run unsafe commands from a damaged backup.
+- Fixed: Deleting BackupEase could also remove BackupEase Pro settings.
+- Tweak: Large backups upload faster.
+- Updated: Translations template.
 
 = 2.3.3 =
 

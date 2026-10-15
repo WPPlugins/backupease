@@ -1,0 +1,269 @@
+/**
+ * BackupEase emergency restore page.
+ *
+ * Loaded after PrecisionWP.css, which supplies the colours, fonts, buttons, alerts
+ * and form fields. This file only holds what is specific to this page.
+ */
+
+body {
+	margin: 0;
+	min-height: 100vh;
+}
+
+.pwp-app .be-page {
+	max-width: 640px;
+	margin: 48px auto;
+}
+
+.pwp-app .be-brand {
+	margin: 0;
+}
+
+.pwp-app .be-logo {
+	flex-shrink: 0;
+	width: 44px;
+	height: 44px;
+	object-fit: contain;
+}
+
+.pwp-app .be-body {
+	padding: 24px 22px 22px;
+}
+
+.pwp-app .be-body h1 {
+	margin: 0 0 16px;
+	color: var(--pwp-ink);
+	font-size: var(--pwp-text-2xl);
+	font-weight: 600;
+	letter-spacing: var(--pwp-tracking-tight);
+	line-height: 1.3;
+}
+
+.pwp-app .be-body p {
+	margin: 0 0 16px;
+	color: var(--pwp-ink-2);
+}
+
+.pwp-app .be-body a {
+	color: var(--pwp-moss);
+}
+
+
+/* Notices */
+
+.pwp-app .be-notice {
+	display: block;
+	margin: 16px 0;
+}
+
+.pwp-app .be-notice p {
+	margin: 0 0 8px;
+	color: inherit;
+}
+
+
+/* Forms */
+
+.pwp-app .be-form .pwp-field-group {
+	margin: 0 0 16px;
+}
+
+.pwp-app .be-form .pwp-field-input {
+	font-size: 16px;
+}
+
+.pwp-app fieldset {
+	min-inline-size: 0;
+	margin: 0 0 16px;
+	padding: 12px 16px;
+	border: 1px solid var(--pwp-line);
+	border-radius: var(--pwp-radius-lg);
+}
+
+.pwp-app legend {
+	padding: 0 6px;
+	color: var(--pwp-muted);
+	font-family: var(--pwp-font-mono);
+	font-size: 10px;
+	letter-spacing: var(--pwp-tracking-upper);
+	text-transform: uppercase;
+}
+
+.pwp-app fieldset label {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+	margin: 4px 0;
+	color: var(--pwp-ink-2);
+	font-size: var(--pwp-text-sm);
+	cursor: pointer;
+}
+
+.pwp-app fieldset input[type="radio"],
+.pwp-app fieldset input[type="checkbox"] {
+	flex-shrink: 0;
+	width: 16px;
+	height: 16px;
+	accent-color: var(--pwp-moss);
+}
+
+.pwp-app .be-point {
+	padding: 10px 12px;
+	border: 1px solid transparent;
+	border-radius: var(--pwp-radius-md);
+}
+
+.pwp-app .be-point:hover {
+	background: var(--pwp-surface-2);
+}
+
+.pwp-app .be-point:has(input:checked) {
+	background: var(--pwp-moss-bg);
+	border-color: var(--pwp-moss-border);
+}
+
+.pwp-app .be-point-date {
+	color: var(--pwp-ink);
+	font-weight: 600;
+}
+
+.pwp-app .be-point-parts,
+.pwp-app .be-help {
+	color: var(--pwp-muted);
+	font-size: var(--pwp-text-xs);
+}
+
+.pwp-app .be-body p.be-help {
+	margin: 8px 0 0;
+	color: var(--pwp-muted);
+}
+
+.pwp-app .be-link-button {
+	padding: 0;
+	background: none;
+	border: 0;
+	color: var(--pwp-muted);
+	font-family: var(--pwp-font-sans);
+	font-size: var(--pwp-text-sm);
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.pwp-app .be-link-button:hover,
+.pwp-app .be-link-button:focus {
+	color: var(--pwp-ink);
+}
+
+.pwp-app .be-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 16px 0;
+}
+
+.pwp-app .be-actions form {
+	margin: 0;
+}
+
+.pwp-app .be-sign-out {
+	margin-top: 24px;
+	padding-top: 16px;
+	border-top: 1px solid var(--pwp-line);
+}
+
+
+/* Progress */
+
+.pwp-app .be-progress {
+	height: 10px;
+	margin: 24px 0 8px;
+	overflow: hidden;
+	background: var(--pwp-surface-3);
+	border-radius: var(--pwp-radius-pill);
+}
+
+.pwp-app .be-progress-bar {
+	width: 0;
+	height: 100%;
+	background: var(--pwp-moss);
+	border-radius: inherit;
+	transition: width 0.4s var(--pwp-ease);
+}
+
+.pwp-app .be-body p.be-phase {
+	margin: 0 0 24px;
+	color: var(--pwp-muted);
+}
+
+.pwp-app .be-body p.be-phase-error {
+	color: var(--pwp-rust);
+}
+
+.pwp-app .be-log {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 220px;
+	margin: 0 0 24px;
+	padding: 12px 14px;
+	overflow-y: auto;
+	background: var(--pwp-surface-2);
+	border: 1px solid var(--pwp-line);
+	border-radius: var(--pwp-radius-lg);
+	color: var(--pwp-muted);
+	font-family: var(--pwp-font-mono);
+	font-size: 11px;
+}
+
+.pwp-app .be-log[hidden] {
+	display: none;
+}
+
+.pwp-app .be-log-line {
+	display: flex;
+	gap: 10px;
+}
+
+.pwp-app .be-log-time {
+	flex-shrink: 0;
+	color: var(--pwp-muted-2);
+}
+
+.pwp-app .be-log-line.count .be-log-msg {
+	color: var(--pwp-ink-2);
+}
+
+.pwp-app .be-log-line.warn .be-log-msg {
+	color: var(--pwp-amber);
+}
+
+.pwp-app #be-cancel {
+	margin-top: 12px;
+}
+
+.be-js #be-continue {
+	display: none;
+}
+
+.pwp-app .be-warnings {
+	margin: 16px 0;
+	color: var(--pwp-ink-2);
+}
+
+.pwp-app .be-warnings summary {
+	cursor: pointer;
+}
+
+.pwp-app .be-warnings ul {
+	margin: 8px 0 0;
+	padding-inline-start: 20px;
+	font-size: var(--pwp-text-sm);
+}
+
+@media (max-width: 680px) {
+
+	.pwp-app .be-page {
+		margin: 16px;
+	}
+}

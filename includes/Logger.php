@@ -17,6 +17,13 @@ final class Logger {
 	private string $log_file;
 
 	/**
+	 * Callback that takes every entry instead of the log file, or null.
+	 *
+	 * @var callable|null
+	 */
+	private static $handler = null;
+
+	/**
 	 * Prevents cloning of the singleton instance
 	 *
 	 * @return void
@@ -76,6 +83,38 @@ final class Logger {
 	}
 
 	/**
+	 * Send every entry to a callback instead of the log file.
+	 *
+	 * For the emergency restore page, which runs without WordPress and so cannot
+	 * resolve the log file's path the usual way. It writes to the same file itself.
+	 *
+	 * @param callable|null $handler Receives ( string $level, string $message ), or null for the log file.
+	 *
+	 * @return void
+	 */
+	public static function use_handler( ?callable $handler ): void {
+		self::$handler = $handler;
+	}
+
+	/**
+	 * Hand an entry to the callback when there is one, otherwise to the log file.
+	 *
+	 * @param string $level   Log level.
+	 * @param string $message Log message.
+	 *
+	 * @return void
+	 */
+	private static function write( string $level, string $message ): void {
+		if ( null !== self::$handler ) {
+			call_user_func( self::$handler, $level, $message );
+
+			return;
+		}
+
+		self::get_instance()->log( $level, $message );
+	}
+
+	/**
 	 * Log an INFO level message
 	 *
 	 * @param string $message Log message
@@ -83,7 +122,7 @@ final class Logger {
 	 * @return void
 	 */
 	public static function info( string $message ): void {
-		self::get_instance()->log( self::LEVEL_INFO, $message );
+		self::write( self::LEVEL_INFO, $message );
 	}
 
 	/**
@@ -94,7 +133,7 @@ final class Logger {
 	 * @return void
 	 */
 	public static function warning( string $message ): void {
-		self::get_instance()->log( self::LEVEL_WARNING, $message );
+		self::write( self::LEVEL_WARNING, $message );
 	}
 
 	/**
@@ -105,7 +144,7 @@ final class Logger {
 	 * @return void
 	 */
 	public static function error( string $message ): void {
-		self::get_instance()->log( self::LEVEL_ERROR, $message );
+		self::write( self::LEVEL_ERROR, $message );
 	}
 
 	/**

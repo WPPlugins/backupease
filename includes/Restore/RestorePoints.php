@@ -3,6 +3,7 @@ namespace BackupEase\Restore;
 
 use BackupEase\BackupHistory;
 use BackupEase\Logger;
+use BackupEase\Msg;
 use BackupEase\Paths;
 use BackupEase\Plugin;
 use WP_Error;
@@ -37,8 +38,8 @@ final class RestorePoints {
 				continue;
 			}
 
-			$has_db  = $backup['db_exists'] || '' !== self::get_remote_id( $backup, 'db' );
-			$has_zip = $backup['zip_exists'] || '' !== self::get_remote_id( $backup, 'zip' );
+			$has_db  = self::has_copy( $backup, 'db' );
+			$has_zip = self::has_copy( $backup, 'zip' );
 
 			if ( ! $has_db && ! $has_zip ) {
 				continue;
@@ -96,6 +97,49 @@ final class RestorePoints {
 	}
 
 	/**
+	 * Whether one part of a backup can be fetched, from this server or from a destination.
+	 *
+	 * @param array  $backup Backup record.
+	 * @param string $type   Either 'db' or 'zip'.
+	 *
+	 * @return bool
+	 */
+	public static function has_copy( array $backup, string $type ): bool {
+		return ! empty( $backup[ $type . '_exists' ] ) || '' !== self::get_remote_id( $backup, $type );
+	}
+
+	/**
+	 * The destination Recent Backups can send the browser to for a backup file.
+	 *
+	 * Only a part that has left this server counts, and only on a destination an add-on
+	 * has said it can build a direct download link for. Google Drive has its own link.
+	 *
+	 * @param array  $backup Backup record.
+	 * @param string $type   Either 'db' or 'zip'.
+	 *
+	 * @return string Destination slug, or '' when there is no direct download.
+	 */
+	public static function direct_download_provider( array $backup, string $type ): string {
+		if ( ! empty( $backup[ $type . '_exists' ] ) || '' !== ( $backup[ 'googledrive_' . $type . '_file_id' ] ?? '' ) ) {
+			return '';
+		}
+
+		$provider = self::get_provider( $backup, $type );
+
+		if ( 'local' === $provider || '' === self::get_remote_id( $backup, $type ) ) {
+			return '';
+		}
+
+		/**
+		 * Filters whether a storage destination can give the browser a direct download link.
+		 *
+		 * @param bool   $supported Whether an earlier handler already said yes.
+		 * @param string $provider  Destination slug.
+		 */
+		return apply_filters( 'backupease_remote_download_supported', false, $provider ) ? $provider : '';
+	}
+
+	/**
 	 * Make sure a backup file is on this server, downloading part of it if it is not.
 	 *
 	 * Returns between chunks so a multi-gigabyte archive is pulled down across as many
@@ -125,7 +169,7 @@ final class RestorePoints {
 		if ( '' === $remote_id ) {
 			return new WP_Error(
 				'file_unavailable',
-				__( 'This part of the backup is no longer available on the server or in your cloud storage.', 'backupease' )
+				Msg::t( static fn() => __( 'This part of the backup is no longer available on the server or in your cloud storage.', 'backupease' ) )
 			);
 		}
 
@@ -162,9 +206,9 @@ final class RestorePoints {
 		if ( null === $result ) {
 			return new WP_Error(
 				'no_download_handler',
-				sprintf(
+				Msg::t(
 					/* translators: %s: storage destination name */
-					__( 'BackupEase cannot download this backup from %s. Download it yourself and upload it to the server first.', 'backupease' ),
+					static fn() => __( 'BackupEase cannot download this backup from %s. Download it yourself and upload it to the server first.', 'backupease' ),
 					$provider
 				)
 			);
@@ -178,7 +222,7 @@ final class RestorePoints {
 			$done = ! empty( $result['done'] );
 
 			if ( $done && ! file_exists( $destination ) ) {
-				return new WP_Error( 'download_failed', __( 'The backup file could not be downloaded from your cloud storage.', 'backupease' ) );
+				return new WP_Error( 'download_failed', Msg::t( static fn() => __( 'The backup file could not be downloaded from your cloud storage.', 'backupease' ) ) );
 			}
 
 			return [
@@ -190,7 +234,7 @@ final class RestorePoints {
 		}
 
 		if ( ! file_exists( $destination ) ) {
-			return new WP_Error( 'download_failed', __( 'The backup file could not be downloaded from your cloud storage.', 'backupease' ) );
+			return new WP_Error( 'download_failed', Msg::t( static fn() => __( 'The backup file could not be downloaded from your cloud storage.', 'backupease' ) ) );
 		}
 
 		clearstatcache( true, $destination );
@@ -228,7 +272,7 @@ final class RestorePoints {
 		}
 
 		if ( $total < 1 ) {
-			return new WP_Error( 'download_failed', __( 'Your cloud storage did not report the size of this backup, so it cannot be downloaded.', 'backupease' ) );
+			return new WP_Error( 'download_failed', Msg::t( static fn() => __( 'Your cloud storage did not report the size of this backup, so it cannot be downloaded.', 'backupease' ) ) );
 		}
 
 		do {
@@ -252,7 +296,7 @@ final class RestorePoints {
 		if ( $done && (int) filesize( $destination ) !== $total ) {
 			return new WP_Error(
 				'download_incomplete',
-				__( 'The backup did not download in one piece. Please try again.', 'backupease' )
+				Msg::t( static fn() => __( 'The backup did not download in one piece. Please try again.', 'backupease' ) )
 			);
 		}
 

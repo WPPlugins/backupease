@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase - Scheduled Backup, Restore & Site Migration
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.3.3
+ * Version: 2.4.0
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.3.3' );
+define( 'BACKUPEASE_VERSION', '2.4.0' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -48,6 +48,14 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 } elseif ( ! version_compare( get_bloginfo( 'version' ), '5.3', '>=' ) ) {
 	add_action( 'admin_notices', 'backupease_fail_wp_version' );
 } else {
+	// The link in the recovery email, and keeping BackupEase first in the list of active
+	// plugins so it is loaded before anything that can crash. Both are added here, at file
+	// scope, rather than on plugins_loaded, which only fires once every plugin has loaded.
+	// Nothing in this block may depend on anything that can fail.
+	add_filter( 'recovery_mode_email', [ 'BackupEase\Restore\RecoveryEmail', 'filter' ], 10, 2 );
+	add_filter( 'pre_update_option_active_plugins', [ 'BackupEase\Restore\RecoveryEmail', 'load_first' ] );
+	add_action( 'admin_init', [ 'BackupEase\Restore\RecoveryEmail', 'maybe_reorder_once' ] );
+
 	// Plugin activation
 	register_activation_hook( __FILE__, function() {
 		BackupEase\Plugin::activate();

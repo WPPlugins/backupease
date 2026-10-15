@@ -305,7 +305,7 @@ final class Exclusions {
 	 * @return void
 	 */
 	public function maybe_auto_add_backup_directories(): void {
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! Plugin::can_manage_backups() ) {
 			return;
 		}
 

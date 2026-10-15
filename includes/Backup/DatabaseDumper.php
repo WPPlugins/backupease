@@ -4,6 +4,8 @@ namespace BackupEase\Backup;
 use WP_Error;
 use BackupEase\FileHandler;
 use BackupEase\BackupEngine;
+use BackupEase\Msg;
+use BackupEase\Restore\SqlImporter;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -36,6 +38,13 @@ class DatabaseDumper {
 	 * @var array
 	 */
 	private array $included_tables = [];
+
+	/**
+	 * Tables a restore is working with, which never go into a backup.
+	 *
+	 * @var array
+	 */
+	private array $working_tables = [];
 
 	/**
 	 * Tables actually excluded this run (configured exclusions ∩ existing tables).
@@ -163,7 +172,7 @@ class DatabaseDumper {
 		}
 
 		$this->compute_table_lists();
-		$excluded_tables = $this->get_excluded_tables();
+		$excluded_tables = array_merge( $this->get_excluded_tables(), $this->working_tables );
 
 		$manifest_engine = BackupEngine::get_instance();
 		$manifest_state  = $manifest_engine->get_state();
@@ -648,8 +657,88 @@ class DatabaseDumper {
 			);
 		}
 
+		$this->scrub_dump_file();
+
 		\BackupEase\Logger::info( '[WP-CLI] Dump file validation passed successfully' );
 		return true;
+	}
+
+	/**
+	 * Blank this server's secrets inside a dump, keeping its length.
+	 *
+	 * The working directory secret names the folder every backup sits in, and the
+	 * settings hold the Google Drive tokens and client secret, so a copy of the dump
+	 * must not carry them. A restore keeps the live values (see
+	 * RestoreEngine::capture_preserved_options()), so nothing is lost by blanking them
+	 * here. The fill is the same length as the original, which keeps serialized
+	 * settings valid and lets the WP-CLI file be edited in place instead of copied.
+	 *
+	 * @param string $sql SQL text, as written by mysqldump or generate_insert_statements().
+	 *
+	 * @return string The same text with the secret values replaced by dashes. Stored backup
+	 *                paths are re-anchored by file name (Paths::resolve_backup_file_path()),
+	 *                so history rows stay usable.
+	 */
+	public static function scrub_secrets( string $sql ): string {
+		if ( false === strpos( $sql, 'backupease' ) && false === strpos( $sql, 'google_drive_' ) ) {
+			return $sql;
+		}
+
+		$blank = static function ( array $match ): string {
+			return $match[1] . str_repeat( '-', strlen( $match[2] ) );
+		};
+
+		$sql = preg_replace_callback( '/(backupease_dir_secret\',\s*\')([A-Za-z0-9]{32})(?=\')/', $blank, $sql );
+
+		$sql = preg_replace_callback( '/(backupease-)([A-Za-z0-9]{32})(?![A-Za-z0-9])/', $blank, $sql );
+
+		return preg_replace_callback( '/((?:google_drive_token|google_drive_refresh|google_drive_client_secret)\\\\?";s:\d+:\\\\?")([^"\\\\]+)/', $blank, $sql );
+	}
+
+	/**
+	 * Run scrub_secrets() over the finished WP-CLI dump, in place.
+	 *
+	 * Reads the file once in blocks. The blocks overlap so a value cut by the end of
+	 * one block is whole in the next. Because the fill keeps every length, the file
+	 * is only rewritten where something changed.
+	 *
+	 * @return void
+	 */
+	private function scrub_dump_file(): void {
+		$handle = fopen( $this->output_file, 'r+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Large dump, edited in place in blocks.
+
+		if ( false === $handle ) {
+			\BackupEase\Logger::warning( 'Could not open the database dump to blank this server\'s secrets.' );
+			return;
+		}
+
+		$block   = 4 * MB_IN_BYTES;
+		$overlap = 8192;
+		$offset  = 0;
+
+		while ( true ) {
+			fseek( $handle, $offset );
+			$data = fread( $handle, $block + $overlap ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+
+			if ( false === $data || '' === $data ) {
+				break;
+			}
+
+			$clean = self::scrub_secrets( $data );
+
+			if ( $clean !== $data ) {
+				fseek( $handle, $offset );
+				fwrite( $handle, $clean ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			}
+
+			if ( strlen( $data ) <= $block ) {
+				break;
+			}
+
+			$offset += $block;
+		}
+
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 	}
 
 	/**
@@ -949,7 +1038,7 @@ class DatabaseDumper {
 			$state['progress'] = round( $db_progress, 2 );
 		}
 
-		$state['phase'] = __( 'Exporting database…', 'backupease' );
+		$state['phase'] = Msg::t( static fn() => __( 'Exporting database…', 'backupease' ) );
 
 		$engine->save_state( $state );
 	}
@@ -983,9 +1072,9 @@ class DatabaseDumper {
 
 		$state['db_tables_done'] = $done;
 		$state['progress']       = round( min( 35, 5 + ( ( $done / $total ) * 30 ) ), 2 );
-		$state['phase']          = sprintf(
+		$state['phase']          = Msg::t(
 			/* translators: 1: table name, 2: current table number, 3: total tables */
-			__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
+			static fn() => __( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
 			$table,
 			$done,
 			$total
@@ -1069,6 +1158,9 @@ class DatabaseDumper {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$all = $wpdb->get_col( 'SHOW TABLES' );
 		sort( $all );
+
+		$this->working_tables = array_values( array_filter( $all, [ SqlImporter::class, 'is_working_table' ] ) );
+		$all                  = array_values( array_diff( $all, $this->working_tables ) );
 
 		$excluded = $this->get_excluded_tables();
 		if ( ! empty( $excluded ) ) {
@@ -1202,9 +1294,9 @@ class DatabaseDumper {
 				$done                    = ( false !== $current_index ? (int) $current_index : 0 ) + 1;
 				$state['progress']       = 5 + (int) ( $progress * 0.3 );
 				$state['db_tables_done'] = $done;
-				$state['phase']          = sprintf(
+				$state['phase']          = Msg::t(
 					/* translators: 1: table name, 2: current table number, 3: total tables */
-					__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
+					static fn() => __( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
 					$this->current_table,
 					$done,
 					$total_tables
@@ -1243,6 +1335,10 @@ class DatabaseDumper {
 			ARRAY_A
 		);
 
+		if ( '' !== $wpdb->last_error ) {
+			return $this->rows_failed( $table );
+		}
+
 		if ( empty( $rows ) ) {
 			return [ 'table_complete' => true ];
 		}
@@ -1273,6 +1369,14 @@ class DatabaseDumper {
 	public function process_chunk() {
 		global $wpdb;
 
+		if ( empty( $this->tables ) ) {
+			return [
+				'complete' => true,
+				'progress' => 100,
+				'message'  => Msg::t( static fn() => __( 'Database dump complete', 'backupease' ) ),
+			];
+		}
+
 		wp_suspend_cache_addition( true );
 
 		if ( empty( $this->current_table ) ) {
@@ -1291,7 +1395,7 @@ class DatabaseDumper {
 				return [
 					'complete' => true,
 					'progress' => 100,
-					'message'  => __( 'Database dump complete', 'backupease' ),
+					'message'  => Msg::t( static fn() => __( 'Database dump complete', 'backupease' ) ),
 				];
 			}
 
@@ -1311,7 +1415,7 @@ class DatabaseDumper {
 					return [
 						'complete' => true,
 						'progress' => 100,
-						'message'  => __( 'Database dump complete', 'backupease' ),
+						'message'  => Msg::t( static fn() => __( 'Database dump complete', 'backupease' ) ),
 					];
 				}
 			}
@@ -1326,9 +1430,9 @@ class DatabaseDumper {
 			'current_table' => $this->current_table,
 			'tables_total'  => count( $this->tables ),
 			'tables_done'   => $table_index,
-			'message'       => sprintf(
+			'message'       => Msg::t(
 				/* translators: 1: table name, 2: current table number, 3: total tables */
-				__( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
+				static fn() => __( 'Exporting table: %1$s (%2$d/%3$d)', 'backupease' ),
 				$this->current_table,
 				$table_index + 1,
 				count( $this->tables )
@@ -1365,6 +1469,10 @@ class DatabaseDumper {
 			ARRAY_A
 		);
 
+		if ( '' !== $wpdb->last_error ) {
+			return $this->rows_failed( $table );
+		}
+
 		if ( empty( $rows ) ) {
 			return [ 'table_complete' => true ];
 		}
@@ -1385,6 +1493,28 @@ class DatabaseDumper {
 		unset( $sql );
 
 		return [ 'table_complete' => false ];
+	}
+
+	/**
+	 * The error for a row query that failed.
+	 *
+	 * @param string $table Table name.
+	 *
+	 * @return WP_Error
+	 */
+	private function rows_failed( string $table ): WP_Error {
+		global $wpdb;
+
+		\BackupEase\Logger::error( sprintf( 'Database dump: reading rows of %s failed: %s', $table, $wpdb->last_error ) );
+
+		return new WP_Error(
+			'read_rows_failed',
+			sprintf(
+				/* translators: %s: table name */
+				__( 'Failed to read the rows of: %s', 'backupease' ),
+				$table
+			)
+		);
 	}
 
 	/**
@@ -1460,7 +1590,7 @@ class DatabaseDumper {
 		$sql .= "INSERT INTO `{$table}` ({$columns_sql}) VALUES\n";
 		$sql .= implode( ",\n", $values_array ) . ";\n";
 
-		return $sql;
+		return self::scrub_secrets( $sql );
 	}
 
 	/**

@@ -2,6 +2,7 @@
 namespace BackupEase\StorageProviders;
 
 use WP_Error;
+use BackupEase\Msg;
 use BackupEase\Plugin;
 
 defined( 'ABSPATH' ) || exit;
@@ -17,16 +18,22 @@ class GoogleDrive implements StorageInterface {
 	private ?GoogleDriveAPI $api = null;
 	private bool $authenticated = false;
 	private string $folder_id = '';
-	private int $chunk_size = 5242880; // 5MB default
+	private int $chunk_size = 5242880; // Download chunk, 5 MB like the other providers.
 
 	/**
 	 * Constructor
 	 */
 	public function __construct() {
 		$this->api = new GoogleDriveAPI();
+	}
 
-		$config           = \BackupEase\BackupEngine::get_instance()->get_aggressiveness_config();
-		$this->chunk_size = $config['upload_chunk_size'] ?? 5242880;
+	/**
+	 * Bytes per resumable-upload request. Drive requires a multiple of 256 KiB.
+	 *
+	 * @return int
+	 */
+	private function upload_chunk_size(): int {
+		return UploadChunkSize::bytes( 'googledrive', 262144, 262144 );
 	}
 
 	/**
@@ -40,7 +47,7 @@ class GoogleDrive implements StorageInterface {
 		if ( empty( $credentials['client_id'] ) || empty( $credentials['client_secret'] ) ) {
 			return new WP_Error(
 				'missing_credentials',
-				__( 'Google Drive client ID and client secret are required', 'backupease' )
+				Msg::t( static fn() => __( 'Google Drive client ID and client secret are required', 'backupease' ) )
 			);
 		}
 
@@ -75,7 +82,7 @@ class GoogleDrive implements StorageInterface {
 			if ( empty( $credentials['refresh_token'] ) ) {
 				return new WP_Error(
 					'not_connected',
-					__( 'Google Drive is not connected. Authorize access in Settings first.', 'backupease' )
+					Msg::t( static fn() => __( 'Google Drive is not connected. Authorize access in Settings first.', 'backupease' ) )
 				);
 			}
 
@@ -119,7 +126,7 @@ class GoogleDrive implements StorageInterface {
 				} else {
 					return new WP_Error(
 						'token_expired',
-						__( 'Access token expired and no refresh token available', 'backupease' )
+						Msg::t( static fn() => __( 'Access token expired and no refresh token available', 'backupease' ) )
 					);
 				}
 			}
@@ -139,7 +146,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -165,7 +172,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -173,7 +180,7 @@ class GoogleDrive implements StorageInterface {
 			\BackupEase\Logger::error( 'GoogleDrive::upload_file called with empty file path' );
 			return new WP_Error(
 				'empty_path',
-				__( 'Empty file path provided to upload_file()', 'backupease' )
+				Msg::t( static fn() => __( 'Empty file path provided to upload_file()', 'backupease' ) )
 			);
 		}
 
@@ -181,9 +188,9 @@ class GoogleDrive implements StorageInterface {
 			\BackupEase\Logger::error( sprintf( 'GoogleDrive: File not found for upload: %s', basename( $local_file_path ) ) );
 			return new WP_Error(
 				'file_not_found',
-				sprintf(
+				Msg::t(
 					/* translators: %s: file name */
-					__( 'Local file not found: %s', 'backupease' ),
+					static fn() => __( 'Local file not found: %s', 'backupease' ),
 					basename( $local_file_path )
 				)
 			);
@@ -215,6 +222,7 @@ class GoogleDrive implements StorageInterface {
 		$offset     = 0;
 		$iterations = 0;
 		$backup_id  = (int) ( $options['backup_id'] ?? 0 );
+		$chunk_size = $this->upload_chunk_size();
 
 		while ( $offset < $file_size ) {
 			if ( Plugin::is_upload_cancelled( $backup_id, 'googledrive' ) ) {
@@ -222,11 +230,28 @@ class GoogleDrive implements StorageInterface {
 
 				return new WP_Error(
 					'backupease_upload_cancelled',
-					__( 'Upload cancelled', 'backupease' )
+					Msg::t( static fn() => __( 'Upload cancelled', 'backupease' ) )
 				);
 			}
 
-			$result = $this->api->upload_chunk( $upload_url, $local_file_path, $offset, $this->chunk_size );
+			if ( $backup_id > 0 ) {
+				$chunk_start = $offset;
+				Plugin::report_upload_bytes( function ( int $sent ) use ( $chunk_start, $chunk_size, $file_size, $options, $backup_id ): void {
+					$this->update_upload_progress(
+						$chunk_start + min( $sent, $chunk_size ),
+						$file_size,
+						(float) ( $options['progress_start'] ?? 75.0 ),
+						(float) ( $options['progress_end'] ?? 100.0 ),
+						$backup_id
+					);
+				} );
+			}
+
+			$result = $this->api->upload_chunk( $upload_url, $local_file_path, $offset, $chunk_size );
+
+			if ( $backup_id > 0 ) {
+				Plugin::report_upload_bytes( null );
+			}
 
 			if ( is_wp_error( $result ) ) {
 				return $result;
@@ -261,7 +286,7 @@ class GoogleDrive implements StorageInterface {
 
 		return new WP_Error(
 			'upload_incomplete',
-			__( 'Upload did not complete', 'backupease' )
+			Msg::t( static fn() => __( 'Upload did not complete', 'backupease' ) )
 		);
 	}
 
@@ -278,7 +303,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -314,7 +339,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -323,7 +348,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $session ) {
 			return new WP_Error(
 				'invalid_session',
-				__( 'Invalid upload session', 'backupease' )
+				Msg::t( static fn() => __( 'Invalid upload session', 'backupease' ) )
 			);
 		}
 
@@ -331,7 +356,7 @@ class GoogleDrive implements StorageInterface {
 			$session['upload_url'],
 			$session['local_file_path'],
 			$offset,
-			$this->chunk_size
+			$this->upload_chunk_size()
 		);
 
 		if ( is_wp_error( $result ) ) {
@@ -374,7 +399,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -412,7 +437,7 @@ class GoogleDrive implements StorageInterface {
 	 * @param string $remote_file_id    Remote file ID
 	 * @param string $local_destination Absolute path to write to
 	 * @param int    $offset            Byte to resume from, zero based
-	 * @param int    $chunk_size        Bytes to fetch, defaults to the configured chunk size
+	 * @param int    $chunk_size        Bytes to fetch, defaults to 5 MB
 	 *
 	 * @return int|WP_Error Bytes written, or error
 	 */
@@ -420,7 +445,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -465,7 +490,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -483,7 +508,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -572,7 +597,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -602,7 +627,7 @@ class GoogleDrive implements StorageInterface {
 		if ( ! $this->is_authenticated() ) {
 			return new WP_Error(
 				'not_authenticated',
-				__( 'Not authenticated with Google Drive', 'backupease' )
+				Msg::t( static fn() => __( 'Not authenticated with Google Drive', 'backupease' ) )
 			);
 		}
 
@@ -683,7 +708,7 @@ class GoogleDrive implements StorageInterface {
 		$settings['google_drive_token']    = $token['access_token'];
 		$settings['google_drive_refresh']  = $token['refresh_token'] ?? '';
 		$settings['google_drive_expires']  = time() + ( $token['expires_in'] ?? 3600 );
-		unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
+		unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_msg'], $settings['google_drive_auth_error_time'] );
 		Plugin::save_settings( $settings );
 	}
 
@@ -759,18 +784,18 @@ class GoogleDrive implements StorageInterface {
 		$upload_progress = $start_pct + ( $file_pct / 100.0 ) * ( $end_pct - $start_pct );
 
 		if ( $backup_id > 0 ) {
-			set_transient( Plugin::upload_progress_key( $backup_id, 'googledrive' ), [
+			set_transient( Plugin::upload_progress_key( $backup_id, 'googledrive' ), Msg::attach( [
 				'status'   => 'uploading',
 				'progress' => round( min( 100.0, $upload_progress ), 1 ),
-				'phase'    => sprintf(
+				'phase'    => Msg::t(
 					/* translators: 1: uploaded bytes, 2: total bytes */
-					__( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
-					size_format( $uploaded_bytes, 2 ),
-					size_format( $total_size, 2 )
+					static fn() => __( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
+					Msg::bytes( $uploaded_bytes ),
+					Msg::bytes( $total_size )
 				),
 				'uploaded' => $uploaded_bytes,
 				'total'    => $total_size,
-			], 7200 );
+			] ), 7200 );
 
 			return;
 		}
@@ -786,11 +811,11 @@ class GoogleDrive implements StorageInterface {
 		}
 
 		$state['progress'] = round( min( 100.0, $upload_progress ), 2 );
-		$state['phase']    = sprintf(
+		$state['phase']    = Msg::t(
 			/* translators: 1: uploaded bytes, 2: total bytes */
-			__( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
-			size_format( $uploaded_bytes, 2 ),
-			size_format( $total_size, 2 )
+			static fn() => __( 'Uploading to Google Drive: %1$s / %2$s', 'backupease' ),
+			Msg::bytes( $uploaded_bytes ),
+			Msg::bytes( $total_size )
 		);
 
 		$engine->save_state( $state );

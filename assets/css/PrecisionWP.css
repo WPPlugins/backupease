@@ -2768,6 +2768,11 @@ body.pwp-modal-open {
     padding-right: 0;
 }
 
+/* Icons that point in the reading direction, such as the play triangle. */
+[dir="rtl"] .pwp-app .pwp-icon-flip-rtl {
+    transform: scaleX(-1);
+}
+
 [dir="rtl"] .pwp-app pre {
     border-right: 3px solid var(--pwp-moss);
     border-left: 1px solid var(--pwp-line);

@@ -42,6 +42,27 @@ final class BackupEngine {
 	const DRIVER_MAX_ROUNDS = 2000;
 
 	/**
+	 * Code carried by the exception of a cancelled run.
+	 *
+	 * A cancellation is recognised by this code and never by the words of its message. The
+	 * message is translated, so looking for "cancelled" in it only ever worked in English.
+	 */
+	const CANCEL_CODE = 49001;
+
+	/**
+	 * Codes of the errors the dump and archive builders and the storage providers return when
+	 * the user stops a run, as opposed to a genuine failure.
+	 */
+	const CANCEL_ERROR_CODES = [
+		'db_dump_cancelled',
+		'wpcli_cancelled',
+		'zip_cancelled',
+		'archive_cancelled',
+		'zstd_cancelled',
+		'backupease_upload_cancelled',
+	];
+
+	/**
 	 * Private constructor
 	 */
 	private function __construct() {
@@ -160,7 +181,7 @@ final class BackupEngine {
 		$initial_state = [
 			'status'               => self::STATE_INITIALIZING,
 			'progress'             => 0,
-			'phase'                => 'Initializing backup...',
+			'phase'                => Msg::t( static fn() => __( 'Initializing backup...', 'backupease' ) ),
 			'started_at'           => wp_date( 'Y-m-d H:i:s' ),
 			'started_at_ts'        => time(),
 			'use_wpcli'            => $this->is_wpcli_available(),
@@ -204,7 +225,7 @@ final class BackupEngine {
 	 */
 	private function start_wpcli_backup() {
 		$state             = $this->get_state();
-		$state['phase']    = 'Starting WP-CLI background process...';
+		$state['phase']    = Msg::t( static fn() => __( 'Starting WP-CLI background process...', 'backupease' ) );
 		$state['progress'] = 5;
 		$this->save_state( $state );
 		
@@ -371,13 +392,13 @@ final class BackupEngine {
 		
 		if ( $include_db ) {
 			$state['status'] = self::STATE_DUMPING_DB;
-			$state['phase']  = 'Preparing database backup...';
+			$state['phase']  = Msg::t( static fn() => __( 'Preparing database backup...', 'backupease' ) );
 		} elseif ( $include_files ) {
 			$state['status'] = self::STATE_ZIPPING;
-			$state['phase']  = 'Preparing file archive...';
+			$state['phase']  = Msg::t( static fn() => __( 'Preparing file archive...', 'backupease' ) );
 		} else {
 			$state['status'] = self::STATE_UPLOADING;
-			$state['phase']  = 'Preparing upload...';
+			$state['phase']  = Msg::t( static fn() => __( 'Preparing upload...', 'backupease' ) );
 		}
 		
 		$state['progress'] = 5;
@@ -468,7 +489,8 @@ final class BackupEngine {
 			[
 				'blocking'  => false,
 				'timeout'   => 0.01,
-				'sslverify' => false,
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core filter, consumed here; matches spawn_cron() pattern.
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
 				'body'      => [
 					'action'     => self::DRIVER_ACTION,
 					'driver_key' => $state['driver_key'],
@@ -564,7 +586,7 @@ final class BackupEngine {
 		if ( $rounds >= self::DRIVER_MAX_ROUNDS ) {
 			$this->fail_backup(
 				$state,
-				__( 'The backup stopped making progress and was given up on to avoid running for ever. The log lines above show which stage it was on when it stalled.', 'backupease' ),
+				Msg::t( static fn() => __( 'The backup stopped making progress and was given up on to avoid running for ever. The log lines above show which stage it was on when it stalled.', 'backupease' ) ),
 				'execution'
 			);
 
@@ -632,26 +654,26 @@ final class BackupEngine {
 			if ( $include_db ) {
 				$fresh = $this->get_state();
 				if ( $fresh && ( $fresh['cancelled'] ?? false ) ) {
-					throw new \Exception( __( 'Backup cancelled by user', 'backupease' ) );
+					throw self::cancel_exception();
 				}
 
 				$state['status']   = self::STATE_DUMPING_DB;
-				$state['phase']    = __( 'Dumping database...', 'backupease' );
+				$state['phase']    = Msg::t( static fn() => __( 'Dumping database...', 'backupease' ) );
 				$state['progress'] = 5;
 				$this->save_state( $state );
 
 				$dumper  = new Backup\DatabaseDumper();
-				$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+				$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.sql';
 				$result  = $dumper->start_dump( $db_file, true );
 
 				if ( is_wp_error( $result ) ) {
-					throw new \Exception( $result->get_error_message() );
+					throw self::exception_from_error( $result );
 				}
 
 				$result = $dumper->process_all( $this, $state );
 
 				if ( is_wp_error( $result ) ) {
-					throw new \Exception( $result->get_error_message() );
+					throw self::exception_from_error( $result );
 				}
 
 				Logger::info( 'Database dump complete' );
@@ -665,11 +687,11 @@ final class BackupEngine {
 			if ( $include_files ) {
 				$fresh = $this->get_state();
 				if ( $fresh && ( $fresh['cancelled'] ?? false ) ) {
-					throw new \Exception( __( 'Backup cancelled by user', 'backupease' ) );
+					throw self::cancel_exception();
 				}
 
 				$state['status']   = self::STATE_ZIPPING;
-				$state['phase']    = __( 'Creating files archive...', 'backupease' );
+				$state['phase']    = Msg::t( static fn() => __( 'Creating files archive...', 'backupease' ) );
 				$state['progress'] = 35;
 				$this->save_state( $state );
 
@@ -678,7 +700,7 @@ final class BackupEngine {
 
 				/** @var Backup\CompressionInterface $builder */
 				$builder  = apply_filters( 'backupease_make_archive_builder', new Backup\ArchiveBuilder(), $settings );
-				$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
+				$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.' . $builder->get_archive_extension();
 
 				$state['zip_file'] = $zip_file;
 				$this->save_state( $state );
@@ -686,14 +708,14 @@ final class BackupEngine {
 				$result = $builder->start_archive( $zip_file, ABSPATH, $exclusions );
 
 				if ( is_wp_error( $result ) ) {
-					throw new \Exception( $result->get_error_message() );
+					throw self::exception_from_error( $result );
 				}
 
 				if ( $builder->needs_chunked_processing() ) {
 					$result = $builder->process_all( $this, $state );
 
 					if ( is_wp_error( $result ) ) {
-						throw new \Exception( $result->get_error_message() );
+						throw self::exception_from_error( $result );
 					}
 				} else {
 					$refreshed = $this->get_state();
@@ -708,9 +730,9 @@ final class BackupEngine {
 				if ( is_wp_error( $verify_result ) ) {
 					Logger::error( 'Archive verification failed: ' . $verify_result->get_error_message() );
 					throw new \Exception(
-						sprintf(
+						Msg::t(
 							/* translators: %s: error message */
-							__( 'Archive verification failed: %s', 'backupease' ),
+							static fn() => __( 'Archive verification failed: %s', 'backupease' ),
 							$verify_result->get_error_message()
 						)
 					);
@@ -723,11 +745,11 @@ final class BackupEngine {
 
 			$fresh = $this->get_state();
 			if ( $fresh && ( $fresh['cancelled'] ?? false ) ) {
-				throw new \Exception( __( 'Backup cancelled by user', 'backupease' ) );
+				throw self::cancel_exception();
 			}
 
 			$state['status']   = self::STATE_UPLOADING;
-			$state['phase']    = __( 'Starting uploads...', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Starting uploads...', 'backupease' ) );
 			$state['progress'] = 75;
 			$this->save_state( $state );
 
@@ -742,12 +764,12 @@ final class BackupEngine {
 				}
 
 				if ( self::STATE_ERROR === ( $state['status'] ?? '' ) ) {
-					throw new \Exception( $state['error'] ?? __( 'Upload failed', 'backupease' ) );
+					throw new \Exception( $state['error'] ?? Msg::t( static fn() => __( 'Upload failed', 'backupease' ) ) );
 				}
 
 				$fresh = $this->get_state();
 				if ( $fresh && ( $fresh['cancelled'] ?? false ) ) {
-					throw new \Exception( __( 'Backup cancelled by user', 'backupease' ) );
+					throw self::cancel_exception();
 				}
 
 				$upload_iteration++;
@@ -755,7 +777,9 @@ final class BackupEngine {
 
 			return $state;
 		} catch ( \Exception $e ) {
-			$is_cancelled = false !== strpos( $e->getMessage(), 'cancelled' );
+			$is_cancelled = self::is_cancel_exception( $e );
+
+			$message = $is_cancelled ? self::cancel_message() : $e->getMessage();
 
 			if ( $is_cancelled ) {
 				$state['cancelled'] = true;
@@ -767,9 +791,9 @@ final class BackupEngine {
 				}
 			}
 
-			$this->fail_backup( $state, $e->getMessage(), $is_cancelled ? 'cancellation' : 'execution' );
+			$this->fail_backup( $state, $message, $is_cancelled ? 'cancellation' : 'execution' );
 
-			return new WP_Error( 'full_backup_failed', $e->getMessage() );
+			return new WP_Error( 'full_backup_failed', $message );
 		}
 	}
 
@@ -794,7 +818,7 @@ final class BackupEngine {
 			}
 
 			$state['status'] = self::STATE_ERROR;
-			$state['error']  = 'Backup cancelled by user';
+			$state['error']  = self::cancel_message();
 			$this->save_state( $state );
 
 			Logger::info( 'Backup step aborted: cancellation flag detected (PHP chunked mode).' );
@@ -834,7 +858,7 @@ final class BackupEngine {
 		}
 		
 		if ( is_array( $result ) && self::STATE_ERROR === ( $result['status'] ?? '' ) ) {
-			$result = $this->fail_backup( $result, (string) ( $result['error'] ?? __( 'Backup failed', 'backupease' ) ), '' );
+			$result = $this->fail_backup( $result, (string) ( $result['error'] ?? Msg::t( static fn() => __( 'Backup failed', 'backupease' ) ) ), '' );
 		}
 
 		return $result;
@@ -853,7 +877,7 @@ final class BackupEngine {
 		if ( ! empty( $state['dumper_state'] ) ) {
 			$dumper->restore_state( $state['dumper_state'] );
 		} else {
-			$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.sql';
+			$db_file = $this->staging_dir . '/database-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.sql';
 			$result  = $dumper->start_dump( $db_file );
 			
 			if ( is_wp_error( $result ) ) {
@@ -890,14 +914,14 @@ final class BackupEngine {
 
 			if ( $state['include_files'] ?? true ) {
 				$state['status'] = self::STATE_ZIPPING;
-				$state['phase']  = __( 'Starting file archive...', 'backupease' );
+				$state['phase']  = Msg::t( static fn() => __( 'Starting file archive...', 'backupease' ) );
 			} else {
 				$state['status']   = self::STATE_UPLOADING;
-				$state['phase']    = __( 'Starting upload...', 'backupease' );
+				$state['phase']    = Msg::t( static fn() => __( 'Starting upload...', 'backupease' ) );
 				$state['progress'] = $this->smooth_progress( 75, $state['progress'] ?? 0 );
 			}
 		} else {
-			$state['phase']          = $result['message'] ?? __( 'Exporting database…', 'backupease' );
+			$state['phase']          = $result['message'] ?? Msg::t( static fn() => __( 'Exporting database…', 'backupease' ) );
 			$state['progress']       = $this->smooth_progress( 5 + ( $result['progress'] * 0.3 ), $state['progress'] ?? 0 );
 			if ( isset( $result['tables_done'] ) ) {
 				$state['db_tables_done'] = (int) $result['tables_done'] + 1;
@@ -925,7 +949,7 @@ final class BackupEngine {
 		if ( ! empty( $state['builder_state'] ) ) {
 			$builder->restore_state( $state['builder_state'] );
 		} else {
-			$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '.' . $builder->get_archive_extension();
+			$zip_file = $this->staging_dir . '/files-' . Paths::get_domain_slug() . '-' . current_time( 'Y-m-d-H-i-s' ) . '-' . Paths::get_random_suffix() . '.' . $builder->get_archive_extension();
 			$exclusions = $state['exclusions'] ?? ( $settings['exclusions'] ?? [] );
 
 			$result = $builder->start_archive( $zip_file, ABSPATH, $exclusions, true );
@@ -956,9 +980,9 @@ final class BackupEngine {
 			if ( is_wp_error( $verify_result ) ) {
 				Logger::error( 'Archive verification failed: ' . $verify_result->get_error_message() );
 				$state['status'] = self::STATE_ERROR;
-				$state['error']  = sprintf(
+				$state['error']  = Msg::t(
 					/* translators: %s: error message */
-					__( 'Archive verification failed: %s', 'backupease' ),
+					static fn() => __( 'Archive verification failed: %s', 'backupease' ),
 					$verify_result->get_error_message()
 				);
 
@@ -967,13 +991,13 @@ final class BackupEngine {
 			Logger::info( 'Archive verification passed' );
 
 			$state['status']      = self::STATE_UPLOADING;
-			$state['phase']       = __( 'Starting upload...', 'backupease' );
+			$state['phase']       = Msg::t( static fn() => __( 'Starting upload...', 'backupease' ) );
 			$state['progress']    = $this->smooth_progress( 75, $state['progress'] ?? 0 );
 			$state['files_total'] = $result['files_total'] ?? 0;
 			$state['files_done']  = $result['files_processed'] ?? 0;
 			unset( $state['builder_state'] );
 		} else {
-			$state['phase']         = $result['message'] ?? __( 'Creating archive...', 'backupease' );
+			$state['phase']         = $result['message'] ?? Msg::t( static fn() => __( 'Creating archive...', 'backupease' ) );
 			$state['progress']      = $this->smooth_progress( 35 + ( $result['progress'] * 0.4 ), $state['progress'] ?? 0 );
 			$state['files_total']   = $result['files_total'] ?? 0;
 			$state['files_done']    = $result['files_processed'] ?? 0;
@@ -1011,7 +1035,7 @@ final class BackupEngine {
 			
 			if ( 'local' === $destination ) {
 				$state['uploads_complete'][] = 'local';
-				$state['phase']              = __( 'Uploaded to local storage', 'backupease' );
+				$state['phase']              = Msg::t( static fn() => __( 'Uploaded to local storage', 'backupease' ) );
 				if ( empty( $state['upload_slot_map'] ) ) {
 					$state['progress'] = $this->smooth_progress( 100, $state['progress'] ?? 0 );
 				}
@@ -1040,7 +1064,7 @@ final class BackupEngine {
 				if ( ! empty( $upload_state['googledrive_complete'] ) ) {
 					Logger::info( 'Uploaded to Google Drive' );
 					$state['uploads_complete'][] = 'googledrive';
-					$state['phase']              = __( 'Uploaded to Google Drive', 'backupease' );
+					$state['phase']              = Msg::t( static fn() => __( 'Uploaded to Google Drive', 'backupease' ) );
 					$gd_last_slot    = ! empty( $state['zip_file'] ) ? $gd_zip_slot : $gd_db_slot;
 					$state['progress'] = $this->smooth_progress( (float) $gd_last_slot['end_pct'], $state['progress'] ?? 0 );
 					$state['db_uploaded']        = $upload_state['db_uploaded'] ?? false;
@@ -1059,8 +1083,11 @@ final class BackupEngine {
 					$state['upload_announced'][ $destination ] = true;
 					/* translators: %s: storage destination name */
 					Logger::info( sprintf( __( 'Uploading backup to %s...', 'backupease' ), $label ) );
-					/* translators: %s: storage destination name */
-					$state['phase'] = sprintf( __( 'Uploading to %s...', 'backupease' ), $label );
+					$state['phase'] = Msg::t(
+						/* translators: %s: storage destination name */
+						static fn() => __( 'Uploading to %s...', 'backupease' ),
+						$label
+					);
 					$this->save_state( $state );
 				}
 
@@ -1085,8 +1112,11 @@ final class BackupEngine {
 						Logger::info( sprintf( __( 'Uploaded to %s', 'backupease' ), $label ) );
 						$state                       = array_merge( $state, $upload_state );
 						$state['uploads_complete'][] = $destination;
-						/* translators: %s: storage destination name */
-						$state['phase']    = sprintf( __( 'Uploaded to %s', 'backupease' ), $label );
+						$state['phase']    = Msg::t(
+							/* translators: %s: storage destination name */
+							static fn() => __( 'Uploaded to %s', 'backupease' ),
+							$label
+						);
 						$pro_last_file     = ! empty( $state['zip_file'] ) ? 'zip' : 'db';
 						$pro_last_slot     = $this->find_upload_slot( $state, $destination, $pro_last_file );
 						$state['progress'] = $this->smooth_progress( (float) $pro_last_slot['end_pct'], $state['progress'] ?? 0 );
@@ -1113,9 +1143,9 @@ final class BackupEngine {
 
 				$state = $this->fail_backup(
 					$state,
-					sprintf(
+					Msg::t(
 						/* translators: %s: comma-separated list of failed storage destinations */
-						__( 'All upload destinations failed: %s. The backup was not stored.', 'backupease' ),
+						static fn() => __( 'All upload destinations failed: %s. The backup was not stored.', 'backupease' ),
 						$failed_list
 					),
 					'upload'
@@ -1131,7 +1161,7 @@ final class BackupEngine {
 			}
 
 			$state['status']     = self::STATE_COMPLETE;
-			$state['phase']      = __( 'Backup complete', 'backupease' );
+			$state['phase']      = Msg::t( static fn() => __( 'Backup complete', 'backupease' ) );
 			$state['progress']   = 100;
 			$state['files_done'] = $state['files_total'] ?? 0;
 			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -1160,6 +1190,7 @@ final class BackupEngine {
 					'method'                  => $state['use_wpcli'] ? 'wpcli' : 'php',
 					'trigger'                 => $state['trigger'] ?? 'manual',
 					'label'                   => $state['label'] ?? '',
+					'schedule_id'             => $state['schedule_id'] ?? '',
 					'db_file'                 => $state['db_file'] ?? '',
 					'zip_file'                => $state['zip_file'] ?? '',
 					'include_db'              => (bool) ( $state['include_db'] ?? true ),
@@ -1211,12 +1242,13 @@ final class BackupEngine {
 		
 		$auth_result = $drive->authenticate( $credentials );
 		if ( is_wp_error( $auth_result ) ) {
-			$auth_error = 'Google Drive authentication failed: ' . $auth_result->get_error_message();
-			Logger::error( $auth_error );
-			$raw_settings = Plugin::get_settings();
-			$raw_settings['google_drive_auth_error']      = $auth_error;
-			$raw_settings['google_drive_auth_error_time'] = time();
-			Plugin::save_settings( $raw_settings );
+			Logger::error( 'Google Drive authentication failed: ' . $auth_result->get_error_message() );
+			$auth_error = Msg::t(
+				/* translators: %s: error message */
+				static fn() => __( 'Google Drive authentication failed: %s', 'backupease' ),
+				$auth_result->get_error_message()
+			);
+			Plugin::record_google_drive_auth_error( $auth_error );
 			$state['googledrive_failed'] = true;
 			$state['googledrive_error']  = $auth_error;
 			$this->save_state( $state );
@@ -1233,7 +1265,7 @@ final class BackupEngine {
 				$state['googledrive_db_file_id'] = $existing_db_id;
 				$state['db_uploaded']            = true;
 				$state['progress']               = $this->smooth_progress( (float) ( $db_slot['end_pct'] ?? 100.0 ), $state['progress'] ?? 0 );
-				$state['phase']                  = __( 'Uploading files archive...', 'backupease' );
+				$state['phase']                  = Msg::t( static fn() => __( 'Uploading files archive...', 'backupease' ) );
 				$this->save_state( $state );
 
 				return $state;
@@ -1265,7 +1297,7 @@ final class BackupEngine {
 			Logger::info( 'Google Drive upload complete: ' . basename( $state['db_file'] ) );
 			$state['db_uploaded'] = true;
 			$state['progress'] = $this->smooth_progress( (float) ( $db_slot['end_pct'] ?? 100.0 ), $state['progress'] ?? 0 );
-			$state['phase']    = __( 'Uploading files archive...', 'backupease' );
+			$state['phase']    = Msg::t( static fn() => __( 'Uploading files archive...', 'backupease' ) );
 			$this->save_state( $state );
 
 			return $state;
@@ -1281,7 +1313,7 @@ final class BackupEngine {
 				$state['zip_uploaded']            = true;
 				$state['progress']                = $this->smooth_progress( (float) ( $zip_slot['end_pct'] ?? 100.0 ), $state['progress'] ?? 0 );
 				$state['googledrive_complete']    = true;
-				$state['phase']                   = __( 'Google Drive upload complete', 'backupease' );
+				$state['phase']                   = Msg::t( static fn() => __( 'Google Drive upload complete', 'backupease' ) );
 				$this->save_state( $state );
 
 				return $state;
@@ -1316,7 +1348,7 @@ final class BackupEngine {
 		}
 		
 		$state['googledrive_complete'] = true;
-		$state['phase']                = __( 'Google Drive upload complete', 'backupease' );
+		$state['phase']                = Msg::t( static fn() => __( 'Google Drive upload complete', 'backupease' ) );
 		
 		$this->save_state( $state );
 		
@@ -1415,15 +1447,48 @@ final class BackupEngine {
 	/**
 	 * Get current backup status
 	 *
+	 * The phase and error text come back in the language of the request that asks, whichever
+	 * process wrote them. This is a copy for showing, never for saving: save_state() takes the
+	 * state from get_state().
+	 *
 	 * @return array|null Current state or null
 	 */
 	public function get_backup_status(): ?array {
+		$state = $this->resolve_backup_status();
+
+		if ( null === $state ) {
+			return null;
+		}
+
+		return Msg::localize( $state );
+	}
+
+	/**
+	 * Read the current state, settling a stale run on the way.
+	 *
+	 * @return array|null Stored state, as written, or null
+	 */
+	private function resolve_backup_status(): ?array {
 		$state = $this->get_state();
-		
+
 		if ( ! $state ) {
 			return null;
 		}
-		
+
+		$startup_error = $this->find_wpcli_startup_error( $state );
+
+		if ( '' !== $startup_error ) {
+			return $this->fail_backup(
+				$state,
+				Msg::t(
+					/* translators: %s: error printed by WP-CLI */
+					static fn() => __( 'The WP-CLI background process stopped before the backup began: %s', 'backupease' ),
+					$startup_error
+				),
+				'execution (WP-CLI stopped while starting)'
+			);
+		}
+
 		$running_statuses = self::get_running_statuses();
 		if (
 			in_array( $state['status'] ?? '', $running_statuses, true ) &&
@@ -1435,11 +1500,11 @@ final class BackupEngine {
 				$state = $this->finalize_recovered_backup( $state );
 			} else {
 				if ( $state['use_wpcli'] ?? false ) {
-					$stale_error = __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. The WP-CLI background process was terminated by the server - usually an out-of-memory or process/time limit. See staging/wpcli-debug.log for the child process output.', 'backupease' );
+					$stale_error = Msg::t( static fn() => __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. The WP-CLI background process was terminated by the server - usually an out-of-memory or process/time limit. See staging/wpcli-debug.log for the child process output.', 'backupease' ) );
 				} elseif ( $state['self_driven'] ?? false ) {
-					$stale_error = __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. It was running in PHP mode and advancing itself, so either the server stopped it part way through a step - usually an out-of-memory or time limit - or both of the things that keep it moving are blocked on this host: requests from the site to itself, and WP-Cron.', 'backupease' );
+					$stale_error = Msg::t( static fn() => __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. It was running in PHP mode and advancing itself, so either the server stopped it part way through a step - usually an out-of-memory or time limit - or both of the things that keep it moving are blocked on this host: requests from the site to itself, and WP-Cron.', 'backupease' ) );
 				} else {
-					$stale_error = __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. In PHP mode a backup started from the browser only advances while the BackupEase page is open, so it stops when the tab is closed.', 'backupease' );
+					$stale_error = Msg::t( static fn() => __( 'The backup stopped reporting progress for over 10 minutes and was marked as failed. In PHP mode a backup started from the browser only advances while the BackupEase page is open, so it stops when the tab is closed.', 'backupease' ) );
 				}
 
 				$state = $this->fail_backup( $state, $stale_error, 'execution (no progress for over 10 minutes)' );
@@ -1454,6 +1519,41 @@ final class BackupEngine {
 		}
 
 		return $state;
+	}
+
+	/**
+	 * The error a WP-CLI child printed before it ever reported in.
+	 *
+	 * Only a run still at `initializing` is checked: the child moves it on as its first
+	 * act, so until then the debug log holds nothing but the launcher's two lines and
+	 * whatever the child printed while WP-CLI and WordPress loaded. WP-CLI's `Error:`
+	 * and a PHP fatal both end the process, so either one means the run is over.
+	 *
+	 * @param array $state Current backup state.
+	 *
+	 * @return string The first such line, or '' when there is none.
+	 */
+	private function find_wpcli_startup_error( array $state ): string {
+		if ( empty( $state['use_wpcli'] ) || self::STATE_INITIALIZING !== ( $state['status'] ?? '' ) ) {
+			return '';
+		}
+
+		$log_file = $this->staging_dir . '/wpcli-debug.log';
+
+		clearstatcache( true, $log_file );
+
+		if ( ! is_readable( $log_file ) || (int) filemtime( $log_file ) < (int) ( $state['started_at_ts'] ?? 0 ) ) {
+			return '';
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_get_contents
+		$log = file_get_contents( $log_file, false, null, 0, 65536 );
+
+		if ( ! is_string( $log ) || ! preg_match( '/^(?:Error:|(?:PHP )?(?:Fatal|Parse) error:).*$/m', $log, $match ) ) {
+			return '';
+		}
+
+		return substr( trim( preg_replace( '/^Error:\s*/', '', $match[0] ) ), 0, 300 );
 	}
 
 	/**
@@ -1482,6 +1582,13 @@ final class BackupEngine {
 			return false;
 		}
 
+		$status = $state['status'] ?? '';
+
+		if ( ( $include_db && in_array( $status, [ self::STATE_INITIALIZING, self::STATE_DUMPING_DB ], true ) ) || ( $include_files && in_array( $status, [ self::STATE_INITIALIZING, self::STATE_DUMPING_DB, self::STATE_ZIPPING ], true ) ) ) {
+			Logger::info( 'Backup recovery check: the run stopped while a backup file was still being written, so the backup is not recovered' );
+			return false;
+		}
+
 		if ( $include_db && ! empty( $db_file ) ) {
 			if ( ! file_exists( $db_file ) ) {
 				Logger::info( 'Backup recovery check: DB file does not exist: ' . $db_file );
@@ -1502,6 +1609,11 @@ final class BackupEngine {
 			$zip_size = filesize( $zip_file );
 			if ( $zip_size < 1000 ) {
 				Logger::info( 'Backup recovery check: ZIP file too small: ' . size_format( $zip_size ) );
+				return false;
+			}
+
+			if ( Restore\TarReader::is_tar_file( $zip_file ) ) {
+				Logger::info( 'Backup recovery check: a tar archive cannot be checked without reading it all, so the backup is not recovered' );
 				return false;
 			}
 
@@ -1536,7 +1648,7 @@ final class BackupEngine {
 	 */
 	private function finalize_recovered_backup( array $state ): array {
 		$state['status']       = self::STATE_COMPLETE;
-		$state['phase']        = __( 'Backup complete (recovered)', 'backupease' );
+		$state['phase']        = Msg::t( static fn() => __( 'Backup complete (recovered)', 'backupease' ) );
 		$state['progress']     = 100;
 		$state['completed_at'] = wp_date( 'Y-m-d H:i:s' );
 		$state['files_done']   = $state['files_total'] ?? 0;
@@ -1556,6 +1668,7 @@ final class BackupEngine {
 					'method'              => ( $state['use_wpcli'] ?? false ) ? 'wpcli' : 'php',
 					'trigger'             => $state['trigger'] ?? 'manual',
 					'label'               => $state['label'] ?? '',
+					'schedule_id'         => $state['schedule_id'] ?? '',
 					'db_file'             => $state['db_file'] ?? '',
 					'zip_file'            => $state['zip_file'] ?? '',
 					'include_db'          => (bool) ( $state['include_db'] ?? true ),
@@ -1609,7 +1722,7 @@ final class BackupEngine {
 
 		$state['status']           = self::STATE_ERROR;
 		$state['error']            = $error;
-		$state['phase']            = __( 'Backup failed', 'backupease' );
+		$state['phase']            = Msg::t( static fn() => __( 'Backup failed', 'backupease' ) );
 		$state['completed_at']     = $state['completed_at'] ?? wp_date( 'Y-m-d H:i:s' );
 		$state['failure_recorded'] = true;
 		$this->save_state( $state );
@@ -1627,6 +1740,7 @@ final class BackupEngine {
 					'method'              => ( $state['use_wpcli'] ?? false ) ? 'wpcli' : 'php',
 					'trigger'             => $state['trigger'] ?? 'manual',
 					'label'               => $state['label'] ?? '',
+					'schedule_id'         => $state['schedule_id'] ?? '',
 					'db_file'             => $db_file,
 					'zip_file'            => $zip_file,
 					'include_db'          => (bool) ( $state['include_db'] ?? true ),
@@ -1748,6 +1862,54 @@ final class BackupEngine {
 	}
 
 	/**
+	 * The one message every cancelled run ends with.
+	 *
+	 * Built by Msg::t(), so the dashboard shows it in the language of whoever is looking at it
+	 * rather than the language of the process that noticed the cancellation.
+	 *
+	 * @return string Message in the language of this request.
+	 */
+	public static function cancel_message(): string {
+		return Msg::t( static fn() => __( 'Backup cancelled by user', 'backupease' ) );
+	}
+
+	/**
+	 * An exception that says the run was cancelled.
+	 *
+	 * It carries a code so the catch block can tell a cancellation from a failure without
+	 * comparing words, which only worked while the site was in English.
+	 *
+	 * @return \Exception Exception with the cancellation code.
+	 */
+	public static function cancel_exception(): \Exception {
+		return new \Exception( self::cancel_message(), self::CANCEL_CODE );
+	}
+
+	/**
+	 * Whether an exception was raised because the run was cancelled.
+	 *
+	 * @param \Throwable $error Exception caught from a build step.
+	 *
+	 * @return bool True for a cancellation.
+	 */
+	public static function is_cancel_exception( \Throwable $error ): bool {
+		return self::CANCEL_CODE === $error->getCode();
+	}
+
+	/**
+	 * Turns the error a build step returned into an exception, keeping the cancellation code.
+	 *
+	 * @param WP_Error $error Error from the database, archive or upload step.
+	 *
+	 * @return \Exception Exception with the cancellation code when the step stopped for a cancel.
+	 */
+	public static function exception_from_error( WP_Error $error ): \Exception {
+		$code = in_array( $error->get_error_code(), self::CANCEL_ERROR_CODES, true ) ? self::CANCEL_CODE : 0;
+
+		return new \Exception( $error->get_error_message(), $code );
+	}
+
+	/**
 	 * Whether a backup is running right now.
 	 *
 	 * Reads the raw state rather than get_backup_status(), so asking the question
@@ -1848,9 +2010,17 @@ final class BackupEngine {
 		if ( empty( $state['cancelled'] ) && is_array( $existing ) && ! empty( $existing['cancelled'] ) ) {
 			$state['cancelled'] = true;
 			$state['status']    = self::STATE_ERROR;
-			$state['error']     = $existing['error'] ?? __( 'Backup cancelled by user', 'backupease' );
-			$state['phase']     = $existing['phase'] ?? __( 'Backup cancelled', 'backupease' );
+			$state['error']     = $existing['error'] ?? self::cancel_message();
+			$state['phase']     = $existing['phase'] ?? Msg::t( static fn() => __( 'Backup cancelled', 'backupease' ) );
+
+			foreach ( [ 'error', 'phase' ] as $field ) {
+				if ( isset( $existing[ $field . '_msg' ] ) ) {
+					$state[ $field . '_msg' ] = $existing[ $field . '_msg' ];
+				}
+			}
 		}
+
+		$state = Msg::attach( $state );
 
 		if ( isset( $state['files_done'] ) && is_array( $existing ) && isset( $existing['files_done'] ) ) {
 			$state['files_done'] = max( (int) $state['files_done'], (int) $existing['files_done'] );
@@ -2250,7 +2420,7 @@ final class BackupEngine {
 		
 		$is_wpcli           = $state['use_wpcli'] ?? false;
 		$state['status']    = self::STATE_ERROR;
-		$state['error']     = 'Backup cancelled by user';
+		$state['error']     = self::cancel_message();
 		$state['cancelled'] = true;
 		$this->save_state( $state );
 
@@ -2282,21 +2452,21 @@ final class BackupEngine {
 			'low'    => [
 				'db_batch_size'      => 500,
 				'zip_batch_size'     => 100,
-				'upload_chunk_size'  => 2097152,
+				'upload_chunk_size'  => 16777216,
 				'io_rate_limit'      => 8388608,
 				'max_execution_time' => 10,
 			],
 			'medium' => [
 				'db_batch_size'      => 1000,
 				'zip_batch_size'     => 500,
-				'upload_chunk_size'  => 5242880,
+				'upload_chunk_size'  => 33554432,
 				'io_rate_limit'      => 0,
 				'max_execution_time' => 20,
 			],
 			'high'   => [
 				'db_batch_size'      => 2000,
 				'zip_batch_size'     => 1000,
-				'upload_chunk_size'  => 10485760,
+				'upload_chunk_size'  => 67108864,
 				'io_rate_limit'      => 0,
 				'max_execution_time' => 30,
 			],

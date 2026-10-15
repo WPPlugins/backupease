@@ -31,6 +31,13 @@ defined( 'ABSPATH' ) || exit;
 class UiIcons {
 	
 	/**
+	 * Icons that point in the reading direction and are mirrored on RTL screens.
+	 *
+	 * @var string[]
+	 */
+	private const FLIP_IN_RTL = [ 'play' ];
+
+	/**
 	 * Cached map of icon name => inner SVG path/shape markup.
 	 *
 	 * @var array<string, string>|null
@@ -119,6 +126,10 @@ class UiIcons {
 			return '';
 		}
 		
+		if ( in_array( $name, self::FLIP_IN_RTL, true ) ) {
+			$class = trim( $class . ' pwp-icon-flip-rtl' );
+		}
+
 		$class_attr = '' !== $class
 			? ' class="' . esc_attr( $class ) . '"'
 			: '';

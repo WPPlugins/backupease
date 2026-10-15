@@ -2,6 +2,7 @@
 namespace BackupEase\StorageProviders;
 
 use WP_Error;
+use BackupEase\Msg;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -82,7 +83,7 @@ class GoogleDriveAPI {
 		if ( empty( $this->refresh_token ) ) {
 			return new WP_Error(
 				'no_refresh_token',
-				__( 'No refresh token available', 'backupease' )
+				Msg::t( static fn() => __( 'No refresh token available', 'backupease' ) )
 			);
 		}
 
@@ -114,7 +115,7 @@ class GoogleDriveAPI {
 		if ( ! is_array( $data ) || empty( $data['access_token'] ) ) {
 			return new WP_Error(
 				'invalid_token_response',
-				__( 'Google returned an unexpected response while refreshing the access token.', 'backupease' )
+				Msg::t( static fn() => __( 'Google returned an unexpected response while refreshing the access token.', 'backupease' ) )
 			);
 		}
 
@@ -142,22 +143,22 @@ class GoogleDriveAPI {
 	 */
 	private function translate_google_error( string $error_code, string $error_description = '', string $grant_type = 'authorization_code' ): string {
 		if ( 'invalid_grant' === $error_code && 'refresh_token' === $grant_type ) {
-			return esc_html__( 'Google has disconnected BackupEase from your Drive account. The usual cause is an OAuth app left in "Testing" mode, which Google disconnects every 7 days. In Google Cloud, open the OAuth consent screen, go to Audience and click "Publish app" so the status reads "In production". Then reconnect here. Other causes are revoking BackupEase\'s access in your Google Account, or changing your Google password.', 'backupease' );
+			return Msg::t( static fn() => esc_html__( 'Google has disconnected BackupEase from your Drive account. The usual cause is an OAuth app left in "Testing" mode, which Google disconnects every 7 days. In Google Cloud, open the OAuth consent screen, go to Audience and click "Publish app" so the status reads "In production". Then reconnect here. Other causes are revoking BackupEase\'s access in your Google Account, or changing your Google password.', 'backupease' ) );
 		}
 
 		$map = [
-			'invalid_client'        => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
-			'redirect_uri_mismatch' => esc_html__( 'The redirect URI in Google Cloud does not match this site. Copy the URI shown in Step 4 and paste it into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
-			'access_denied'         => esc_html__( 'You cancelled the Google consent screen. Click Connect again and choose Allow.', 'backupease' ),
-			'admin_policy_enforced' => esc_html__( 'Your Google Workspace administrator has restricted Drive API access. Contact your admin to grant permission.', 'backupease' ),
-			'invalid_grant'         => esc_html__( 'The authorization code has expired or has already been used. Click Connect again to start over.', 'backupease' ),
-			'unauthorized_client'   => esc_html__( 'Your OAuth Client is not authorized to use this grant type. Recreate the OAuth Client in Google Cloud as type "Web application".', 'backupease' ),
-			'invalid_scope'         => esc_html__( 'The requested Drive scope is not enabled. Enable the Drive API in your Google Cloud project.', 'backupease' ),
-			'invalid_request'       => esc_html__( 'The request to Google was malformed. This usually means the redirect URI in Google Cloud has a typo. Re-copy it from Step 4.', 'backupease' ),
+			'invalid_client'        => static fn() => __( 'Client ID or Client Secret is wrong. Re-copy them from Google Cloud → APIs & Services → Credentials.', 'backupease' ),
+			'redirect_uri_mismatch' => static fn() => esc_html__( 'The redirect URI in Google Cloud does not match this site. Copy the URI shown in Step 4 and paste it into your OAuth Client\'s "Authorized redirect URIs" list.', 'backupease' ),
+			'access_denied'         => static fn() => esc_html__( 'You cancelled the Google consent screen. Click Connect again and choose Allow.', 'backupease' ),
+			'admin_policy_enforced' => static fn() => esc_html__( 'Your Google Workspace administrator has restricted Drive API access. Contact your admin to grant permission.', 'backupease' ),
+			'invalid_grant'         => static fn() => esc_html__( 'The authorization code has expired or has already been used. Click Connect again to start over.', 'backupease' ),
+			'unauthorized_client'   => static fn() => esc_html__( 'Your OAuth Client is not authorized to use this grant type. Recreate the OAuth Client in Google Cloud as type "Web application".', 'backupease' ),
+			'invalid_scope'         => static fn() => esc_html__( 'The requested Drive scope is not enabled. Enable the Drive API in your Google Cloud project.', 'backupease' ),
+			'invalid_request'       => static fn() => esc_html__( 'The request to Google was malformed. This usually means the redirect URI in Google Cloud has a typo. Re-copy it from Step 4.', 'backupease' ),
 		];
 
 		if ( isset( $map[ $error_code ] ) ) {
-			return $map[ $error_code ];
+			return Msg::t( $map[ $error_code ] );
 		}
 
 		return '' !== $error_description ? $error_description : $error_code;
@@ -201,7 +202,7 @@ class GoogleDriveAPI {
 		if ( ! file_exists( $file_path ) ) {
 			return new WP_Error(
 				'file_not_found',
-				__( 'File not found', 'backupease' )
+				Msg::t( static fn() => __( 'File not found', 'backupease' ) )
 			);
 		}
 
@@ -250,7 +251,7 @@ class GoogleDriveAPI {
 		if ( ! file_exists( $file_path ) ) {
 			return new WP_Error(
 				'file_not_found',
-				__( 'File not found', 'backupease' )
+				Msg::t( static fn() => __( 'File not found', 'backupease' ) )
 			);
 		}
 
@@ -295,7 +296,7 @@ class GoogleDriveAPI {
 
 			return new WP_Error(
 				'upload_start_failed',
-				$data['error']['message'] ?? __( 'Failed to start upload', 'backupease' )
+				$data['error']['message'] ?? Msg::t( static fn() => __( 'Failed to start upload', 'backupease' ) )
 			);
 		}
 
@@ -320,7 +321,7 @@ class GoogleDriveAPI {
 		if ( false === $handle ) {
 			return new WP_Error(
 				'file_open_failed',
-				__( 'Failed to open file', 'backupease' )
+				Msg::t( static fn() => __( 'Failed to open file', 'backupease' ) )
 			);
 		}
 
@@ -382,7 +383,7 @@ class GoogleDriveAPI {
 
 		return new WP_Error(
 			'chunk_upload_failed',
-			$data['error']['message'] ?? __( 'Chunk upload failed', 'backupease' )
+			$data['error']['message'] ?? Msg::t( static fn() => __( 'Chunk upload failed', 'backupease' ) )
 		);
 	}
 
@@ -414,7 +415,7 @@ class GoogleDriveAPI {
 
 			return new WP_Error(
 				'download_failed',
-				$data['error']['message'] ?? __( 'Download failed', 'backupease' )
+				$data['error']['message'] ?? Msg::t( static fn() => __( 'Download failed', 'backupease' ) )
 			);
 		}
 
@@ -461,14 +462,14 @@ class GoogleDriveAPI {
 
 			return new WP_Error(
 				'download_failed',
-				$data['error']['message'] ?? __( 'Download failed', 'backupease' )
+				$data['error']['message'] ?? Msg::t( static fn() => __( 'Download failed', 'backupease' ) )
 			);
 		}
 
 		if ( 200 === $status_code && 0 !== $start ) {
 			return new WP_Error(
 				'range_unsupported',
-				__( 'Your cloud storage sent the whole file instead of the part that was asked for, so this backup cannot be downloaded in stages.', 'backupease' )
+				Msg::t( static fn() => __( 'Your cloud storage sent the whole file instead of the part that was asked for, so this backup cannot be downloaded in stages.', 'backupease' ) )
 			);
 		}
 
@@ -500,7 +501,7 @@ class GoogleDriveAPI {
 		if ( 204 !== $status_code ) {
 			$body    = wp_remote_retrieve_body( $response );
 			$data    = json_decode( $body, true );
-			$message = $data['error']['message'] ?? __( 'Delete failed', 'backupease' );
+			$message = $data['error']['message'] ?? Msg::t( static fn() => __( 'Delete failed', 'backupease' ) );
 
 			if ( 404 === $status_code || 410 === $status_code ) {
 				return new WP_Error( 'not_found', $message, [ 'status' => $status_code ] );
@@ -582,7 +583,7 @@ class GoogleDriveAPI {
 
 		return new WP_Error(
 			'api_error',
-			$data['error']['message'] ?? __( 'API request failed', 'backupease' ),
+			$data['error']['message'] ?? Msg::t( static fn() => __( 'API request failed', 'backupease' ) ),
 			[ 'status' => $status_code ]
 		);
 	}

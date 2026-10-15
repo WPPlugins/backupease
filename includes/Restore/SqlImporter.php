@@ -75,6 +75,43 @@ final class SqlImporter {
 	private string $last_error = '';
 
 	/**
+	 * Database used in place of $wpdb, when WordPress is not running.
+	 *
+	 * @var StandaloneDatabase|null
+	 */
+	private static ?StandaloneDatabase $database = null;
+
+	/**
+	 * Run every database call through a connection of our own instead of $wpdb.
+	 *
+	 * Only the emergency restore page uses this. It runs without WordPress, so there is
+	 * no $wpdb, and it has to share this class rather than carry a copy of it: two
+	 * copies of the import would drift apart the way the two skip lists once did.
+	 *
+	 * @param StandaloneDatabase|null $database Connection to use, or null to go back to $wpdb.
+	 *
+	 * @return void
+	 */
+	public static function use_database( ?StandaloneDatabase $database ): void {
+		self::$database = $database;
+	}
+
+	/**
+	 * The database every call in this class goes through.
+	 *
+	 * @return \wpdb|StandaloneDatabase
+	 */
+	private static function db() {
+		if ( null !== self::$database ) {
+			return self::$database;
+		}
+
+		global $wpdb;
+
+		return $wpdb;
+	}
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string $sql_file    Absolute path to the dump.
@@ -311,6 +348,26 @@ final class SqlImporter {
 			$source_table = $matches[3];
 			$temp_table   = $this->temp_prefix . $source_table;
 
+			if ( self::is_working_table( $source_table ) ) {
+				return [
+					'executed' => 0,
+					'table'    => '',
+					'warning'  => '',
+				];
+			}
+
+			$unsafe = $this->find_unsafe_reference( $matches[2], substr( $statement, strlen( $matches[0] ) ) );
+
+			if ( '' !== $unsafe ) {
+				Logger::warning( sprintf( 'Restore: skipped a statement because %1$s. Statement starts: %2$s', $unsafe, substr( $statement, 0, 80 ) ) );
+
+				return [
+					'executed' => 0,
+					'table'    => '',
+					'warning'  => substr( $statement, 0, 60 ),
+				];
+			}
+
 			if ( strlen( $temp_table ) > self::MAX_IDENTIFIER ) {
 				return new WP_Error(
 					'table_name_too_long',
@@ -358,6 +415,79 @@ final class SqlImporter {
 			'table'    => $table,
 			'warning'  => '',
 		];
+	}
+
+	/**
+	 * Say why a statement that names one table is still not safe to run, or '' when it is.
+	 *
+	 * run_statement() moves only the first table name onto the temporary prefix. Plain
+	 * mysqldump and BackupEase output never names a second table, so anything that does
+	 * (a table list, another database, LIKE, SELECT, a subquery, a rename, a foreign key
+	 * added after the fact) is refused instead of being left to reach a live table.
+	 *
+	 * @param string $verb Statement type with its trailing words, as matched, such as "DROP TABLE IF EXISTS ".
+	 * @param string $rest Statement text after the first table name.
+	 *
+	 * @return string Reason, or empty string when the statement is fine.
+	 */
+	private function find_unsafe_reference( string $verb, string $rest ): string {
+		$rest = trim( $rest );
+
+		if ( '' !== $rest && '.' === $rest[0] ) {
+			return 'it names a table in another database';
+		}
+
+		$tail = trim( (string) preg_replace( '/\*\/\s*$/', '', $rest ) );
+
+		if ( 1 === preg_match( '/^(?:DROP|TRUNCATE|LOCK)/i', $verb ) ) {
+			if ( 1 === preg_match( '/^DROP/i', $verb ) ) {
+				$plain = 1 === preg_match( '/^(?:RESTRICT|CASCADE)?$/i', $tail );
+			} elseif ( 1 === preg_match( '/^LOCK/i', $verb ) ) {
+				$plain = 1 === preg_match( '/^(?:AS\s+`?[A-Za-z0-9_$]+`?\s+)?(?:READ(?:\s+LOCAL)?|(?:LOW_PRIORITY\s+)?WRITE)$/i', $tail );
+			} else {
+				$plain = '' === $tail;
+			}
+
+			return $plain ? '' : 'it names more than one table';
+		}
+
+		if ( 1 === preg_match( '/^(?:INSERT|REPLACE)/i', $verb ) ) {
+			$rows = '/^(?:PARTITION\s*\([^)]*\)\s*)?(?:\(\s*(?:`[^`]+`|[A-Za-z0-9_$]+)(?:\s*,\s*(?:`[^`]+`|[A-Za-z0-9_$]+))*\s*\)\s*)?(?:VALUES?|SET)\b/i';
+
+			if ( 1 !== preg_match( $rows, substr( $rest, 0, 65536 ) ) ) {
+				return 'it inserts from another table';
+			}
+
+			if ( false !== stripos( $rest, 'select' ) ) {
+				$found = preg_match( '/(?:\'(?:[^\'\\\\]++|\\\\.|\'\')*+\'|"(?:[^"\\\\]++|\\\\.|"")*+"|`[^`]*+`)(*SKIP)(*FAIL)|\bSELECT\b/is', $rest );
+
+				if ( 0 !== $found ) {
+					return 'it contains a subquery';
+				}
+			}
+
+			return '';
+		}
+
+		$bare = (string) preg_replace( '/\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|`[^`]*`/s', ' ', $tail );
+
+		if ( 1 === preg_match( '/^ALTER/i', $verb ) ) {
+			if ( '' !== $tail && ',' === $tail[0] ) {
+				return 'it names more than one table';
+			}
+
+			if ( 1 === preg_match( '/\b(?:RENAME(?!\s+(?:COLUMN|INDEX|KEY)\b)|REFERENCES|SELECT|UNION|EXCHANGE|WITH\s+TABLE)\b/i', $bare ) ) {
+				return 'it refers to another table';
+			}
+
+			return '';
+		}
+
+		if ( 1 === preg_match( '/^(?:AS\s+)?\(?\s*(?:LIKE|SELECT|TABLE|WITH|VALUES)\b/i', $bare ) || 1 === preg_match( '/\b(?:SELECT|UNION)\b/i', $bare ) ) {
+			return 'it copies from another table';
+		}
+
+		return '';
 	}
 
 	/**
@@ -481,7 +611,7 @@ final class SqlImporter {
 	 * @return string Character set name.
 	 */
 	private function resolve_charset( string $header ): string {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$declared = '';
 
@@ -567,7 +697,7 @@ final class SqlImporter {
 	 * @return void
 	 */
 	private function apply_session_settings(): void {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$header = $this->read_dump_header();
 
@@ -599,7 +729,7 @@ final class SqlImporter {
 	 * @return bool True on success.
 	 */
 	private function execute( string $query ): bool {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$this->last_error = '';
 
@@ -637,7 +767,7 @@ final class SqlImporter {
 	 * @return string Prefix, or the current site's prefix when it cannot be told.
 	 */
 	public static function detect_source_prefix( array $tables ): string {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$companions = [ 'posts', 'users', 'usermeta', 'postmeta' ];
 
@@ -679,7 +809,7 @@ final class SqlImporter {
 	 * @return string Option value, or '' when it is not present.
 	 */
 	public static function read_imported_option( string $temp_prefix, string $source_prefix, string $option_name ): string {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$table = $temp_prefix . $source_prefix . 'options';
 
@@ -701,7 +831,7 @@ final class SqlImporter {
 	 * @return bool True when present.
 	 */
 	public static function table_exists( string $table ): bool {
-		global $wpdb;
+		$wpdb = self::db();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
@@ -727,10 +857,11 @@ final class SqlImporter {
 	 * @return array|WP_Error {
 	 *     @type string[] $restored Live table names now holding restored data.
 	 *     @type string[] $old      Renamed-aside table names holding the previous data.
+	 *     @type string[] $added    Live table names the site did not have before the swap.
 	 * }
 	 */
 	public static function swap_tables( array $tables, string $source_prefix, string $temp_prefix, string $old_prefix ) {
-		global $wpdb;
+		$wpdb = self::db();
 
 		if ( empty( $tables ) ) {
 			return new WP_Error( 'nothing_imported', __( 'This backup contains no database tables to restore.', 'backupease' ) );
@@ -739,6 +870,7 @@ final class SqlImporter {
 		$pairs    = [];
 		$restored = [];
 		$old      = [];
+		$added    = [];
 
 		foreach ( $tables as $source_table ) {
 			$temp_table = $temp_prefix . $source_table;
@@ -763,6 +895,8 @@ final class SqlImporter {
 			if ( self::table_exists( $target ) ) {
 				$pairs[] = '`' . esc_sql( $target ) . '` TO `' . esc_sql( $old_prefix . $target ) . '`';
 				$old[]   = $old_prefix . $target;
+			} else {
+				$added[] = $target;
 			}
 
 			$pairs[]    = '`' . esc_sql( $temp_table ) . '` TO `' . esc_sql( $target ) . '`';
@@ -790,23 +924,36 @@ final class SqlImporter {
 		return [
 			'restored' => $restored,
 			'old'      => $old,
+			'added'    => $added,
 		];
 	}
 
 	/**
 	 * Undo a completed swap, putting the previous tables back.
 	 *
+	 * The tables the swap added have no previous copy, so they are thrown away with the
+	 * replaced ones; otherwise the undo would leave them behind.
+	 *
 	 * @param string[] $restored   Live table names holding restored data.
 	 * @param string   $old_prefix Prefix the previous tables were renamed to.
+	 * @param string[] $added      Live table names the swap added.
 	 *
 	 * @return bool|WP_Error True on success.
 	 */
-	public static function unswap_tables( array $restored, string $old_prefix ) {
-		global $wpdb;
+	public static function unswap_tables( array $restored, string $old_prefix, array $added = [] ) {
+		$wpdb = self::db();
 
 		$pairs = [];
 
 		foreach ( $restored as $table ) {
+			if ( in_array( $table, $added, true ) ) {
+				if ( self::table_exists( $table ) ) {
+					$pairs[] = '`' . esc_sql( $table ) . '` TO `' . esc_sql( self::DISCARD_PREFIX . $table ) . '`';
+				}
+
+				continue;
+			}
+
 			if ( ! self::table_exists( $old_prefix . $table ) ) {
 				continue;
 			}
@@ -874,7 +1021,7 @@ final class SqlImporter {
 	 * @return void
 	 */
 	public static function reconcile_prefix_rows( string $source_prefix ): void {
-		global $wpdb;
+		$wpdb = self::db();
 
 		if ( $source_prefix === $wpdb->prefix || '' === $source_prefix ) {
 			return;
@@ -906,12 +1053,38 @@ final class SqlImporter {
 	 * @return string[] Table names.
 	 */
 	public static function list_tables_with_prefix( string $prefix ): array {
-		global $wpdb;
+		$wpdb = self::db();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $prefix ) . '%' ) );
 
 		return is_array( $tables ) ? $tables : [];
+	}
+
+	/**
+	 * Whether a table is one a restore works with: an imported copy, the previous
+	 * tables kept for an undo, or tables being thrown away.
+	 *
+	 * These never belong in a backup, and restoring them from one breaks the restore.
+	 *
+	 * @param string $table Table name.
+	 *
+	 * @return bool
+	 */
+	public static function is_working_table( string $table ): bool {
+		$site_prefix = (string) self::db()->prefix;
+
+		if ( '' !== $site_prefix && 0 === strpos( $table, $site_prefix ) ) {
+			return false;
+		}
+
+		foreach ( [ self::TEMP_PREFIX, self::OLD_PREFIX, self::DISCARD_PREFIX ] as $prefix ) {
+			if ( 0 === strpos( $table, $prefix ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -927,7 +1100,7 @@ final class SqlImporter {
 	 * @return void
 	 */
 	public static function drop_tables( array $tables ): void {
-		global $wpdb;
+		$wpdb = self::db();
 
 		if ( empty( $tables ) ) {
 			return;
@@ -971,7 +1144,7 @@ final class SqlImporter {
 	 * }
 	 */
 	public static function inspect_import( array $tables, string $source_prefix, string $temp_prefix ): array {
-		global $wpdb;
+		$wpdb = self::db();
 
 		$required = [ 'options', 'posts', 'users', 'usermeta', 'postmeta' ];
 		$present  = [];

@@ -38,17 +38,63 @@ final class Plugin {
 	/**
 	 * How long an upload may report the same byte count before it counts as dead.
 	 *
-	 * Must exceed the slowest single chunk a live worker can take: a 120 s
-	 * request timeout over HttpRetry's five attempts plus backoff is about
-	 * 11 minutes.
+	 * Must exceed the slowest single chunk a live worker can take: a connection
+	 * dropped after 120 s without movement over HttpRetry's five attempts plus
+	 * backoff is about 11 minutes. Workers that send a heartbeat are judged by
+	 * UPLOAD_BEAT_SECONDS long before this.
 	 */
 	private const UPLOAD_STALL_SECONDS = 900;
+
+	/**
+	 * How long a worker's heartbeat may go quiet before it counts as dead.
+	 *
+	 * cURL calls the worker about once a second while any request is open, even
+	 * one that is waiting, so silence means the process is gone. The longest
+	 * quiet stretch of a live worker is a 30 s retry backoff.
+	 */
+	private const UPLOAD_BEAT_SECONDS = 180;
+
+	/**
+	 * How many times a stopped upload is started again before it is shown as failed.
+	 */
+	private const UPLOAD_AUTO_RESUMES = 3;
 
 	/**
 	 * How long a cancelled upload may go on reporting 'uploading' before its
 	 * worker counts as dead. A live worker checks the flag before every chunk.
 	 */
 	private const UPLOAD_CANCEL_GRACE_SECONDS = 120;
+
+	/**
+	 * The upload this request is running as the background worker, if any:
+	 * backup_id, provider and the attempt ID it was started with.
+	 *
+	 * @var array|null
+	 */
+	private static ?array $upload_worker = null;
+
+	/**
+	 * Called with the bytes sent so far while a provider has a chunk in flight.
+	 *
+	 * @var callable|null
+	 */
+	private static $upload_reporter = null;
+
+	/**
+	 * When the worker last wrote its heartbeat and last reported bytes.
+	 *
+	 * @var int
+	 */
+	private static int $upload_beat_at     = 0;
+	private static int $upload_reported_at = 0;
+
+	/**
+	 * Whether the last provider request gave up on a network or server failure
+	 * after all its retries.
+	 *
+	 * @var bool
+	 */
+	private static bool $upload_network_failure = false;
 
 	private static ?Plugin $instance = null;
 	private static array $settings = [];
@@ -113,6 +159,33 @@ final class Plugin {
 	 */
 	public static function is_pro_active(): bool {
 		return defined( 'BACKUPEASE_PRO_VERSION' );
+	}
+
+	/**
+	 * Whether a user may use the backup, restore, download, schedule and settings features.
+	 *
+	 * On a single site that is `manage_options`. On a multisite network a site administrator
+	 * also has `manage_options`, but a backup holds the whole network (every table and the
+	 * site root, `wp-config.php` included), so only a super admin passes there.
+	 *
+	 * @param int $user_id User to check. 0 (default) means the current user.
+	 *
+	 * @return bool
+	 */
+	public static function can_manage_backups( int $user_id = 0 ): bool {
+		if ( is_multisite() ) {
+			if ( 0 < $user_id ) {
+				return is_super_admin( $user_id );
+			}
+
+			return is_super_admin();
+		}
+
+		if ( 0 < $user_id ) {
+			return user_can( $user_id, 'manage_options' );
+		}
+
+		return current_user_can( 'manage_options' );
 	}
 
 	/**
@@ -192,6 +265,13 @@ final class Plugin {
 			'retention_count'      => 5,
 			'retention_days'       => 30,
 			'schedule_email_theme' => 'auto',
+			'update_prompt'        => '1',
+			'update_prompt_scope'  => 'code',
+			'update_prompt_remote' => '0',
+			'update_prompt_keep'   => Features\UpdatePrompt::DEFAULT_KEEP,
+			'update_prompt_hold'   => '0',
+			'emergency_email_link' => '1',
+			'delete_on_uninstall'  => '0',
 		];
 
 		$existing_settings = get_option( 'backupease_settings', [] );
@@ -259,10 +339,14 @@ final class Plugin {
 		}
 
 		wp_clear_scheduled_hook( 'backupease_cleanup_downloads' );
+		wp_unschedule_hook( FileHandler::EXPIRE_LINK_HOOK );
 		wp_clear_scheduled_hook( Features\Scheduler::CONNECTION_CHECK_HOOK );
 		wp_clear_scheduled_hook( BackupEngine::DRIVER_HOOK );
 		wp_clear_scheduled_hook( Restore\RestoreEngine::DRIVER_HOOK );
+		wp_clear_scheduled_hook( Restore\RestorePointIndex::HASH_HOOK );
 		wp_clear_scheduled_hook( Restore\RestoreEngine::CLEANUP_HOOK );
+
+		Restore\EmergencyLink::close();
 
 		FileHandler::get_instance()->cleanup_downloads_dir( true );
 	}
@@ -505,7 +589,10 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_process_restore_step', [ $this, 'ajax_process_restore_step' ] );
 		add_action( 'wp_ajax_backupease_cancel_restore', [ $this, 'ajax_cancel_restore' ] );
 		add_action( 'wp_ajax_backupease_confirm_restore', [ $this, 'ajax_confirm_restore' ] );
+		add_action( 'wp_ajax_backupease_dismiss_restore', [ $this, 'ajax_dismiss_restore' ] );
 		add_action( 'wp_ajax_backupease_undo_restore', [ $this, 'ajax_undo_restore' ] );
+		add_action( 'wp_ajax_backupease_create_emergency_link', [ $this, 'ajax_create_emergency_link' ] );
+		add_action( 'admin_init', [ $this, 'adopt_emergency_restore' ] );
 
 		add_action( 'wp_ajax_' . Restore\RestoreEngine::DRIVER_ACTION, [ $this, 'ajax_drive_restore' ] );
 		add_action( 'wp_ajax_nopriv_' . Restore\RestoreEngine::DRIVER_ACTION, [ $this, 'ajax_drive_restore' ] );
@@ -564,13 +651,17 @@ final class Plugin {
 	 * @return void
 	 */
 	public function admin_menu(): void {
+		if ( ! self::can_manage_backups() ) {
+			return;
+		}
+
 		add_menu_page(
 			BACKUPEASE_NAME,
 			BACKUPEASE_NAME,
 			'manage_options',
 			BACKUPEASE_SLUG,
 			function() {
-				if ( ! current_user_can( 'manage_options' ) ) {
+				if ( ! self::can_manage_backups() ) {
 					wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'backupease' ) );
 				}
 				
@@ -644,7 +735,10 @@ final class Plugin {
 			if ( empty( $state ) || ! $user_id ) {
 				wp_safe_redirect(
 					add_query_arg(
-						[ 'google_oauth_error' => rawurlencode( 'Invalid or expired OAuth state. Please try connecting again.' ) ],
+						[
+							'google_oauth_error' => rawurlencode( __( 'Invalid or expired OAuth state. Please try connecting again.', 'backupease' ) ),
+							'google_oauth_code'  => 'state',
+						],
 						$redirect_base
 					)
 				);
@@ -653,10 +747,13 @@ final class Plugin {
 
 			delete_transient( 'backupease_oauth_state_' . $state );
 
-			if ( ! user_can( $user_id, 'manage_options' ) ) {
+			if ( ! self::can_manage_backups( $user_id ) ) {
 				wp_safe_redirect(
 					add_query_arg(
-						[ 'google_oauth_error' => rawurlencode( 'You do not have sufficient permissions.' ) ],
+						[
+							'google_oauth_error' => rawurlencode( __( 'You do not have sufficient permissions.', 'backupease' ) ),
+							'google_oauth_code'  => 'permissions',
+						],
 						$redirect_base
 					)
 				);
@@ -682,7 +779,10 @@ final class Plugin {
 			if ( empty( $code ) ) {
 				wp_safe_redirect(
 					add_query_arg(
-						[ 'google_oauth_error' => rawurlencode( 'No authorization code received from Google.' ) ],
+						[
+							'google_oauth_error' => rawurlencode( __( 'No authorization code received from Google.', 'backupease' ) ),
+							'google_oauth_code'  => 'no_code',
+						],
 						$redirect_base
 					)
 				);
@@ -693,7 +793,10 @@ final class Plugin {
 			if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
 				wp_safe_redirect(
 					add_query_arg(
-						[ 'google_oauth_error' => rawurlencode( 'Google Drive credentials not configured.' ) ],
+						[
+							'google_oauth_error' => rawurlencode( __( 'Google Drive credentials not configured.', 'backupease' ) ),
+							'google_oauth_code'  => 'no_credentials',
+						],
 						$redirect_base
 					)
 				);
@@ -735,7 +838,11 @@ final class Plugin {
 		} catch ( \Exception $e ) {
 			wp_safe_redirect(
 				add_query_arg(
-					[ 'google_oauth_error' => rawurlencode( 'Error: ' . $e->getMessage() ) ],
+					[ 'google_oauth_error' => rawurlencode( sprintf(
+						/* translators: %s: error message */
+						__( 'Error: %s', 'backupease' ),
+						$e->getMessage()
+					) ) ],
 					$redirect_base
 				)
 			);
@@ -758,7 +865,7 @@ final class Plugin {
 			return;
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'backupease' ) );
 		}
 
@@ -770,7 +877,8 @@ final class Plugin {
 
 			if ( empty( $state ) || ! $user_id ) {
 				wp_safe_redirect( add_query_arg( [
-					'google_oauth_error' => urlencode( 'Invalid or expired OAuth state. Please try connecting again.' ),
+					'google_oauth_error' => urlencode( __( 'Invalid or expired OAuth state. Please try connecting again.', 'backupease' ) ),
+					'google_oauth_code'  => 'state',
 				], $redirect_base ) );
 				exit;
 			}
@@ -790,7 +898,8 @@ final class Plugin {
 
 			if ( ! isset( $_GET['code'] ) ) {
 				wp_safe_redirect( add_query_arg( [
-					'google_oauth_error' => urlencode( 'No authorization code received from Google' ),
+					'google_oauth_error' => urlencode( __( 'No authorization code received from Google.', 'backupease' ) ),
+					'google_oauth_code'  => 'no_code',
 				], $redirect_base ) );
 				exit;
 			}
@@ -802,7 +911,8 @@ final class Plugin {
 			
 			if ( empty( $settings['google_drive_client_id'] ) || empty( $settings['google_drive_client_secret'] ) ) {
 				wp_safe_redirect( add_query_arg( [
-					'google_oauth_error' => urlencode( 'Google Drive credentials not configured' ),
+					'google_oauth_error' => urlencode( __( 'Google Drive credentials not configured.', 'backupease' ) ),
+					'google_oauth_code'  => 'no_credentials',
 				], $redirect_base ) );
 				exit;
 			}
@@ -838,7 +948,11 @@ final class Plugin {
 
 		} catch( \Exception $e ) {
 			wp_safe_redirect( add_query_arg( [
-				'google_oauth_error' => urlencode( 'Error: ' . $e->getMessage() ),
+				'google_oauth_error' => urlencode( sprintf(
+					/* translators: %s: error message */
+					__( 'Error: %s', 'backupease' ),
+					$e->getMessage()
+				) ),
 			], $redirect_base ) );
 			exit;
 		}
@@ -1031,7 +1145,9 @@ final class Plugin {
 					'processRestoreStep'    => wp_create_nonce( 'process_restore_step' ),
 					'cancelRestore'         => wp_create_nonce( 'cancel_restore' ),
 					'confirmRestore'        => wp_create_nonce( 'confirm_restore' ),
+					'dismissRestore'        => wp_create_nonce( 'dismiss_restore' ),
 					'undoRestore'           => wp_create_nonce( 'undo_restore' ),
+					'createEmergencyLink'   => wp_create_nonce( 'create_emergency_link' ),
 					],
 					'theme'             => self::get_admin_theme(),
 					'initialSizes'      => $this->get_cached_dashboard_sizes(),
@@ -1083,6 +1199,106 @@ final class Plugin {
 						'gdTestUnknown'     => esc_html__( 'Google returned an unexpected response. Please try again in a moment.', 'backupease' ),
 						'gdTestNetworkError' => esc_html__( 'Could not reach Google. Check the site\'s outbound network access and try again.', 'backupease' ),
 						'gdTestMissingCreds' => esc_html__( 'Enter both a Client ID and a Client Secret before testing.', 'backupease' ),
+						'emergencyPasswordNeeded' => esc_html__( 'Enter the password you use to log in to this site.', 'backupease' ),
+						'emergencyExpires'  => esc_html__( 'Works once. Expires:', 'backupease' ),
+						'initializingBackup'          => __( 'Initializing backup process…', 'backupease' ),
+						'startBackup'                 => __( 'Start Backup', 'backupease' ),
+						'runAgain'                    => __( 'Run Again', 'backupease' ),
+						'running'                     => __( 'Running…', 'backupease' ),
+						'loading'                     => __( 'Loading…', 'backupease' ),
+						'saving'                      => __( 'Saving...', 'backupease' ),
+						'canceling'                   => __( 'Canceling...', 'backupease' ),
+						'disconnecting'               => __( 'Disconnecting...', 'backupease' ),
+						'error'                       => __( 'Error', 'backupease' ),
+						'selectBackupOption'          => __( 'Please select at least one backup option', 'backupease' ),
+						'selectStorage'               => __( 'Please select at least one storage destination', 'backupease' ),
+						'fillClientCreds'             => __( 'Please fill in both Client ID and Client Secret before connecting.', 'backupease' ),
+						'saveCredsFailed'             => __( 'Failed to save credentials.', 'backupease' ),
+						'saveCredsNetwork'            => __( 'Network error while saving credentials.', 'backupease' ),
+						'typeFull'                    => __( 'Full Backup', 'backupease' ),
+						'typeDb'                      => __( 'Database Only', 'backupease' ),
+						'typeFiles'                   => __( 'Files Only', 'backupease' ),
+						'loadTreeFailed'              => __( 'Failed to load directory tree', 'backupease' ),
+						'noItems'                     => __( 'No items found', 'backupease' ),
+						'selectFolderExclude'         => __( 'Please select at least one folder to exclude', 'backupease' ),
+						'selectItemRemove'            => __( 'Please select at least one item to remove', 'backupease' ),
+						/* translators: 1: number of folders */
+						'foldersMoved'                => __( '%1$d folder(s) moved to excluded paths.', 'backupease' ),
+						'noExclusions'                => __( 'No exclusions configured', 'backupease' ),
+						'noTablesExcluded'            => __( 'No tables excluded', 'backupease' ),
+						'selectTableExclude'          => __( 'Please select at least one table to exclude', 'backupease' ),
+						'selectTableRemove'           => __( 'Please select at least one table to remove', 'backupease' ),
+						'addSchedule'                 => __( 'Add New Schedule', 'backupease' ),
+						'saveSchedule'                => __( 'Save Schedule', 'backupease' ),
+						'editSchedule'                => __( 'Edit Schedule', 'backupease' ),
+						'updateSchedule'              => __( 'Update Schedule', 'backupease' ),
+						'confirmDeleteSchedule'       => __( 'Are you sure you want to delete this schedule?', 'backupease' ),
+						'scheduleNameRequired'        => __( 'Please enter a schedule name', 'backupease' ),
+						'scheduleTimeRequired'        => __( 'Please select a time for the backup', 'backupease' ),
+						'scheduleOptionRequired'      => __( 'Please select at least one backup option (Database or Files)', 'backupease' ),
+						'lastCalculatedNow'           => __( 'Last calculated: just now', 'backupease' ),
+						'sizeCalcDone'                => __( 'Size calculation complete!', 'backupease' ),
+						/* translators: 1: number of files, 2: size on disk */
+						'orphansFound'                => __( '%1$s orphaned file(s) using <strong>%2$s</strong> found. Click <em>Run Cleanup Now</em> to remove them.', 'backupease' ),
+						'noOrphans'                   => __( 'No orphaned files found. Your backup folder is clean.', 'backupease' ),
+						/* translators: 1: result message, 2: file path */
+						'backupPath'                  => __( '%1$s Path: %2$s', 'backupease' ),
+						/* translators: 1: files done, 2: files total */
+						'filesProgress'               => __( '(%1$d/%2$d files)', 'backupease' ),
+						'confirmCancelBackup'         => __( 'Are you sure you want to cancel the backup? All progress will be lost.', 'backupease' ),
+						'backupCanceled'              => __( 'Backup canceled', 'backupease' ),
+						'restoreListFailed'           => __( 'The list of backups could not be loaded.', 'backupease' ),
+						'restoreNone'                 => __( 'There are no backups to restore yet. Create one from the Manual Backup tab.', 'backupease' ),
+						'colBackup'                   => __( 'Backup', 'backupease' ),
+						'colContains'                 => __( 'Contains', 'backupease' ),
+						'colStored'                   => __( 'Stored', 'backupease' ),
+						'colActions'                  => __( 'Actions', 'backupease' ),
+						/* translators: 1: database size */
+						'containsDb'                  => __( 'Database (%1$s)', 'backupease' ),
+						/* translators: 1: files size */
+						'containsFiles'               => __( 'Files (%1$s)', 'backupease' ),
+						'restore'                     => __( 'Restore', 'backupease' ),
+						'verify'                      => __( 'Test', 'backupease' ),
+						'thisBackup'                  => __( 'this backup', 'backupease' ),
+						/* translators: 1: backup date or label */
+						'restoreConfirmTarget'        => __( 'You are about to restore the backup from %1$s. Your current site will be replaced.', 'backupease' ),
+						'confirmRestore'              => __( 'This replaces your site with the contents of this backup. Continue?', 'backupease' ),
+						/* translators: 1: files done, 2: files total */
+						'restoreFilesProgress'        => __( '%1$d of %2$d files', 'backupease' ),
+						'restoreStopped'              => __( 'Restore stopped', 'backupease' ),
+						'restoreFailedDefault'        => __( 'The restore could not be completed.', 'backupease' ),
+						'verifyOk'                    => __( 'This backup can be restored', 'backupease' ),
+						/* translators: 1: number of files */
+						'verifyFiles'                 => __( 'Checked %1$d files. The archive is readable and complete.', 'backupease' ),
+						/* translators: 1: number of tables */
+						'verifyPartial'               => __( 'Checked %1$d database tables. This backup holds part of a database rather than a whole site, so restoring it replaces those tables and leaves the rest of your database alone.', 'backupease' ),
+						/* translators: 1: number of tables, 2: number of settings */
+						'verifyDb'                    => __( 'Checked %1$d database tables and %2$d settings. The backup is readable and complete.', 'backupease' ),
+						'restoreDone'                 => __( 'Your site has been restored. Check that everything looks right, then keep the restore. The old copy is cleared away automatically after a day.', 'backupease' ),
+						/* translators: 1: number of addresses */
+						'restoreUrlsChanged'          => __( 'This backup came from a different web address, so %1$d saved addresses were updated to this one.', 'backupease' ),
+						'restoreFinished'             => __( 'Restore finished', 'backupease' ),
+						'confirmStopRestore'          => __( 'Stop the restore and put your site back the way it was?', 'backupease' ),
+						'confirmUndoRestore'          => __( 'Undo the restore and go back to how your site was before it?', 'backupease' ),
+						/* translators: 1: storage location name */
+						'confirmDeleteFromProvider'   => __( 'Are you sure you want to delete this backup from %1$s? This action cannot be undone.', 'backupease' ),
+						/* translators: 1: storage location name */
+						'deletedFromProvider'         => __( 'Backup deleted from %1$s', 'backupease' ),
+						'noBackupsFound'              => __( 'No backups found. Create your first backup from the Manual Backup tab.', 'backupease' ),
+						'deleteFailed'                => __( 'Failed to delete backup', 'backupease' ),
+						'confirmDeleteAll'            => __( 'Are you sure you want to delete this backup from all storage locations? This action cannot be undone.', 'backupease' ),
+						'deletedAll'                  => __( 'Backup deleted from all storage locations', 'backupease' ),
+						'backupDeleted'               => __( 'Backup deleted.', 'backupease' ),
+						'noSavedGdCreds'              => __( 'No saved Google Drive credentials were found. Run the guided setup again.', 'backupease' ),
+						'confirmDisconnectGd'         => __( 'Are you sure you want to disconnect from Google Drive? You will need to reconnect to upload backups.', 'backupease' ),
+						'disconnectedGd'              => __( 'Disconnected from Google Drive successfully', 'backupease' ),
+						'logLoadFailed'               => __( '(Failed to load log)', 'backupease' ),
+						/* translators: 1: file path */
+						'filesBackupPath'             => __( 'Files backup: %1$s', 'backupease' ),
+						/* translators: 1: file path */
+						'dbBackupPath'                => __( 'Database backup: %1$s', 'backupease' ),
+						'pathCopied'                  => __( 'Path copied! Download via FTP or File Manager', 'backupease' ),
+						'copyPathTitle'               => __( 'Copy file path for FTP/File Manager download', 'backupease' ),
 					],
 				]
 			);
@@ -1123,7 +1339,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1180,7 +1396,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -1208,7 +1424,7 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => esc_html__( 'Security check failed. Refresh the page and try again.', 'backupease' ) ], 403 );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action.', 'backupease' ) ], 403 );
 		}
 
@@ -1245,7 +1461,7 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1327,7 +1543,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1372,7 +1588,7 @@ final class Plugin {
 			die();
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			header( 'Content-Type: text/event-stream' );
 			echo 'data: ' . wp_json_encode( [ 'status' => 'error', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] ) . "\n\n";
 			die();
@@ -1447,7 +1663,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1536,7 +1752,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -1627,7 +1843,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1665,7 +1881,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -1685,9 +1901,10 @@ final class Plugin {
 		$normalized_real_path = untrailingslashit( str_replace( '\\', '/', $real_path ) );
 		$normalized_abspath   = untrailingslashit( str_replace( '\\', '/', ABSPATH ) );
 		
+		$abspath_prefix    = trailingslashit( $normalized_abspath );
 		$is_within_abspath = ( DIRECTORY_SEPARATOR === '\\' )
-			? ( 0 === stripos( $normalized_real_path, $normalized_abspath ) )
-			: ( 0 === strpos( $normalized_real_path, $normalized_abspath ) );
+			? ( 0 === strcasecmp( $normalized_real_path, $normalized_abspath ) || 0 === stripos( $normalized_real_path, $abspath_prefix ) )
+			: ( $normalized_real_path === $normalized_abspath || 0 === strpos( $normalized_real_path, $abspath_prefix ) );
 		
 		if ( ! $is_within_abspath ) {
 			wp_send_json_error( [ 'code' => 'invalid_path', 'message' => esc_html__( 'Invalid path', 'backupease' ) ] );
@@ -1754,7 +1971,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -2005,6 +2222,19 @@ final class Plugin {
 			}
 		}
 
+		if ( ! empty( $sanitized_settings['update_prompt_scope'] ) ) {
+			if ( ! in_array( $sanitized_settings['update_prompt_scope'], Features\UpdatePrompt::SCOPES, true ) ) {
+				return new WP_Error( 'update_prompt_scope', esc_html__( 'Invalid restore point contents', 'backupease' ) );
+			}
+		}
+
+		if ( isset( $sanitized_settings['update_prompt_keep'] ) ) {
+			$keep = (int) $sanitized_settings['update_prompt_keep'];
+			if ( $keep < 1 || $keep > Features\UpdatePrompt::MAX_KEEP ) {
+				return new WP_Error( 'update_prompt_keep', esc_html__( 'Restore points to keep must be between 1 and 20', 'backupease' ) );
+			}
+		}
+
 		if ( ! empty( $sanitized_settings['wpcli_path'] ) ) {
 			$wpcli_path = (string) $sanitized_settings['wpcli_path'];
 
@@ -2013,9 +2243,21 @@ final class Plugin {
 			}
 		}
 
+		if ( ! empty( $sanitized_settings['php_cli_path'] ) ) {
+			$php_cli_path = (string) $sanitized_settings['php_cli_path'];
+
+			if ( 1 !== preg_match( '#^[A-Za-z0-9 _.()+~/\\\\:-]+$#', $php_cli_path ) ) {
+				return new WP_Error( 'php_cli_path', esc_html__( 'The PHP CLI path may only contain letters, numbers, spaces, and the characters / \\ : . _ - + ( ) ~', 'backupease' ) );
+			}
+		}
+
+		if ( isset( $sanitized_settings['delete_on_uninstall'] ) ) {
+			$sanitized_settings['delete_on_uninstall'] = filter_var( $sanitized_settings['delete_on_uninstall'], FILTER_VALIDATE_BOOLEAN ) ? '1' : '0';
+		}
+
 		return $sanitized_settings;
 	}
-	
+
 	/**
 	 * Get settings or a specific section
 	 *
@@ -2237,6 +2479,15 @@ final class Plugin {
 			$retention               = absint( wp_unslash( $_POST['retention_count'] ) );
 			$data['retention_count'] = max( 0, min( 365, $retention ) );
 		}
+		if ( isset( $_POST['local_retention_policy'] ) ) {
+			$data['local_retention_policy'] = sanitize_key( wp_unslash( $_POST['local_retention_policy'] ) );
+		}
+		if ( isset( $_POST['local_retention_count'] ) ) {
+			$data['local_retention_count'] = absint( wp_unslash( $_POST['local_retention_count'] ) );
+		}
+		if ( isset( $_POST['local_retention_days'] ) ) {
+			$data['local_retention_days'] = absint( wp_unslash( $_POST['local_retention_days'] ) );
+		}
 		if ( isset( $_POST['storage_destinations'] ) && is_array( $_POST['storage_destinations'] ) ) {
 			$raw                          = wp_unslash( $_POST['storage_destinations'] );
 			$data['storage_destinations'] = array_values( array_map( 'sanitize_text_field', (array) $raw ) );
@@ -2276,24 +2527,28 @@ final class Plugin {
 
 		$excluded_files  = isset( $schedule['excluded_files'] ) ? array_values( (array) $schedule['excluded_files'] ) : [];
 		$excluded_tables = isset( $schedule['excluded_tables'] ) ? array_values( (array) $schedule['excluded_tables'] ) : [];
+		$local_retention = Features\Scheduler::get_local_retention( $schedule );
 
 		return [
-			'id'                    => $id,
-			'name'                  => isset( $schedule['name'] ) ? (string) $schedule['name'] : '',
-			'frequency'             => isset( $schedule['frequency'] ) ? (string) $schedule['frequency'] : 'daily',
-			'time'                  => isset( $schedule['time'] ) ? (string) $schedule['time'] : '02:00',
-			'day_of_week'           => isset( $schedule['day_of_week'] ) ? (int) $schedule['day_of_week'] : 1,
-			'include_db'            => ! empty( $schedule['include_db'] ),
-			'include_files'         => ! empty( $schedule['include_files'] ),
-			'storage_destinations'  => isset( $schedule['storage_destinations'] ) ? array_values( (array) $schedule['storage_destinations'] ) : [ 'local' ],
-			'retention_count'       => isset( $schedule['retention_count'] ) ? (int) $schedule['retention_count'] : 0,
-			'enabled'               => ! empty( $schedule['enabled'] ),
-			'excluded_files'        => $excluded_files,
-			'excluded_tables'       => $excluded_tables,
-			'excluded_files_count'  => count( $excluded_files ),
-			'excluded_tables_count' => count( $excluded_tables ),
-			'next_run_ts'           => $next_run ? (int) $next_run : 0,
-			'next_run_display'      => $next_run ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $next_run ) : '',
+			'id'                     => $id,
+			'name'                   => isset( $schedule['name'] ) ? (string) $schedule['name'] : '',
+			'frequency'              => isset( $schedule['frequency'] ) ? (string) $schedule['frequency'] : 'daily',
+			'time'                   => isset( $schedule['time'] ) ? (string) $schedule['time'] : '02:00',
+			'day_of_week'            => isset( $schedule['day_of_week'] ) ? (int) $schedule['day_of_week'] : 1,
+			'include_db'             => ! empty( $schedule['include_db'] ),
+			'include_files'          => ! empty( $schedule['include_files'] ),
+			'storage_destinations'   => isset( $schedule['storage_destinations'] ) ? array_values( (array) $schedule['storage_destinations'] ) : [ 'local' ],
+			'retention_count'        => isset( $schedule['retention_count'] ) ? (int) $schedule['retention_count'] : 0,
+			'local_retention_policy' => $local_retention['policy'],
+			'local_retention_count'  => $local_retention['count'],
+			'local_retention_days'   => $local_retention['days'],
+			'enabled'                => ! empty( $schedule['enabled'] ),
+			'excluded_files'         => $excluded_files,
+			'excluded_tables'        => $excluded_tables,
+			'excluded_files_count'   => count( $excluded_files ),
+			'excluded_tables_count'  => count( $excluded_tables ),
+			'next_run_ts'            => $next_run ? (int) $next_run : 0,
+			'next_run_display'       => $next_run ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $next_run ) : '',
 		];
 	}
 
@@ -2307,7 +2562,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2337,7 +2592,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2372,7 +2627,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2399,7 +2654,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2434,7 +2689,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2519,7 +2774,7 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ] );
 		}
 
@@ -2696,7 +2951,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -2739,7 +2994,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -2818,7 +3073,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 
@@ -2846,7 +3101,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -2908,7 +3163,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -2934,7 +3189,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 	}
@@ -3057,6 +3312,17 @@ final class Plugin {
 	}
 
 	/**
+	 * AJAX handler that clears a finished or failed run off the Restore tab.
+	 *
+	 * @return void
+	 */
+	public function ajax_dismiss_restore(): void {
+		$this->verify_restore_request( 'dismiss_restore' );
+
+		wp_send_json_success( [ 'cleared' => Restore\RestoreEngine::get_instance()->dismiss() ] );
+	}
+
+	/**
 	 * AJAX handler that puts the site back to how it was before a restore.
 	 *
 	 * @return void
@@ -3071,6 +3337,51 @@ final class Plugin {
 		}
 
 		wp_send_json_success( $result );
+	}
+
+	/**
+	 * AJAX handler that makes a link to the emergency restore page.
+	 *
+	 * Asks for the administrator's password again, because the link opens a way to
+	 * replace the whole site from outside WordPress.
+	 *
+	 * @return void
+	 */
+	public function ajax_create_emergency_link(): void {
+		$this->verify_restore_request( 'create_emergency_link' );
+
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- A password is compared as typed, never stored or shown; sanitizing would change it. Nonce checked in verify_restore_request().
+		$password = isset( $_POST['password'] ) && is_string( $_POST['password'] ) ? wp_unslash( $_POST['password'] ) : '';
+		$user     = wp_get_current_user();
+
+		if ( '' === $password || ! wp_check_password( $password, $user->user_pass, $user->ID ) ) {
+			wp_send_json_error( [ 'code' => 'password', 'message' => esc_html__( 'That is not the password for the account you are logged in with. Enter the password you use to log in to this site.', 'backupease' ) ] );
+		}
+
+		$result = Restore\EmergencyLink::create();
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( [ 'code' => $result->get_error_code(), 'message' => $result->get_error_message() ] );
+		}
+
+		wp_send_json_success(
+			[
+				'url'     => esc_url_raw( $result['url'] ),
+				'expires' => wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $result['expires'] ),
+				'problem' => $result['problem'],
+			]
+		);
+	}
+
+	/**
+	 * Give a restore finished from the emergency page its one day undo window.
+	 *
+	 * @return void
+	 */
+	public function adopt_emergency_restore(): void {
+		if ( self::can_manage_backups() ) {
+			Restore\RestoreEngine::get_instance()->adopt_emergency_restore();
+		}
 	}
 
 	/**
@@ -3119,7 +3430,7 @@ final class Plugin {
 			wp_die( esc_html__( 'Security check failed', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_die( esc_html__( 'You do not have sufficient permissions', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
@@ -3134,13 +3445,38 @@ final class Plugin {
 		$file_path = Paths::resolve_backup_file_path( get_post_meta( $backup_id, $file_key, true ) );
 
 		if ( ! $file_path || ! file_exists( $file_path ) ) {
+			$backup   = Restore\RestorePoints::get( $backup_id );
+			$provider = null !== $backup ? Restore\RestorePoints::direct_download_provider( $backup, $file_type ) : '';
+
+			if ( '' !== $provider ) {
+				/**
+				 * Filters the direct download link for a backup file held only on a storage destination.
+				 *
+				 * @param string|WP_Error $url      Empty until a destination supplies one.
+				 * @param array           $backup   Backup record.
+				 * @param string          $type     Either 'db' or 'zip'.
+				 * @param string          $provider Destination slug.
+				 */
+				$remote_url = apply_filters( 'backupease_remote_download_url', '', $backup, $file_type, $provider );
+
+				if ( is_wp_error( $remote_url ) ) {
+					wp_die( esc_html( $remote_url->get_error_message() ), '', [ 'response' => 502 ] );
+				}
+
+				if ( '' !== $remote_url ) {
+					// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the link points at the user's own storage host.
+					wp_redirect( $remote_url );
+					exit;
+				}
+			}
+
 			wp_die( esc_html__( 'Backup file not found', 'backupease' ), '', [ 'response' => 404 ] );
 		}
 
 		$staging_dir      = Paths::get_staging_dir();
 		$real_file_path   = realpath( $file_path );
 		$real_staging_dir = realpath( $staging_dir );
-		if ( false === $real_file_path || false === $real_staging_dir || 0 !== strpos( $real_file_path, trailingslashit( $real_staging_dir ) ) ) {
+		if ( false === $real_file_path || false === $real_staging_dir || 0 !== strpos( wp_normalize_path( $real_file_path ), trailingslashit( wp_normalize_path( $real_staging_dir ) ) ) ) {
 			wp_die( esc_html__( 'Invalid backup file path', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
@@ -3371,7 +3707,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Security check failed', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions', 'backupease' ) ] );
 		}
 		
@@ -3554,7 +3890,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Security check failed.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions.', 'backupease' ) ] );
 		}
 
@@ -3619,7 +3955,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -3641,7 +3977,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -3666,7 +4002,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -3689,7 +4025,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -3709,7 +4045,7 @@ final class Plugin {
 			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
 		}
 		
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
 		}
 		
@@ -3736,7 +4072,7 @@ final class Plugin {
 			wp_die( esc_html__( 'Security check failed', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_die( esc_html__( 'You do not have sufficient permissions', 'backupease' ), '', [ 'response' => 403 ] );
 		}
 
@@ -3879,6 +4215,9 @@ final class Plugin {
 	 *                          cancellation is handled by BackupEngine instead.
 	 * @param string $provider  Destination provider slug.
 	 *
+	 * A worker that a newer attempt has taken over also gets true, so it stops at
+	 * its next chunk instead of sending alongside the new one.
+	 *
 	 * @return bool True if a cancel request is pending.
 	 */
 	public static function is_upload_cancelled( int $backup_id, string $provider ): bool {
@@ -3890,7 +4229,140 @@ final class Plugin {
 
 		clearstatcache( true, $flag_file );
 
-		return file_exists( $flag_file );
+		return file_exists( $flag_file ) || self::is_upload_superseded( $backup_id, $provider );
+	}
+
+	/**
+	 * Path of the file holding the ID of the newest attempt at one upload.
+	 *
+	 * A file for the same reason as the cancel flag: an option read by a
+	 * long-running worker would be answered from its own cache.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return string Absolute path to the file.
+	 */
+	private static function upload_attempt_file( int $backup_id, string $provider ): string {
+		return BackupEngine::get_instance()->get_staging_dir()
+			. '/upload-attempt-' . $backup_id . '-' . sanitize_key( $provider ) . '.txt';
+	}
+
+	/**
+	 * Whether this worker's upload has been started again by a newer attempt.
+	 *
+	 * Only a worker knows its own attempt ID, so every other request gets false.
+	 * A missing or unreadable file also gets false: stopping a worker on a
+	 * guess would be worse than two of them overlapping for one chunk.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 *
+	 * @return bool
+	 */
+	private static function is_upload_superseded( int $backup_id, string $provider ): bool {
+		$worker = self::$upload_worker;
+
+		if ( null === $worker || $worker['backup_id'] !== $backup_id || $worker['provider'] !== $provider || '' === $worker['attempt'] ) {
+			return false;
+		}
+
+		$file = self::upload_attempt_file( $backup_id, $provider );
+
+		clearstatcache( true, $file );
+
+		if ( ! is_readable( $file ) ) {
+			return false;
+		}
+
+		$newest = trim( (string) file_get_contents( $file ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+
+		return '' !== $newest && $newest !== $worker['attempt'];
+	}
+
+	/**
+	 * Remember whether the last provider request gave up after all its retries.
+	 *
+	 * Called by HttpRetry after every request, so the flag always describes the
+	 * request that ended the upload.
+	 *
+	 * @param bool $gave_up True when a network or server failure outlasted the retries.
+	 *
+	 * @return void
+	 */
+	public static function record_request_outcome( bool $gave_up ): void {
+		self::$upload_network_failure = $gave_up;
+	}
+
+	/**
+	 * Report the bytes of a chunk while it is still being sent.
+	 *
+	 * Providers set this before a chunk request and clear it with null after,
+	 * so the card moves during a long chunk instead of only between chunks.
+	 * Only the background upload worker calls it back.
+	 *
+	 * @param callable|null $reporter Receives the bytes of the request body sent so far.
+	 *
+	 * @return void
+	 */
+	public static function report_upload_bytes( ?callable $reporter ): void {
+		self::$upload_reporter = $reporter;
+	}
+
+	/**
+	 * http_api_curl callback: watch every request the upload worker makes.
+	 *
+	 * @param resource|\CurlHandle $handle cURL handle about to be executed.
+	 *
+	 * @return void
+	 */
+	public static function watch_upload_request( $handle ): void {
+		curl_setopt( $handle, CURLOPT_NOPROGRESS, false ); // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt
+		curl_setopt( $handle, CURLOPT_PROGRESSFUNCTION, [ __CLASS__, 'on_upload_request_progress' ] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt
+	}
+
+	/**
+	 * cURL progress callback for the upload worker's requests.
+	 *
+	 * Writes the heartbeat that tells the progress poll this worker is alive,
+	 * and passes the bytes sent to the provider's reporter. Both are throttled,
+	 * because cURL calls this many times a second.
+	 *
+	 * @param resource|\CurlHandle $handle        cURL handle.
+	 * @param int|float            $download_size Bytes expected to download.
+	 * @param int|float            $downloaded    Bytes downloaded so far.
+	 * @param int|float            $upload_size   Bytes expected to upload.
+	 * @param int|float            $uploaded      Bytes uploaded so far.
+	 *
+	 * @return int Always 0: returning anything else aborts the request.
+	 */
+	public static function on_upload_request_progress( $handle, $download_size, $downloaded, $upload_size, $uploaded ): int {
+		$now = time();
+
+		if ( $now - self::$upload_beat_at >= 10 ) {
+			self::write_upload_beat();
+		}
+
+		if ( null !== self::$upload_reporter && $uploaded > 0 && $now - self::$upload_reported_at >= 3 ) {
+			self::$upload_reported_at = $now;
+			call_user_func( self::$upload_reporter, (int) $uploaded );
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Write the worker's heartbeat.
+	 *
+	 * @return void
+	 */
+	private static function write_upload_beat(): void {
+		if ( null === self::$upload_worker ) {
+			return;
+		}
+
+		self::$upload_beat_at = time();
+		set_transient( self::upload_progress_key( self::$upload_worker['backup_id'], self::$upload_worker['provider'] ) . '_beat', self::$upload_beat_at, self::UPLOAD_SLOT_TTL );
 	}
 
 	/**
@@ -3973,6 +4445,10 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function fail_abandoned_upload( int $backup_id, string $provider ): void {
+		if ( self::is_upload_superseded( $backup_id, $provider ) ) {
+			return;
+		}
+
 		$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
 		if ( ! is_array( $state ) || 'uploading' !== ( $state['status'] ?? '' ) ) {
 			return;
@@ -3988,7 +4464,91 @@ final class Plugin {
 			$fatal ? ': ' . $last_error['message'] : ''
 		) );
 
-		self::fail_stopped_upload( $backup_id, $provider );
+		self::resume_stopped_upload( $backup_id, $provider );
+	}
+
+	/**
+	 * Start a stopped upload again, or fail it once it has been started again
+	 * UPLOAD_AUTO_RESUMES times.
+	 *
+	 * The new worker gets a new attempt ID, so if the old one is alive after all
+	 * it stops at its next chunk. OneDrive picks up from the bytes Microsoft
+	 * already has; the other providers send the file again. The slot stays held
+	 * throughout, so nothing queued jumps in between.
+	 *
+	 * @param int    $backup_id Backup post ID.
+	 * @param string $provider  Destination provider slug.
+	 * @param string $message   Error to show if it is not started again. Empty for the generic one.
+	 *
+	 * @return void
+	 */
+	private static function resume_stopped_upload( int $backup_id, string $provider, string $message = '' ): void {
+		$key = self::upload_progress_key( $backup_id, $provider );
+
+		if ( self::is_upload_cancelled( $backup_id, $provider ) ) {
+			self::finish_cancelled_upload( $backup_id, $provider );
+			return;
+		}
+
+		$resumes = (int) get_transient( $key . '_resumes' );
+
+		if ( $resumes >= self::UPLOAD_AUTO_RESUMES ) {
+			Logger::error( sprintf( 'Upload to %s for backup #%d stopped again after %d automatic restarts; giving up', $provider, $backup_id, $resumes ) );
+			self::fail_stopped_upload( $backup_id, $provider, $message, true );
+			return;
+		}
+
+		++$resumes;
+		set_transient( $key . '_resumes', $resumes, self::UPLOAD_SLOT_TTL );
+		delete_transient( $key . '_seen' );
+		delete_transient( $key . '_beat' );
+
+		Logger::warning( sprintf( 'Upload to %s for backup #%d stopped; starting it again (%d of %d)', $provider, $backup_id, $resumes, self::UPLOAD_AUTO_RESUMES ) );
+
+		$state = get_transient( $key );
+		$state = is_array( $state ) ? $state : [];
+
+		set_transient( $key, [
+			'status'   => 'uploading',
+			'progress' => $state['progress'] ?? 0,
+			'phase'    => sprintf(
+				/* translators: 1: this restart, 2: most restarts allowed */
+				__( 'The upload stopped. Starting it again (%1$d of %2$d)...', 'backupease' ),
+				$resumes,
+				self::UPLOAD_AUTO_RESUMES
+			),
+			'uploaded' => $state['uploaded'] ?? 0,
+			'total'    => $state['total'] ?? 0,
+		], self::UPLOAD_SLOT_TTL );
+
+		$acquired = self::acquire_upload_lock();
+
+		try {
+			$active = self::get_active_uploads();
+			$active[ $backup_id . ':' . $provider ] = time();
+			update_option( self::ACTIVE_UPLOADS_OPTION, $active, false );
+		} finally {
+			self::release_upload_lock( $acquired );
+		}
+
+		if ( ! self::fire_upload_loopback( $backup_id, $provider ) ) {
+			self::fail_stopped_upload( $backup_id, $provider, $message, true );
+		}
+	}
+
+	/**
+	 * The tip shown when uploads keep stopping, or '' when it would not help.
+	 *
+	 * @return string
+	 */
+	public static function upload_aggressiveness_hint(): string {
+		$settings = self::get_settings();
+
+		if ( 'low' === ( $settings['aggressiveness'] ?? 'medium' ) ) {
+			return '';
+		}
+
+		return __( 'If this keeps happening, lower "Server Resource Aggressiveness" under Settings > General. Uploads then send smaller pieces and fewer run at once, which suits slower or busier servers.', 'backupease' );
 	}
 
 	/**
@@ -3996,15 +4556,27 @@ final class Plugin {
 	 *
 	 * @param int    $backup_id Backup post ID.
 	 * @param string $provider  Destination provider slug.
+	 * @param string $message   Error to show. Empty for the generic one.
+	 * @param bool   $with_hint Whether to suggest lowering the aggressiveness setting.
 	 *
 	 * @return void
 	 */
-	private static function fail_stopped_upload( int $backup_id, string $provider ): void {
+	private static function fail_stopped_upload( int $backup_id, string $provider, string $message = '', bool $with_hint = false ): void {
+		if ( '' === $message ) {
+			$message = __( 'The upload stopped before it finished. Your server may have ended it early. Please try again.', 'backupease' );
+		}
+
 		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
 		set_transient( self::upload_progress_key( $backup_id, $provider ), [
 			'status' => 'error',
-			'phase'  => __( 'The upload stopped before it finished. Your server may have ended it early. Please try again.', 'backupease' ),
+			'phase'  => $message,
+			'hint'   => $with_hint ? self::upload_aggressiveness_hint() : '',
 		], 60 );
+
+		if ( $with_hint && '' !== self::upload_aggressiveness_hint() ) {
+			set_transient( 'backupease_upload_hint_' . get_current_user_id(), $provider, WEEK_IN_SECONDS );
+		}
+
 		self::clear_upload_cancel_flag( $backup_id, $provider );
 		self::release_slot_and_drain( $backup_id, $provider );
 	}
@@ -4129,6 +4701,13 @@ final class Plugin {
 	 * @return bool True if the request was dispatched.
 	 */
 	private static function fire_upload_loopback( int $backup_id, string $provider ): bool {
+		$attempt = strtolower( wp_generate_password( 16, false ) );
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors
+		if ( false === @file_put_contents( self::upload_attempt_file( $backup_id, $provider ), $attempt, LOCK_EX ) ) {
+			Logger::warning( sprintf( 'Could not write upload attempt file for backup #%d (%s)', $backup_id, $provider ) );
+		}
+
 		$cookies = [];
 		foreach ( $_COOKIE as $cookie_name => $cookie_value ) {
 			$cookies[] = new \WP_Http_Cookie(
@@ -4152,6 +4731,7 @@ final class Plugin {
 					'security'  => wp_create_nonce( 'backupease_security' ),
 					'backup_id' => $backup_id,
 					'provider'  => $provider,
+					'attempt'   => $attempt,
 				],
 			]
 		);
@@ -4173,6 +4753,7 @@ final class Plugin {
 	 */
 	private static function release_slot_and_drain( int $backup_id, string $provider ): void {
 		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_beat' );
 
 		$acquired = self::acquire_upload_lock();
 
@@ -4236,7 +4817,7 @@ final class Plugin {
 	 */
 	public function ajax_retry_upload(): void {
 		check_ajax_referer( 'backupease_security', 'security' );
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions', 'backupease' ) ] );
 		}
 
@@ -4262,6 +4843,8 @@ final class Plugin {
 		self::clear_upload_cancel_flag( $backup_id, $provider );
 
 		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_seen' );
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_beat' );
+		delete_transient( self::upload_progress_key( $backup_id, $provider ) . '_resumes' );
 
 		$slot_key = $backup_id . ':' . $provider;
 		$acquired = self::acquire_upload_lock();
@@ -4345,7 +4928,7 @@ final class Plugin {
 	 */
 	public function ajax_get_upload_progress(): void {
 		check_ajax_referer( 'backupease_security', 'security' );
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions', 'backupease' ) ] );
 		}
 
@@ -4385,7 +4968,18 @@ final class Plugin {
 			$seen     = get_transient( $seen_key );
 			$uploaded = (int) ( $state['uploaded'] ?? 0 );
 
-			if ( ! is_array( $seen ) || (int) ( $seen['uploaded'] ?? -1 ) !== $uploaded ) {
+			$beat = get_transient( self::upload_progress_key( $backup_id, $provider ) . '_beat' );
+
+			if ( false !== $beat && time() - (int) $beat > self::UPLOAD_BEAT_SECONDS ) {
+				Logger::error( sprintf(
+					'Upload to %s for backup #%d stopped responding at %s; treating it as stopped',
+					$provider,
+					$backup_id,
+					size_format( $uploaded, 2 )
+				) );
+				self::resume_stopped_upload( $backup_id, $provider );
+				$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+			} elseif ( ! is_array( $seen ) || (int) ( $seen['uploaded'] ?? -1 ) !== $uploaded ) {
 				set_transient( $seen_key, [
 					'uploaded' => $uploaded,
 					'time'     => time(),
@@ -4398,9 +4992,13 @@ final class Plugin {
 					(int) ( self::UPLOAD_STALL_SECONDS / MINUTE_IN_SECONDS ),
 					size_format( $uploaded, 2 )
 				) );
-				self::fail_stopped_upload( $backup_id, $provider );
+				self::resume_stopped_upload( $backup_id, $provider );
 				$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
 			}
+		}
+
+		if ( is_array( $state ) && ! empty( $state['hint'] ) ) {
+			delete_transient( 'backupease_upload_hint_' . get_current_user_id() );
 		}
 
 		if ( false === $state ) {
@@ -4437,7 +5035,7 @@ final class Plugin {
 	 */
 	public function ajax_cancel_upload(): void {
 		check_ajax_referer( 'backupease_security', 'security' );
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions', 'backupease' ) ] );
 		}
 
@@ -4513,7 +5111,7 @@ final class Plugin {
 	 */
 	public function ajax_do_retry_upload(): void {
 		check_ajax_referer( 'backupease_security', 'security' );
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			die();
 		}
 
@@ -4529,6 +5127,20 @@ final class Plugin {
 		if ( ! $backup_id || ! $provider ) {
 			die();
 		}
+
+		self::$upload_worker = [
+			'backup_id' => $backup_id,
+			'provider'  => $provider,
+			'attempt'   => isset( $_POST['attempt'] ) ? sanitize_key( wp_unslash( $_POST['attempt'] ) ) : '',
+		];
+
+		if ( self::is_upload_superseded( $backup_id, $provider ) ) {
+			Logger::info( sprintf( 'Upload to %s for backup #%d was already handed to a newer attempt; not starting', $provider, $backup_id ) );
+			die();
+		}
+
+		self::write_upload_beat();
+		add_action( 'http_api_curl', [ __CLASS__, 'watch_upload_request' ] );
 
 		register_shutdown_function( [ __CLASS__, 'fail_abandoned_upload' ], $backup_id, $provider );
 
@@ -4576,10 +5188,23 @@ final class Plugin {
 			}
 		}
 
+		self::report_upload_bytes( null );
+
 		if ( ! $upload_success ) {
+			if ( self::is_upload_superseded( $backup_id, $provider ) ) {
+				Logger::info( sprintf( 'Upload to %s for backup #%d handed over to a newer attempt', $provider, $backup_id ) );
+				die();
+			}
+
 			if ( self::is_upload_cancelled( $backup_id, $provider ) ) {
 				Logger::info( sprintf( 'Upload to %s for backup #%d cancelled by user', $provider, $backup_id ) );
 				self::finish_cancelled_upload( $backup_id, $provider );
+				die();
+			}
+
+			if ( self::$upload_network_failure ) {
+				Logger::error( sprintf( 'Upload to %s for backup #%d failed: %s', $provider, $backup_id, $error_message ) );
+				self::resume_stopped_upload( $backup_id, $provider, $error_message );
 				die();
 			}
 
@@ -4592,7 +5217,11 @@ final class Plugin {
 			die();
 		}
 
-		self::clear_upload_cancel_flag( $backup_id, $provider );
+		$superseded = self::is_upload_superseded( $backup_id, $provider );
+
+		if ( ! $superseded ) {
+			self::clear_upload_cancel_flag( $backup_id, $provider );
+		}
 
 		$meta_lock = self::acquire_upload_lock();
 
@@ -4617,6 +5246,11 @@ final class Plugin {
 			}
 		} finally {
 			self::release_upload_lock( $meta_lock );
+		}
+
+		if ( $superseded ) {
+			Logger::info( sprintf( 'Upload to %s for backup #%d finished after a newer attempt took over', $provider, $backup_id ) );
+			die();
 		}
 
 		if ( 'googledrive' === $provider ) {
@@ -4750,7 +5384,7 @@ final class Plugin {
 			wp_send_json_error( [ 'message' => esc_html__( 'Security check failed.', 'backupease' ) ] );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_backups() ) {
 			wp_send_json_error( [ 'message' => esc_html__( 'Insufficient permissions.', 'backupease' ) ] );
 		}
 
@@ -4856,6 +5490,7 @@ final class Plugin {
 				'status_key'         => $status_key,
 				'error'              => $error,
 				'can_download_zip'   => $has_zip && file_exists( $zip_file ),
+				'zip_format'         => BackupHistory::archive_format_label( (string) $zip_file ),
 				'can_download_db'    => $has_db && file_exists( $db_file ),
 			];
 		}

@@ -2,6 +2,7 @@
 namespace BackupEase\Features;
 
 use BackupEase\BackupEngine;
+use BackupEase\Msg;
 use BackupEase\Plugin;
 use WP_Error;
 
@@ -35,6 +36,11 @@ final class Scheduler {
 	 * Cron hook for the daily storage connection health check.
 	 */
 	public const CONNECTION_CHECK_HOOK = 'backupease_check_connections';
+
+	/**
+	 * Local retention policies a schedule can use. 'global' follows Settings > Retention.
+	 */
+	public const LOCAL_RETENTION_POLICIES = [ 'global', 'count', 'days', 'both' ];
 
 	/**
 	 * Option holding the destination slugs already reported as broken, so the daily
@@ -108,6 +114,8 @@ final class Scheduler {
 		if ( ! wp_next_scheduled( 'backupease_cleanup_downloads' ) ) {
 			wp_schedule_event( time(), 'twicedaily', 'backupease_cleanup_downloads' );
 		}
+
+		add_action( \BackupEase\FileHandler::EXPIRE_LINK_HOOK, [ \BackupEase\FileHandler::get_instance(), 'expire_download_link' ] );
 
 		add_action( self::CONNECTION_CHECK_HOOK, [ $this, 'check_storage_connections' ] );
 
@@ -312,6 +320,34 @@ final class Scheduler {
 	}
 
 	/**
+	 * A schedule's local retention rule, validated.
+	 *
+	 * Read by normalise_entry() on save, by BackupHistory when it cleans up the
+	 * schedule's local backups, and by the schedule card. A missing or unknown
+	 * policy reads as 'global', so schedules saved before this setting existed
+	 * keep following Settings > Retention > Local.
+	 *
+	 * @param array<string,mixed> $schedule Schedule entry or raw input.
+	 *
+	 * @return array{policy: string, count: int, days: int}
+	 */
+	public static function get_local_retention( array $schedule ): array {
+		$policy = isset( $schedule['local_retention_policy'] ) ? (string) $schedule['local_retention_policy'] : 'global';
+		if ( ! in_array( $policy, self::LOCAL_RETENTION_POLICIES, true ) ) {
+			$policy = 'global';
+		}
+
+		$count = isset( $schedule['local_retention_count'] ) ? (int) $schedule['local_retention_count'] : 5;
+		$days  = isset( $schedule['local_retention_days'] ) ? (int) $schedule['local_retention_days'] : 30;
+
+		return [
+			'policy' => $policy,
+			'count'  => max( 1, min( 100, $count ) ),
+			'days'   => max( 1, min( 365, $days ) ),
+		];
+	}
+
+	/**
 	 * Create a new schedule.
 	 *
 	 * @param array<string,mixed> $data Raw schedule data (already capability-checked).
@@ -500,7 +536,7 @@ final class Scheduler {
 		$blocked_destinations = $preflight['blocked'];
 
 		if ( empty( $usable_destinations ) ) {
-			$blocked_message = implode( ' ', $blocked_destinations );
+			$blocked_message = Msg::join( $blocked_destinations );
 
 			\BackupEase\Logger::error(
 				sprintf(
@@ -579,6 +615,7 @@ final class Scheduler {
 				'method'              => 'php',
 				'trigger'             => 'scheduled',
 				'label'               => (string) ( $schedule['name'] ?? $id ),
+				'schedule_id'         => $id,
 				'include_db'          => $include_db,
 				'include_files'       => $include_files,
 				'status'              => 'failed',
@@ -694,6 +731,8 @@ final class Scheduler {
 		$retention_count = isset( $data['retention_count'] ) ? (int) $data['retention_count'] : 7;
 		$retention_count = max( 0, min( 365, $retention_count ) );
 
+		$local_retention = self::get_local_retention( $data );
+
 		$raw_excluded_files = isset( $data['excluded_files'] ) ? (array) $data['excluded_files'] : [];
 		$excluded_files     = [];
 		foreach ( $raw_excluded_files as $raw_path ) {
@@ -723,19 +762,22 @@ final class Scheduler {
 		$excluded_tables = array_values( array_unique( $excluded_tables ) );
 
 		return [
-			'id'                   => '',
-			'name'                 => $name,
-			'frequency'            => $frequency,
-			'time'                 => $time,
-			'day_of_week'          => $day_of_week,
-			'include_db'           => $include_db,
-			'include_files'        => $include_files,
-			'storage_destinations' => $storage,
-			'retention_count'      => $retention_count,
-			'enabled'              => $enabled,
-			'excluded_files'       => $excluded_files,
-			'excluded_tables'      => $excluded_tables,
-			'created_at'           => 0,
+			'id'                     => '',
+			'name'                   => $name,
+			'frequency'              => $frequency,
+			'time'                   => $time,
+			'day_of_week'            => $day_of_week,
+			'include_db'             => $include_db,
+			'include_files'          => $include_files,
+			'storage_destinations'   => $storage,
+			'retention_count'        => $retention_count,
+			'local_retention_policy' => $local_retention['policy'],
+			'local_retention_count'  => $local_retention['count'],
+			'local_retention_days'   => $local_retention['days'],
+			'enabled'                => $enabled,
+			'excluded_files'         => $excluded_files,
+			'excluded_tables'        => $excluded_tables,
+			'created_at'             => 0,
 		];
 	}
 
@@ -784,7 +826,16 @@ final class Scheduler {
 	 * @return void
 	 */
 	public function handle_backup_complete_notification( $backup_id, array $state ): void {
-		$cleanup_result = \BackupEase\BackupHistory::cleanup_old_backups();
+		$cleanup_result = \BackupEase\BackupHistory::cleanup_old_backups(
+			[
+				'trigger'     => (string) ( $state['trigger'] ?? 'manual' ),
+				'schedule_id' => (string) ( $state['schedule_id'] ?? '' ),
+			]
+		);
+
+		if ( UpdatePrompt::TRIGGER === ( $state['trigger'] ?? '' ) ) {
+			return;
+		}
 
 		$has_failures = ! empty( $state['failed_destinations'] );
 		if ( 'error' === ( $state['status'] ?? '' ) ) {
@@ -849,6 +900,10 @@ final class Scheduler {
 	 * @return void
 	 */
 	public function handle_backup_failed_notification( string $error_message, array $state ): void {
+		if ( UpdatePrompt::TRIGGER === ( $state['trigger'] ?? '' ) ) {
+			return;
+		}
+
 		$this->send_failure_notification(
 			$error_message,
 			(string) ( $state['trigger'] ?? 'manual' ),
