@@ -57,9 +57,12 @@ use BackupEase\UiIcons;
 						<div class="date"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backup['completed_at'] ) ) : '-' ); ?></div>
 						<div class="time"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'time_format' ), strtotime( $backup['completed_at'] ) ) : '' ); ?></div>
 					</div>
-					<?php if ( ! empty( $backup['label'] ) ) { ?>
-						<div class="backup-label-badge"><?php echo esc_html( $backup['label'] ); ?></div>
-					<?php } ?>
+					<div class="backup-label-edit" data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>" data-label="<?php echo esc_attr( $backup['label'] ?? '' ); ?>">
+						<?php if ( ! empty( $backup['label'] ) ) { ?>
+							<div class="backup-label-badge"><?php echo esc_html( $backup['label'] ); ?></div>
+						<?php } ?>
+						<button type="button" class="backup-label-edit-btn" title="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>"><span class="dashicons dashicons-edit"></span></button>
+					</div>
 				</td>
 				<td class="file-icons">
 					<div class="file-icons-inner">
@@ -168,7 +171,14 @@ use BackupEase\UiIcons;
 					$upload_targets       = array_values( array_unique( array_merge( $failed_destinations, $uploadable_providers ) ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 					$has_orphan_local     = ( $backup['db_exists'] || $backup['zip_exists'] ) && ! in_array( 'local', $storage_locations, true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 					?>
-					<?php if ( ! empty( $upload_targets ) ) { ?>
+					<?php
+					// An upload reads the backup from this server, so a row whose files are gone
+					// has nothing to send. A row with no copy anywhere is a dead record: it can
+					// only be removed.
+					$has_local_files = $backup['db_exists'] || $backup['zip_exists']; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					$is_dead_record  = ! $has_db && ! $has_zip && empty( $storage_locations ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+					?>
+					<?php if ( $has_local_files && ! empty( $upload_targets ) ) { ?>
 						<div class="pwp-menu">
 							<button type="button" class="pwp-act-btn pwp-menu-toggle" aria-haspopup="true" aria-expanded="false">
 								<?php UiIcons::render( 'upload' ); ?>
@@ -200,6 +210,16 @@ use BackupEase\UiIcons;
 								title="<?php esc_attr_e( 'Copy file path for FTP/File Manager download', 'backupease' ); ?>">
 							<?php UiIcons::render( 'copy' ); ?>
 							<?php esc_html_e( 'Copy Path', 'backupease' ); ?>
+						</button>
+					<?php } ?>
+					<?php if ( $is_dead_record ) { ?>
+						<button type="button" class="pwp-act-btn danger backupease-delete-from-provider"
+								data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>"
+								data-provider="all"
+								data-label="<?php esc_attr_e( 'the backup list', 'backupease' ); ?>"
+								title="<?php esc_attr_e( 'This backup has no files left anywhere. Remove it from the list.', 'backupease' ); ?>">
+							<?php UiIcons::render( 'trash' ); ?>
+							<?php esc_html_e( 'Remove', 'backupease' ); ?>
 						</button>
 					<?php } ?>
 					<?php if ( $has_orphan_local ) { ?>

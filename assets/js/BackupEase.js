@@ -156,6 +156,92 @@
 		},
 		
 		/**
+		 * Turn a backup's label badge into a text box. Enter saves, Escape cancels.
+		 *
+		 * @param {Event} e Click event.
+		 */
+		startLabelEdit: function( e ) {
+			e.preventDefault();
+			const $wrap = $( e.currentTarget ).closest( '.backup-label-edit' );
+
+			if ( $wrap.find( 'input' ).length ) {
+				return;
+			}
+
+			const original = String( $wrap.attr( 'data-label' ) || '' );
+			const $input = $( '<input type="text" class="backup-label-input" maxlength="255" autocomplete="off" />' ).attr( 'aria-label', BackupEase.t( 'editLabel', 'Edit label' ) ).val( original );
+			// Own small form so the browser does not link this box to the password fields on the page.
+			const $form = $( '<form class="backup-label-form" autocomplete="off"></form>' ).on( 'submit', function( ev ) {
+				ev.preventDefault();
+			} ).append( $input );
+			let finished = false;
+
+			const restore = function( label ) {
+				finished = true;
+				$wrap.attr( 'data-label', label );
+				$wrap.find( '.backup-label-badge' ).remove();
+				$form.remove();
+				if ( label ) {
+					$wrap.prepend( $( '<div class="backup-label-badge"></div>' ).text( label ) );
+				}
+				$wrap.children().show();
+				$wrap.find( '.backup-label-edit-btn' ).trigger( 'focus' );
+			};
+
+			const save = function() {
+				if ( finished ) {
+					return;
+				}
+				const label = $input.val().trim();
+				if ( label === original ) {
+					restore( original );
+					return;
+				}
+				finished = true;
+				$input.prop( 'disabled', true );
+				$.ajax( {
+					url: BackupEaseAjaxObj.ajaxUrl,
+					type: 'POST',
+					data: {
+						action: 'backupease_edit_backup_label',
+						security: BackupEaseAjaxObj.security.editBackupLabel,
+						backup_id: $wrap.attr( 'data-backup-id' ),
+						label: label
+					},
+					success: function( response ) {
+						if ( response.success ) {
+							restore( response.data.label );
+							if ( $( '#backupease-restore-list' ).length ) {
+								BackupEase.loadRestorePoints( true );
+							}
+						}
+						else {
+							restore( original );
+							BackupEase.showNotice( 'error', ( response.data && response.data.message ) || BackupEase.t( 'labelSaveFailed', 'Could not save the label.' ) );
+						}
+					},
+					error: function() {
+						restore( original );
+						BackupEase.showNotice( 'error', BackupEase.t( 'labelSaveFailed', 'Could not save the label.' ) );
+					}
+				} );
+			};
+
+			$wrap.children().hide();
+			$wrap.append( $form );
+			$input.on( 'keydown', function( ev ) {
+				if ( 'Enter' === ev.key ) {
+					ev.preventDefault();
+					save();
+				}
+				else if ( 'Escape' === ev.key ) {
+					ev.preventDefault();
+					restore( original );
+				}
+			} ).on( 'blur', save ).trigger( 'focus' );
+		},
+
+		/**
 		 * Bind event listeners
 		 */
 		bindEvents: function() {
@@ -194,6 +280,7 @@
 			// Exclude selected folders
 			$( '#move-files-right-btn' ).on( 'click', this.moveFilesRight.bind( this ) );
 			$( '#move-files-right-btn-schedule' ).on( 'click', this.moveFilesRightScheduled.bind( this ) );
+			$( document ).on( 'click', '.backupease-suggest-exclusions-btn', this.addSuggestedExclusions.bind( this ) );
 			
 			// Remove exclusion
 			
@@ -231,9 +318,9 @@
 			// Per-page dropdown for recent backups
 			$( '#backups-per-page-select' ).on( 'change', this.handleBackupsPerPageChange.bind( this ) );
 			
-			// Toggle failure-only row visibility based on notifications checkbox
+			// Show the notification options (failure only, email, appearance) only while notifications are on
 			$( '#schedule-notifications' ).on( 'change', function() {
-				$( '#schedule-notifications-failure-only-row' ).toggle( $( this ).is( ':checked' ) );
+				$( '#schedule-notifications-children' ).toggleClass( 'is-off', ! $( this ).is( ':checked' ) );
 			} ).trigger( 'change' );
 			
 			// Recalculate sizes
@@ -265,6 +352,9 @@
 
 			// Delete from specific provider
 			$( document ).on( 'click', '.backupease-delete-from-provider', this.deleteFromProvider.bind( this ) );
+
+			// Edit the label of an existing backup
+			$( document ).on( 'click', '.backup-label-edit-btn, .backup-label-edit .backup-label-badge', this.startLabelEdit.bind( this ) );
 			
 			// Retry upload to failed destination
 			$( document ).on( 'click', '.backupease-retry-upload', this.retryUpload.bind( this ) );
@@ -301,6 +391,11 @@
 			// Backup Log tab - activity log buttons (textarea section)
 			$( '#refresh-log-btn' ).on( 'click', this.loadActivityLog.bind( this ) );
 			$( '#copy-log-btn' ).on( 'click', this.copyLog.bind( this ) );
+			$( '#copy-system-info-btn' ).on( 'click', this.copySystemInfo.bind( this ) );
+			// Fetch the text ahead of the click so the copy itself runs inside the
+			// click (browsers refuse clipboard writes made after an AJAX round trip).
+			$( '#copy-system-info-btn' ).on( 'mouseenter focus touchstart', this.loadSystemInfo.bind( this, null ) );
+			$( document ).on( 'click', '.backupease-tab-link[data-tab="backup-log"]', this.loadSystemInfo.bind( this, null ) );
 			$( '#download-log-btn' ).on( 'click', this.downloadLog.bind( this ) );
 			$( '#clear-log-btn' ).on( 'click', this.clearLog.bind( this ) );
 
@@ -848,7 +943,7 @@
 				// Append file/byte context when available.
 				// Only show the file count once files are actually being processed or the backup is complete.
 				// Skip if the phase string already contains the file count (e.g. "Archiving files: X / Y").
-				if ( state.files_total > 0 && ( state.files_done > 0 || 'complete' === state.status ) && msg.indexOf( state.files_done + ' / ' + state.files_total ) === -1 ) {
+				if ( state.files_total > 0 && ( state.files_done > 0 || 'complete' === state.status ) && ! ( 'complete' === state.status && Array.isArray( state.failed_destinations ) && state.failed_destinations.length ) && msg.indexOf( state.files_done + ' / ' + state.files_total ) === -1 ) {
 					msg += ' ' + BackupEase.t( 'filesProgress', '(%1$d/%2$d files)', state.files_done, state.files_total );
 				} else if ( state.bytes_processed && state.total_bytes ) {
 					msg += ' (' + BackupEase.formatBytes( state.bytes_processed ) + ' / ' + BackupEase.formatBytes( state.total_bytes ) + ')';
@@ -856,7 +951,7 @@
 
 				let lineCls = '';
 				if ( 'complete' === state.status ) {
-					lineCls = 'ok';
+					lineCls = Array.isArray( state.failed_destinations ) && state.failed_destinations.length ? 'warn' : 'ok';
 				} else if ( 'error' === state.status ) {
 					lineCls = 'err';
 				}
@@ -866,18 +961,28 @@
 				// "Starting WP-CLI background process..."), which would otherwise log
 				// the same line twice. Counter-bearing phases differ each tick, so
 				// they are never suppressed.
-				if ( msg !== BackupEase._lastProgressMsg && ! BackupEase._isLoggedUploadOutcome( msg ) ) {
+				// The generic "Exporting database…" phase alternates with the per-table
+				// phases during the export. The manifest line and the table counters
+				// already cover it, so it is not logged again.
+				if ( msg !== BackupEase._lastProgressMsg && ! BackupEase._isLoggedUploadOutcome( msg ) && ! BackupEase._isFailedUploadPhase( msg ) && ! BackupEase._isGenericDbPhase( msg ) ) {
 					BackupEase._appendLogLine( msg, lineCls, state.last_updated_at || null );
 					BackupEase._lastProgressMsg = msg;
 				}
 			}
 
+			// Failed destinations come after the phase line, so the queue reads in order.
+			BackupEase._logUploadFailures( state );
+
 			// Check if complete.
 			if ( 'complete' === state.status ) {
 				BackupEase.stopProgressStream();
 				BackupEase.stopTimer();
-				BackupEase.showNotice( 'success', BackupEaseAjaxObj.i18n.backupComplete );
-				$container.find( '.progress-label > span:first-child' ).text( BackupEaseAjaxObj.i18n.backupComplete || 'Backup complete' );
+				const hadFailures = Array.isArray( state.failed_destinations ) && state.failed_destinations.length > 0;
+				const doneText    = hadFailures
+					? ( BackupEaseAjaxObj.i18n.backupCompleteErrors || 'Backup completed with errors' )
+					: BackupEaseAjaxObj.i18n.backupComplete;
+				BackupEase.showNotice( hadFailures ? 'warning' : 'success', doneText );
+				$container.find( '.progress-label > span:first-child' ).text( doneText || 'Backup complete' );
 				$container.addClass( 'backupease-progress-complete' );
 				$container.find( '.be-cancel-btn' ).hide();
 				if ( BackupEase.activeStartButton ) {
@@ -964,7 +1069,53 @@
 			BackupEase._dbDoneLogged     = false;
 			// Clear the per-destination upload guards.
 			BackupEase._uploadsLogged = {};
+			BackupEase._failuresLogged = {};
 		},
+
+		_logUploadFailures: function( state ) {
+			if ( ! BackupEase._failuresLogged ) {
+				BackupEase._failuresLogged = {};
+			}
+
+			if ( ! Array.isArray( state.failed_destinations ) ) {
+				return;
+			}
+
+			// Destinations the pre-flight dropped are in this list from the very start, but
+			// their turn comes with the upload queue, after the backup itself is built. Show
+			// them then, in queue order, not before the export has even begun.
+			const uploadStage = !! state.upload_started || 'complete' === state.status;
+
+			if ( ! uploadStage ) {
+				return;
+			}
+
+			state.failed_destinations.forEach( function( slug ) {
+				if ( 'local' === slug || BackupEase._failuresLogged[ slug ] ) {
+					return;
+				}
+
+				// Some reasons arrive HTML-escaped (esc_html__), and .text() would show the entities.
+				const raw   = state[ slug + '_error' ] ? String( state[ slug + '_error' ] ) : '';
+				const label = BackupEase.providerLabel( slug );
+				const why   = raw ? ': ' + $( '<textarea>' ).html( raw ).val() : '';
+
+				BackupEase._failuresLogged[ slug ] = true;
+
+				// Every enabled destination appears in the log, even one that failed before
+				// any poll saw its "Uploading to" phase.
+				const starting = ( BackupEaseAjaxObj.i18n.uploadingTo || 'Uploading to' ) + ' ' + label + '...';
+				const seen     = $( BackupEase.progressContainer ).find( '.progress-log .msg' ).filter( function() {
+					return 0 === $( this ).text().indexOf( starting );
+				} ).length > 0;
+
+				if ( ! seen ) {
+					BackupEase._appendLogLine( starting, '', state.last_updated_at || null );
+				}
+				BackupEase._appendLogLine( BackupEase.t( 'uploadToFailed', 'Upload to %1$s failed', label ) + why, 'err', state.last_updated_at || null );
+			} );
+		},
+
 
 		/**
 		 * Emit one log line per completed upload destination, at most once each.
@@ -975,7 +1126,7 @@
 		 * uploads_complete array persists in the state file for the rest of the run,
 		 * so whichever poll arrives first still finds it.
 		 *
-		 * Failures are left to the phase, which already carries the reason. Local
+		 * Failures are logged by _logUploadFailures(). Local
 		 * storage is skipped - it is not a transfer, and the engine already describes
 		 * it in its own phase.
 		 *
@@ -999,6 +1150,36 @@
 				const msg = ( BackupEaseAjaxObj.i18n.uploadedTo || 'Uploaded to' ) + ' ' + BackupEase.providerLabel( slug );
 				BackupEase._uploadsLogged[ slug ] = msg;
 				BackupEase._appendLogLine( msg, 'ok', state.last_updated_at || null );
+			} );
+		},
+
+		/**
+		 * Is this phase the bare generic "Exporting database" label?
+		 *
+		 * @param {string} msg Candidate log message.
+		 * @return {boolean} True for the generic label, with or without an ellipsis.
+		 */
+		_isGenericDbPhase: function( msg ) {
+			const label = BackupEaseAjaxObj.i18n.exportingDatabase || 'Exporting database';
+
+			// Only the bare label (with or without a trailing ellipsis) is generic.
+			return msg.replace( /(\u2026|\.\.\.)\s*$/, '' ).trim() === label;
+		},
+
+		/**
+		 * Whether a phase line only restates an upload to a destination already logged as failed.
+		 *
+		 * A poll can see the "Uploading to X..." phase after the failure was saved, and the
+		 * red line already covers it.
+		 *
+		 * @param {string} msg Phase text.
+		 * @return {boolean}
+		 */
+		_isFailedUploadPhase: function( msg ) {
+			const failed = BackupEase._failuresLogged || {};
+
+			return Object.keys( failed ).some( function( slug ) {
+				return 0 === msg.indexOf( ( BackupEaseAjaxObj.i18n.uploadingTo || 'Uploading to' ) + ' ' + BackupEase.providerLabel( slug ) );
 			} );
 		},
 
@@ -1113,6 +1294,14 @@
 			page = page || BackupEase.currentBackupsPage;
 			const $section = $( '#backupease-recent-backups-container' );
 			if ( ! $section.length ) {
+				return;
+			}
+
+			// Do not throw away a label being typed: try again shortly.
+			if ( $section.find( '.backup-label-input' ).length ) {
+				setTimeout( function() {
+					BackupEase.refreshRecentBackups( page );
+				}, 1500 );
 				return;
 			}
 			
@@ -1653,6 +1842,51 @@
 			}
 		},
 		
+		/**
+		 * Add the suggested cache / log / temp paths to an exclusions list.
+		 * Which list is named by the button's data-target; the paths come from
+		 * the server (only folders this site has). Nothing is saved here: the
+		 * list is read when the backup or schedule is saved, like any other
+		 * exclusion.
+		 */
+		addSuggestedExclusions: function( e ) {
+			e.preventDefault();
+
+			const $btn = $( e.currentTarget );
+			const $excludedList = $( $btn.attr( 'data-target' ) );
+			let paths = [];
+			try {
+				paths = JSON.parse( $btn.attr( 'data-paths' ) || '[]' );
+			} catch ( err ) {
+				paths = [];
+			}
+			if ( ! $excludedList.length || ! Array.isArray( paths ) ) {
+				return;
+			}
+
+			$excludedList.find( '.backupease-empty-state' ).remove();
+
+			let added = 0;
+			paths.forEach( function( path ) {
+				if ( 'string' !== typeof path || BackupEase._hasDataValue( $excludedList, 'data-path', path ) ) {
+					return;
+				}
+				const $item = $( '<div class="backupease-excluded-item"></div>' );
+				$item.attr( 'data-path', path );
+				$item.append( '<input type="checkbox" class="exclude-path-checkbox" />' );
+				$item.append( ICON_ARCHIVE );
+				$item.append( $( '<span class="exclusion-path"></span>' ).text( path ) );
+				$excludedList.append( $item );
+				added++;
+			} );
+
+			if ( 0 === added ) {
+				BackupEase.showNotice( 'info', BackupEase.t( 'suggestedAlreadyAdded', 'The suggested exclusions are already in the list.' ) );
+				return;
+			}
+			BackupEase.showNotice( 'success', BackupEase.t( 'foldersMoved', '%1$d folder(s) moved to excluded paths.', added ) );
+		},
+
 		/**
 		 * Exclude selected folders
 		 */
@@ -3725,7 +3959,7 @@
 			const $link = $( e.currentTarget );
 			const backupId = $link.data( 'backup-id' );
 			const provider = $link.data( 'provider' );
-			const providerLabel = provider === 'local' ? 'Local' : provider.charAt( 0 ).toUpperCase() + provider.slice( 1 );
+			const providerLabel = $link.data( 'label' ) || ( provider === 'local' ? 'Local' : provider.charAt( 0 ).toUpperCase() + provider.slice( 1 ) );
 			
 			if ( ! confirm( BackupEase.t( 'confirmDeleteFromProvider', 'Are you sure you want to delete this backup from %1$s? This action cannot be undone.', providerLabel ) ) ) {
 				return;
@@ -4020,8 +4254,19 @@
 			const onUploadError = function( message, hint ) {
 				const text = message || BackupEaseAjaxObj.i18n.uploadFailed || 'Upload failed';
 
+				// Already finished (a late poll or the dispatch callback fired too): one notice only.
+				if ( ! BackupEase.activeUploads[ key ] ) {
+					return;
+				}
+
 				BackupEase._teardownUpload( key, true );
 				BackupEase._appendUploadLog( $card, text, 'err' );
+
+				// A sibling upload for this backup may have succeeded; pull in its row,
+				// but only once nothing for this backup is still running.
+				if ( BackupEase._isBackupRowIdle( backupId ) ) {
+					BackupEase.refreshRecentBackups();
+				}
 
 				if ( hint ) {
 					BackupEase._appendUploadLog( $card, hint, 'warn' );
@@ -4034,9 +4279,17 @@
 			};
 
 			const onUploadCancelled = function() {
+				if ( ! BackupEase.activeUploads[ key ] ) {
+					return;
+				}
+
 				BackupEase._teardownUpload( key, true );
 				BackupEase._appendUploadLog( $card, BackupEaseAjaxObj.i18n.uploadCancelled || 'Upload cancelled', 'warn' );
 				finish( 'backupease-progress-error', 3000 );
+
+				if ( BackupEase._isBackupRowIdle( backupId ) ) {
+					BackupEase.refreshRecentBackups();
+				}
 			};
 
 			const onUploadComplete = function( state ) {
@@ -4157,7 +4410,7 @@
 						$card.find( '.progress-bar-fill' ).css( 'width', pct + '%' );
 
 						// Log each distinct phase change; append byte context when available.
-						if ( state.phase && state.phase !== upload.lastPhase ) {
+						if ( state.phase && state.phase !== upload.lastPhase && 'error' !== state.status ) {
 							let msg = state.phase;
 							if ( state.uploaded && state.total && state.total > 0 ) {
 								msg += ' (' + BackupEase.formatBytes( state.uploaded ) + ' / ' + BackupEase.formatBytes( state.total ) + ')';
@@ -4997,42 +5250,150 @@
 		copyLog: function() {
 			const $btn = $( '#copy-log-btn' );
 			const text = $( '#backupease-log-textarea' ).val();
-			const label = $btn.html();
 			
 			if ( ! text ) {
 				return;
 			}
 			
+			// Remember the real label once: a second click during the "Copied!"
+			// flash must not save the flash text as the button label.
+			if ( undefined === $btn.data( 'label' ) ) {
+				$btn.data( 'label', $btn.html() );
+			}
+			
 			const done = function() {
 				$btn.html( '<span class="dashicons dashicons-yes"></span> ' + BackupEase.t( 'gdCopied', 'Copied!' ) );
-				setTimeout( function() {
-					$btn.html( label );
-				}, 2000 );
+				clearTimeout( $btn.data( 'timer' ) );
+				$btn.data( 'timer', setTimeout( function() {
+					$btn.html( $btn.data( 'label' ) );
+				}, 2000 ) );
 			};
 			
-			if ( navigator.clipboard && navigator.clipboard.writeText ) {
-				navigator.clipboard.writeText( text ).then( done ).catch( function() {
-					BackupEase.copyLogFallback( text, done );
+			// Same synchronous copy as the system info button, so two quick clicks on
+			// the two buttons cannot leave the earlier, slower async write as the
+			// final clipboard content. The async API is only the fallback.
+			BackupEase.copyLogFallback( text, done, function() {
+				if ( navigator.clipboard && navigator.clipboard.writeText ) {
+					navigator.clipboard.writeText( text ).then( done );
+				}
+			} );
+		},
+
+		/**
+		 * Load the system info text from the server once and keep it in memory.
+		 * Called ahead of the click (hover, focus, opening the Backup Log tab) and,
+		 * if the click came first, from the click itself.
+		 *
+		 * @param {Function|null} callback Called with the text, or '' on failure.
+		 */
+		loadSystemInfo: function( callback ) {
+			const cb = 'function' === typeof callback ? callback : null;
+
+			if ( BackupEase._systemInfoText ) {
+				if ( cb ) {
+					cb( BackupEase._systemInfoText );
+				}
+				return;
+			}
+			if ( cb ) {
+				BackupEase._systemInfoWaiting = ( BackupEase._systemInfoWaiting || [] ).concat( cb );
+			}
+			if ( BackupEase._systemInfoLoading ) {
+				return;
+			}
+			BackupEase._systemInfoLoading = true;
+
+			$.post( BackupEaseAjaxObj.ajaxUrl, {
+				action: 'backupease_system_info',
+				security: BackupEaseAjaxObj.security.systemInfo,
+			} ).done( function( response ) {
+				BackupEase._systemInfoText = response && response.success && response.data ? response.data.text : '';
+			} ).always( function() {
+				BackupEase._systemInfoLoading = false;
+				const waiting = BackupEase._systemInfoWaiting || [];
+				BackupEase._systemInfoWaiting = [];
+				waiting.forEach( function( fn ) {
+					fn( BackupEase._systemInfoText || '' );
 				} );
+			} );
+		},
+
+		/**
+		 * Copy the system info to the clipboard. The text is normally already
+		 * loaded, so the copy runs synchronously inside the click. If copying
+		 * fails the text is shown in a box to copy by hand, and the button never
+		 * claims "Copied!" for a copy that did not happen.
+		 */
+		copySystemInfo: function() {
+			const $btn = $( '#copy-system-info-btn' );
+			const $box = $( '#backupease-system-info-text' );
+
+			if ( ! $btn.data( 'label' ) ) {
+				$btn.data( 'label', $btn.html() );
+			}
+
+			const done = function() {
+				$box.hide();
+				$btn.html( '<span class="dashicons dashicons-yes"></span> ' + BackupEase.t( 'gdCopied', 'Copied!' ) );
+				clearTimeout( BackupEase._systemInfoTimer );
+				BackupEase._systemInfoTimer = setTimeout( function() {
+					$btn.html( $btn.data( 'label' ) );
+				}, 2000 );
+			};
+
+			const copy = function( text ) {
+				if ( ! text ) {
+					BackupEase.showNotice( 'error', BackupEase.t( 'requestFailed', 'Request failed. Please try again.' ) );
+					return;
+				}
+				const manual = function() {
+					$box.val( text ).show();
+					$box[ 0 ].focus();
+					$box[ 0 ].select();
+					BackupEase.showNotice( 'warning', BackupEase.t( 'copyManually', 'Could not copy automatically. The text is selected below, press Ctrl+C (Cmd+C on Mac).' ) );
+				};
+
+				// Synchronous copy first: it needs no promise and works on plain http.
+				if ( BackupEase.copyLogFallback( text, done, manual ) ) {
+					return;
+				}
+			};
+
+			if ( BackupEase._systemInfoText ) {
+				copy( BackupEase._systemInfoText );
 			}
 			else {
-				BackupEase.copyLogFallback( text, done );
+				BackupEase.loadSystemInfo( copy );
 			}
 		},
-		
+
 		/**
 		 * Fallback copy via execCommand
 		 *
 		 * @param {string}   text Text to copy
 		 * @param {Function} done Callback on success
+		 * @param {Function} [fail] Called when the copy failed; without it done() always runs
 		 */
-		copyLogFallback: function( text, done ) {
-			const $temp = $( '<textarea>' ).css( { position: 'absolute', left: '-9999px' } ).val( text );
+		copyLogFallback: function( text, done, fail ) {
+			const $temp = $( '<textarea readonly>' ).css( { position: 'fixed', top: 0, left: 0, opacity: 0 } ).val( text );
 			$( 'body' ).append( $temp );
+			$temp[ 0 ].focus();
 			$temp[ 0 ].select();
-			document.execCommand( 'copy' );
+			$temp[ 0 ].setSelectionRange( 0, text.length );
+			let ok = false;
+			try {
+				ok = document.execCommand( 'copy' );
+			}
+			catch ( err ) {
+				ok = false;
+			}
 			$temp.remove();
-			done();
+			if ( ok || 'function' !== typeof fail ) {
+				done();
+				return true;
+			}
+			fail();
+			return false;
 		},
 		
 		/**

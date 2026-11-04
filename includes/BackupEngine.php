@@ -15,6 +15,11 @@ final class BackupEngine {
 	private string $state_file;
 	
 	/**
+	 * Name of the lock file that serialises starting a backup, in the staging directory.
+	 */
+	public const START_LOCK_NAME = 'start-backup.lock';
+
+	/**
 	 * Backup process states
 	 */
 	const STATE_IDLE = 'idle';
@@ -101,6 +106,91 @@ final class BackupEngine {
 	 * @return array|WP_Error Backup start result or error
 	 */
 	public function start_backup( array $storage_destinations = [], bool $include_db = true, bool $include_files = true, string $trigger = 'manual', string $label = '', array $options = [] ) {
+		$lock = $this->acquire_start_lock();
+		if ( false === $lock ) {
+			return new WP_Error( 'backup_running', __( 'A backup is already in progress', 'backupease' ) );
+		}
+
+		$initial_state = $this->prepare_backup( $storage_destinations, $include_db, $include_files, $trigger, $label, $options );
+
+		$this->release_start_lock( $lock );
+
+		if ( is_wp_error( $initial_state ) ) {
+			return $initial_state;
+		}
+
+		if ( $initial_state['use_wpcli'] ) {
+			return $this->start_wpcli_backup();
+		}
+
+		return $this->start_php_backup();
+	}
+
+	/**
+	 * Take the lock that serialises starting a backup.
+	 *
+	 * @return resource|true|false A handle to release, true when locking is not possible on
+	 *                             this host (the start then goes ahead unguarded, as before),
+	 *                             or false when another start holds the lock.
+	 */
+	private function acquire_start_lock() {
+		if ( ! function_exists( 'flock' ) ) {
+			return true;
+		}
+
+		FileHandler::get_instance()->create_staging_dir();
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged
+		$handle = @fopen( $this->staging_dir . '/' . self::START_LOCK_NAME, 'c' );
+		if ( ! $handle ) {
+			return true;
+		}
+
+		$would_block = 0;
+		if ( ! flock( $handle, LOCK_EX | LOCK_NB, $would_block ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $handle );
+
+			if ( ! $would_block ) {
+				return true;
+			}
+
+			Logger::info( 'Backup start skipped: another start is in progress' );
+
+			return false;
+		}
+
+		return $handle;
+	}
+
+	/**
+	 * Release the lock taken by acquire_start_lock().
+	 *
+	 * @param resource|true $lock Value returned by acquire_start_lock().
+	 *
+	 * @return void
+	 */
+	private function release_start_lock( $lock ): void {
+		if ( is_resource( $lock ) ) {
+			flock( $lock, LOCK_UN );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $lock );
+		}
+	}
+
+	/**
+	 * Check a backup may start, settle any previous run and write the new run's state.
+	 *
+	 * @param array  $storage_destinations Destinations.
+	 * @param bool   $include_db           Include the database.
+	 * @param bool   $include_files        Include the files.
+	 * @param string $trigger              What started it.
+	 * @param string $label                Label.
+	 * @param array  $options              Options, as for start_backup().
+	 *
+	 * @return array|WP_Error The state that was written, or the reason the backup cannot start.
+	 */
+	private function prepare_backup( array $storage_destinations, bool $include_db, bool $include_files, string $trigger, string $label, array $options ) {
 		$current_state = $this->get_backup_status();
 		if ( $current_state ) {
 			$running_statuses = self::get_running_statuses();
@@ -209,12 +299,8 @@ final class BackupEngine {
 		}
 
 		$this->save_state( $initial_state );
-		
-		if ( $initial_state['use_wpcli'] ) {
-			return $this->start_wpcli_backup();
-		} else {
-			return $this->start_php_backup();
-		}
+
+		return $initial_state;
 	}
 	
 	/**
@@ -243,10 +329,7 @@ final class BackupEngine {
 			return $this->start_php_backup();
 		}
 
-		$php_cli = Plugin::get_settings( 'php_cli_path' );
-		if ( empty( $php_cli ) ) {
-			$php_cli = Plugin::resolve_php_cli_binary();
-		}
+		$php_cli = Plugin::php_cli_for_launch( (string) Plugin::get_settings( 'php_cli_path' ) );
 		if ( empty( $php_cli ) ) {
 			Logger::warning( 'No PHP CLI binary found. Falling back to PHP mode.' );
 			$state['use_wpcli'] = false;
@@ -1010,6 +1093,29 @@ final class BackupEngine {
 	}
 	
 	/**
+	 * The last line of a finished backup: plain when every destination worked, and
+	 * naming the destinations that did not when some failed.
+	 *
+	 * @param string[] $failed Slugs of the destinations whose upload failed.
+	 * @return string The phase text.
+	 */
+	public static function completed_phase( array $failed ): string {
+		$failed = array_values( array_unique( array_filter( array_map( 'strval', $failed ) ) ) );
+
+		if ( empty( $failed ) ) {
+			return Msg::t( static fn() => __( 'Backup complete', 'backupease' ) );
+		}
+
+		$labels = implode( ', ', array_map( [ Plugin::class, 'get_storage_label' ], $failed ) );
+
+		return Msg::t(
+			/* translators: %s: comma-separated names of the storage destinations whose upload failed */
+			static fn() => __( 'Backup completed with errors (%s upload failed)', 'backupease' ),
+			$labels
+		);
+	}
+
+	/**
 	 * Process upload step
 	 *
 	 * @param array $state Current state
@@ -1027,9 +1133,18 @@ final class BackupEngine {
 			$state['upload_slot_map'] = $this->build_upload_slot_map( $state );
 			$this->save_state( $state );
 		}
+
+		if ( empty( $state['upload_started'] ) ) {
+			$state['upload_started'] = true;
+			$this->save_state( $state );
+		}
 		
 		foreach ( $storage_destinations as $destination ) {
 			if ( in_array( $destination, $state['uploads_complete'], true ) ) {
+				continue;
+			}
+
+			if ( in_array( $destination, $state['failed_destinations'] ?? [], true ) ) {
 				continue;
 			}
 			
@@ -1093,10 +1208,26 @@ final class BackupEngine {
 
 				$upload_state = apply_filters( 'backupease_upload_to_destination', null, $destination, $state );
 
+				if ( null === $upload_state ) {
+					/* translators: %s: storage destination name */
+					Logger::warning( sprintf( __( 'No upload handler for %s', 'backupease' ), $label ) );
+					if ( empty( $state[ $destination . '_error' ] ) ) {
+						/* translators: %s: storage destination name */
+						$state[ $destination . '_error' ] = sprintf( __( 'No upload handler for %s', 'backupease' ), $label );
+					}
+					$state['failed_destinations'][] = $destination;
+					$this->save_state( $state );
+					continue;
+				}
+
 				if ( null !== $upload_state ) {
 					if ( self::STATE_ERROR === ( $upload_state['status'] ?? '' ) ) {
 						/* translators: 1: storage destination name, 2: error message */
 						Logger::warning( sprintf( __( '%1$s upload failed: %2$s', 'backupease' ), $label, $upload_state['error'] ?? __( 'Unknown error', 'backupease' ) ) );
+						if ( empty( $upload_state[ $destination . '_error' ] ) ) {
+							$upload_state[ $destination . '_error' ] = (string) ( $upload_state['error'] ?? '' );
+						}
+						unset( $upload_state['status'], $upload_state['error'] );
 						$state = array_merge( $state, $upload_state );
 						if ( ! isset( $state['failed_destinations'] ) ) {
 							$state['failed_destinations'] = [];
@@ -1139,7 +1270,7 @@ final class BackupEngine {
 			$has_failures = ! empty( $state['failed_destinations'] );
 
 			if ( $total_destinations > 0 && 0 === $uploads_count ) {
-				$failed_list = implode( ', ', $state['failed_destinations'] ?? [] );
+				$failed_list = implode( ', ', array_map( [ Plugin::class, 'get_storage_label' ], array_unique( (array) ( $state['failed_destinations'] ?? [] ) ) ) );
 
 				$state = $this->fail_backup(
 					$state,
@@ -1161,7 +1292,7 @@ final class BackupEngine {
 			}
 
 			$state['status']     = self::STATE_COMPLETE;
-			$state['phase']      = Msg::t( static fn() => __( 'Backup complete', 'backupease' ) );
+			$state['phase']      = self::completed_phase( (array) ( $state['failed_destinations'] ?? [] ) );
 			$state['progress']   = 100;
 			$state['files_done'] = $state['files_total'] ?? 0;
 			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -1370,7 +1501,7 @@ final class BackupEngine {
 	 *
 	 * @return array Indexed array of slots, each with keys: dest, file, start_pct, end_pct.
 	 */
-	private function build_upload_slot_map( array $state ): array {
+	public function build_upload_slot_map( array $state ): array {
 		$destinations = $state['storage_destinations'] ?? [ 'local' ];
 		$has_db       = ! empty( $state['db_file'] );
 		$has_zip      = ! empty( $state['zip_file'] );

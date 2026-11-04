@@ -525,7 +525,7 @@ class BackupHistory {
 			return [ 'count' => 0, 'size' => 0 ];
 		}
 
-		$protected        = [ '.', '..', '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME ];
+		$protected        = [ '.', '..', '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME, BackupEngine::START_LOCK_NAME ];
 		$referenced_files = self::get_referenced_files();
 
 		foreach ( $items as $item ) {

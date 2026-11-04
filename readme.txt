@@ -3,7 +3,7 @@ Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli, cloud backup, database
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.4.0
+Stable tag: 2.5.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -48,25 +48,31 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Safe by Default**: Your old database is set aside instead of deleted, and replaced files are kept, so a restore that fails partway through undoes itself.
 - **Undo**: Changed your mind after a restore finished? One click gives you your site back exactly as it was, for up to 24 hours.
 - **Test a Backup**: Check that a backup is complete and readable without touching your live site.
+- **Emergency Restore**: A private, one-time link that puts your site back even when WordPress will not load.
+- **Backup Before Updates**: Save a backup before you update WordPress, a plugin or a theme, so you can go back if something breaks.
 
 = Easy to Manage =
 - **Backup History**: See every backup, with status, size, and method, from one dashboard.
 - **One-Click Downloads**: Download your database or files anytime.
 - **Live Progress**: Watch your backup happen in real time and cancel it if you need to.
 - **Backup Log**: A clear, timestamped record of everything BackupEase has done.
+- **Name Your Backups**: Give any backup a label, or change it later, so you can find the right one.
 - **Retry Failed Uploads**: If an upload fails, retry it with one click instead of running the whole backup again.
 - **Preview Before Cleanup**: See exactly which old backups will be removed before it happens.
 
 = Reliable Scheduling =
 - **Flexible Schedules**: Daily, weekly, or monthly, at whatever time works for you.
 - **Timezone-Aware**: Backups run on your site's actual time, not a server default.
-- **Email Notifications**: Get an email when a scheduled backup succeeds or fails, so you're never caught off guard.
+- **Email Notifications**: Get an email when a scheduled backup succeeds or fails, sent to one address or several, so you're never caught off guard.
+- **Missed Backup Warning**: If a scheduled backup did not run on time, for example because WP-Cron is off, you see a notice in your dashboard.
+- **One Backup at a Time**: A second backup never starts on top of one that is still running.
 
 = Storage & Retention =
 - **Local & Google Drive Storage**: Keep backups on your server, off-site on Google Drive, or both.
 - **Encrypted Credentials**: Your Google Drive connection details are encrypted, never stored in plain text.
 - **Automatic Retention**: Old backups are cleaned up automatically by count, age, or both - set separately for each storage location, so you're never paying for storage you don't need.
-- **Exclude What You Don't Need**: Skip cache and other unnecessary folders to keep backups fast and small.
+- **Exclude What You Don't Need**: Skip cache and other unnecessary folders to keep backups fast and small. One click adds the common cache, log and temporary folders your site has.
+- **See Your Disk Usage**: See how many local backups you have and how much space they take, next to your retention setting.
 
 = Built for Reliability =
 - **Adjustable Speed**: Choose how intensive a backup is, to match your server's limits.
@@ -74,8 +80,9 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Background Processing**: With WP-CLI, backups run in the background so they're not tied to your browser staying open.
 
 = For Developers =
-- **WP-CLI Commands**: [Run and manage backups from the command line](https://precisionwp.net/docs/backupease/hooks-filters-in-backupease/#elementor-toc__heading-anchor-5) with `wp backupease`.
+- **WP-CLI Commands**: [Run and manage backups from the command line](https://precisionwp.net/docs/backupease/hooks-filters-in-backupease/#elementor-toc__heading-anchor-7) with `wp backupease`.
 - **Hooks & Filters**: Extend BackupEase with your own storage providers and custom logic.
+- **Copy System Info**: One click copies your PHP, WordPress, memory and backup method details, ready to paste into a support request.
 
 == Installation ==
 
@@ -117,7 +124,7 @@ This plugin creates backups of your WordPress installation. While we strive to m
 
 Different server configurations may affect the plugin's functionality:
 
-* **WP-CLI (optional)**: Faster backups for HTTP-initiated runs require WP-CLI plus the shell_exec function. Driving WP-CLI from system cron requires only SSH access.
+* **WP-CLI (optional)**: Faster backups for HTTP-initiated runs require WP-CLI plus PHP's shell_exec() and exec() functions. Driving WP-CLI from system cron requires only SSH access.
 * **PHP Backup Runner**: Works on every server, no shell access required. May take longer for very large sites.
 * **Shared Hosting**: May have restrictions on execution time and memory
 * **Storage Space**: Ensure adequate disk space for backup files
@@ -197,7 +204,7 @@ Practical implications if you run it on Multisite:
 BackupEase encrypts your Google Drive OAuth tokens and client secret at rest using AES-256-CBC. The encryption key is derived from your WordPress secret keys. Existing plaintext credentials are automatically migrated to encrypted form the first time you save settings.
 
 = Why is WP-CLI mode not activating even though WP-CLI is installed? =
-BackupEase requires PHP's exec() function to be enabled in addition to WP-CLI being installed. This is because WP-CLI's `wp db export` command calls exec() internally. If exec() is disabled via disable_functions in your server's php.ini, BackupEase will automatically fall back to PHP chunked mode. You can check your server's detected capabilities on the Settings page.
+BackupEase needs two PHP functions in addition to WP-CLI being installed: shell_exec(), which it uses to find and start WP-CLI, and exec(), which WP-CLI's `wp db export` command calls internally. If either one is disabled via disable_functions in your server's php.ini, BackupEase will automatically fall back to PHP chunked mode. You can check your server's detected capabilities on the Settings page.
 
 = Can I keep separate backup retention policies for local and Google Drive storage? =
 Yes. BackupEase supports per-provider retention settings. You can keep more local backups (e.g., 10) while keeping fewer on Google Drive (e.g., 3), or configure different age-based policies for each location. Configure these in Settings → Backup Retention.
@@ -254,6 +261,28 @@ Please report security bugs found in the source code of the BackupEase plugin th
 8. Settings
 
 == Changelog ==
+
+= 2.5.0 =
+
+- Added: A "Suggested exclusions" button adds the common cache, log and temporary folders your site has to the exclusion list in one click, so backups are smaller and faster.
+- Added: A "Copy system info" button in the Backup Log tab copies your PHP, WordPress, memory and backup method details, ready to paste into a support request.
+- Added: The Local Storage Retention card now shows how many local backups you have and how much disk space they use.
+- Added: A notice in your dashboard when a scheduled backup did not run on time, for example because WP-Cron is off. You can turn it off.
+- Added: Notifications can go to several email addresses, separated by commas. A mistyped address is now caught when you save, instead of the emails silently never arriving.
+- Added: You can now name or rename any backup in Recent Backups, including scheduled ones.
+- Fixed: When the same scheduled backup was triggered twice, two backups ran at once and the second one could stop the first. Only one backup now runs at a time.
+- Fixed: On hosts with more than one PHP version, the background backup could fail before it started with a "Composer detected issues in your platform" error. BackupEase now runs it with the same PHP version as your site.
+- Fixed: A backup taken before an update could show as failed in the Backup Log while it was still running.
+- Fixed: The email about a failed backup was far too long. It is now short and to the point.
+- Fixed: The progress bar could jump to 100% before an upload had even started.
+- Fixed: Recent Backups could show a backup that was not stored anywhere and could not be uploaded or deleted. It can now be removed.
+- Fixed: The live progress log repeated the same "Exporting database" line many times. It now shows each step once.
+- Fixed: Connecting Google Drive could show as connected even when it was not fully working, so a backup could fail later with a warning. Setup now checks this before showing you are connected.
+- Fixed: A folder the server would not let BackupEase read could stop a backup partway, leaving most files out. It is now skipped and the rest of the site is backed up.
+- Fixed: The Recent Backups table did not show an upload that succeeded when another upload for the same backup failed or was cancelled, until you reloaded the page. It now updates on its own.
+- Fixed: A failed upload showed its error twice in the progress log. It now shows once, in red.
+- Fixed: Chrome no longer asks to save a password when you rename a backup.
+- Tweak: Settings fields and field groups have cleaner, more even spacing.
 
 = 2.4.0 =
 
@@ -424,6 +453,9 @@ Please report security bugs found in the source code of the BackupEase plugin th
 - Initial release of BackupEase
 
 == Upgrade Notice ==
+
+= 2.5.0 =
+Stops two backups from running at once, fixes background backups failing on hosts with more than one PHP version, and adds suggested exclusions, several notification emails and a missed backup warning.
 
 = 2.3.0 =
 Adds Restore. Put your site back from any backup, database, files, or both, without phpMyAdmin or FTP. Includes a 24-hour Undo and a Test button that checks a backup is readable before you need it.

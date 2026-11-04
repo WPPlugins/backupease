@@ -152,7 +152,6 @@ function backupease_uninstall_remove_history() {
 				'numberposts'      => 100,
 				'fields'           => 'ids',
 				'no_found_rows'    => true,
-				'suppress_filters' => true,
 			]
 		);
 

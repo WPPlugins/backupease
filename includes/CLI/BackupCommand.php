@@ -166,7 +166,11 @@ class BackupCommand {
 			);
 
 			if ( 'complete' === $status['status'] ) {
-				WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
+				if ( empty( $status['failed_destinations'] ) ) {
+					WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
+				} else {
+					WP_CLI::warning( __( 'Backup completed with errors: some uploads failed.', 'backupease' ) );
+				}
 				WP_CLI::log(
 					sprintf(
 						/* translators: %s: file path */
@@ -209,7 +213,7 @@ class BackupCommand {
 	private function check_cancellation( $engine ) {
 		$state = $engine->get_state();
 		if ( $state && ( $state['cancelled'] ?? false ) ) {
-			throw new \Exception( BackupEngine::cancel_message() );
+			throw new \Exception( BackupEngine::cancel_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Plain text for the terminal, never rendered as HTML.
 		}
 	}
 
@@ -371,19 +375,52 @@ class BackupCommand {
 			}
 
 			$state['status']  = BackupEngine::STATE_UPLOADING;
+			$state['upload_started'] = true;
 			$state['phase']   = Msg::t( static fn() => __( 'Starting uploads...', 'backupease' ) );
 			$state['progress'] = 75;
 			$engine->save_state( $state );
 
 			$storage_destinations = $state['storage_destinations'] ?? [ 'local' ];
 			$uploads_complete = [];
-			$failed_destinations = [];
+			$failed_destinations = array_values( (array) ( $state['failed_destinations'] ?? [] ) );
+
+			if ( ! isset( $state['upload_slot_map'] ) ) {
+				$state['upload_slot_map'] = $engine->build_upload_slot_map( $state );
+				$engine->save_state( $state );
+			}
+			$slot_map = $state['upload_slot_map'];
+			$file_slot = static function ( array $map, string $dest, string $file ): array {
+				foreach ( $map as $slot ) {
+					if ( ( $slot['dest'] ?? '' ) === $dest && ( $slot['file'] ?? '' ) === $file ) {
+						return [
+							'progress_start' => (float) $slot['start_pct'],
+							'progress_end'   => (float) $slot['end_pct'],
+						];
+					}
+				}
+				return [];
+			};
+			$slot_pct = static function ( array $map, string $dest, string $edge, float $fallback ): float {
+				$found = null;
+				foreach ( $map as $slot ) {
+					if ( ( $slot['dest'] ?? '' ) !== $dest ) {
+						continue;
+					}
+					if ( 'start_pct' === $edge ) {
+						return (float) $slot['start_pct'];
+					}
+					$found = (float) $slot['end_pct'];
+				}
+				return $found ?? $fallback;
+			};
 
 			foreach ( $storage_destinations as $destination ) {
 				if ( 'local' === $destination ) {
 					$uploads_complete[] = 'local';
 					$state['phase']    = Msg::t( static fn() => __( 'Uploaded to local storage', 'backupease' ) );
-					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+					if ( empty( $slot_map ) ) {
+						$state['progress'] = 100;
+					}
 					$state['uploads_complete'] = $uploads_complete;
 					$engine->save_state( $state );
 					continue;
@@ -391,7 +428,7 @@ class BackupCommand {
 
 				if ( 'googledrive' === $destination ) {
 					$state['phase']    = Msg::t( static fn() => __( 'Uploading to Google Drive...', 'backupease' ) );
-					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+					$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'start_pct', 75.0 ) );
 					$engine->save_state( $state );
 
 					$drive_settings = \BackupEase\Plugin::get_settings();
@@ -422,8 +459,10 @@ class BackupCommand {
 						\BackupEase\Logger::error( $auth_error_msg );
 						\BackupEase\Plugin::record_google_drive_auth_error( $auth_error_msg );
 						$failed_destinations[] = 'googledrive';
-						$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
-						$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+						$state['failed_destinations']     = $failed_destinations;
+						$state['googledrive_error']      = (string) $auth_error_msg;
+						$engine->save_state( $state );
+						$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 						$engine->save_state( $state );
 						continue;
 					}
@@ -438,19 +477,23 @@ class BackupCommand {
 							$err = 'Database file does not exist: ' . $db_file_name;
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
-							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+							$state['failed_destinations']     = $failed_destinations;
+							$state['googledrive_error']      = (string) $err;
+							$engine->save_state( $state );
+							$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 							$engine->save_state( $state );
 							continue;
 						}
 
-						$result = $drive->upload_file( $db_file_path, $db_file_name );
+						$result = $drive->upload_file( $db_file_path, $db_file_name, $file_slot( $slot_map, 'googledrive', 'db' ) );
 						if ( is_wp_error( $result ) ) {
 							$err = 'Failed to upload database to Google Drive: ' . $result->get_error_message();
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
-							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+							$state['failed_destinations']     = $failed_destinations;
+							$state['googledrive_error']      = (string) $err;
+							$engine->save_state( $state );
+							$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 							$engine->save_state( $state );
 							continue;
 						}
@@ -472,19 +515,23 @@ class BackupCommand {
 							$err = 'Archive file does not exist: ' . $zip_file_name;
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
-							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+							$state['failed_destinations']     = $failed_destinations;
+							$state['googledrive_error']      = (string) $err;
+							$engine->save_state( $state );
+							$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 							$engine->save_state( $state );
 							continue;
 						}
 
-						$result = $drive->upload_file( $zip_file_path, $zip_file_name );
+						$result = $drive->upload_file( $zip_file_path, $zip_file_name, $file_slot( $slot_map, 'googledrive', 'zip' ) );
 						if ( is_wp_error( $result ) ) {
 							$err = 'Failed to upload archive to Google Drive: ' . $result->get_error_message();
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = 'googledrive';
-							$state['phase'] = Msg::t( static fn() => __( 'Google Drive upload failed', 'backupease' ) );
-							$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+							$state['failed_destinations']     = $failed_destinations;
+							$state['googledrive_error']      = (string) $err;
+							$engine->save_state( $state );
+							$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 							$engine->save_state( $state );
 							continue;
 						}
@@ -498,7 +545,12 @@ class BackupCommand {
 
 					$uploads_complete[] = 'googledrive';
 					$state['phase']    = Msg::t( static fn() => __( 'Uploaded to Google Drive', 'backupease' ) );
-					$state['progress'] = 90 + ( count( $uploads_complete ) * 10 / count( $storage_destinations ) );
+					$on_disk           = $engine->get_state();
+					$state['progress'] = max(
+						(float) ( $state['progress'] ?? 0 ),
+						(float) ( $on_disk['progress'] ?? 0 ),
+						$slot_pct( $slot_map, $destination, 'end_pct', 100.0 )
+					);
 					$state['uploads_complete'] = $uploads_complete;
 					$engine->save_state( $state );
 				} else {
@@ -508,7 +560,7 @@ class BackupCommand {
 					\BackupEase\Logger::info( sprintf( __( 'Uploading backup to %s...', 'backupease' ), $label ) );
 					/* translators: %s: storage destination name */
 					$state['phase']    = Msg::t( static fn() => __( 'Uploading to %s...', 'backupease' ), $label );
-					$state['progress'] = 75 + ( count( $uploads_complete ) * 25 / count( $storage_destinations ) );
+					$state['progress'] = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'start_pct', 75.0 ) );
 					$engine->save_state( $state );
 
 					$complete_key = $destination . '_complete';
@@ -521,6 +573,10 @@ class BackupCommand {
 						if ( null === $upload_state ) {
 							\BackupEase\Logger::warning( 'No upload handler for destination: ' . $destination );
 							$failed_destinations[] = $destination;
+							$state['progress']     = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
+							$state['failed_destinations']       = $failed_destinations;
+							$state[ $destination . '_error' ] = 'No upload handler for ' . $destination;
+							$engine->save_state( $state );
 							break;
 						}
 
@@ -528,6 +584,10 @@ class BackupCommand {
 							$err = $upload_state['error'] ?? 'Upload failed for ' . $destination;
 							\BackupEase\Logger::error( $err );
 							$failed_destinations[] = $destination;
+							$state['progress']     = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
+							$state['failed_destinations']       = $failed_destinations;
+							$state[ $destination . '_error' ] = (string) $err;
+							$engine->save_state( $state );
 							break;
 						}
 
@@ -536,13 +596,20 @@ class BackupCommand {
 						$attempt++;
 					}
 
+					if ( empty( $state[ $complete_key ] ) && ! in_array( $destination, $failed_destinations, true ) ) {
+						$failed_destinations[]            = $destination;
+						$state['failed_destinations']     = $failed_destinations;
+						$state[ $destination . '_error' ] = 'The upload did not finish.';
+						$engine->save_state( $state );
+					}
+
 					if ( ! empty( $state[ $complete_key ] ) ) {
 						/* translators: %s: storage destination name */
 						\BackupEase\Logger::info( sprintf( __( 'Uploaded to %s', 'backupease' ), $label ) );
 						$uploads_complete[] = $destination;
 						/* translators: %s: storage destination name */
 						$state['phase']            = Msg::t( static fn() => __( 'Uploaded to %s', 'backupease' ), $label );
-						$state['progress']         = 90 + ( count( $uploads_complete ) * 10 / count( $storage_destinations ) );
+						$state['progress']         = max( (float) ( $state['progress'] ?? 0 ), $slot_pct( $slot_map, $destination, 'end_pct', 100.0 ) );
 						$state['uploads_complete'] = $uploads_complete;
 						$engine->save_state( $state );
 					}
@@ -552,12 +619,25 @@ class BackupCommand {
 			$has_local_files = ( ! empty( $state['db_file'] ) && file_exists( $state['db_file'] ) ) ||
 							   ( ! empty( $state['zip_file'] ) && file_exists( $state['zip_file'] ) );
 
+			if ( empty( $uploads_complete ) && ! empty( $failed_destinations ) ) {
+				throw new \Exception(
+					Msg::t(
+						/* translators: %s: comma-separated list of failed storage destinations */
+						static fn() => __( 'All upload destinations failed: %s. The backup was not stored.', 'backupease' ),
+						implode( ', ', array_map( [ \BackupEase\Plugin::class, 'get_storage_label' ], array_unique( $failed_destinations ) ) )
+					)
+				);
+			}
+
 			if ( empty( $uploads_complete ) && ! $has_local_files ) {
 				throw new \Exception( Msg::t( static fn() => __( 'Backup failed: no storage providers succeeded and no local files', 'backupease' ) ) );
 			}
 
 			$state['status']     = 'complete';
-			$state['phase']      = Msg::t( static fn() => __( 'Backup completed successfully', 'backupease' ) );
+			$state['phase']      = empty( $failed_destinations )
+				? Msg::t( static fn() => __( 'Backup completed successfully', 'backupease' ) )
+				: \BackupEase\BackupEngine::completed_phase( $failed_destinations );
+			$state['failed_destinations'] = array_values( array_unique( $failed_destinations ) );
 			$state['progress']   = 100;
 			$state['files_done'] = $state['files_total'] ?? 0;
 			$db_bytes            = ! empty( $state['db_file'] )  && file_exists( $state['db_file'] )  ? (int) @filesize( $state['db_file'] )  : 0; // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -645,7 +725,10 @@ class BackupCommand {
 
 			do_action( 'backupease_after_backup_complete', $backup_id, $state );
 
-			if ( ! empty( $backup_id ) ) {
+			if ( ! empty( $backup_id ) && ! empty( $failed_destinations ) ) {
+				\BackupEase\Logger::warning( 'Backup completed with errors (upload failed: ' . implode( ', ', $failed_destinations ) . ')' );
+				WP_CLI::warning( __( 'Backup completed with errors: some uploads failed.', 'backupease' ) );
+			} elseif ( ! empty( $backup_id ) ) {
 				\BackupEase\Logger::info( 'Backup completed successfully' );
 				WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
 			} else {

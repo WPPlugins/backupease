@@ -4,6 +4,8 @@ namespace BackupEase\StorageProviders;
 use WP_Error;
 use BackupEase\Msg;
 use BackupEase\Plugin;
+use BackupEase\FileHandler;
+use BackupEase\Paths;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -140,6 +142,14 @@ class GoogleDrive implements StorageInterface {
 	/**
 	 * Test connection to Google Drive
 	 *
+	 * A valid access token is not proof the connection actually works: the `about`
+	 * call above only requires the token and the scope to be good, while the project
+	 * it belongs to can still have the Drive API itself disabled in Google Cloud
+	 * Console - the OAuth consent screen and the token exchange both succeed in that
+	 * case, and the failure only surfaces on the first real backup. Routing it through
+	 * {@see verify_round_trip()} after `about` means the account that cannot actually
+	 * read or write a file is caught here, before the caller reports a connection.
+	 *
 	 * @return bool|WP_Error True if connection successful, WP_Error on failure
 	 */
 	public function test_connection() {
@@ -154,6 +164,66 @@ class GoogleDrive implements StorageInterface {
 
 		if ( is_wp_error( $result ) ) {
 			return $result;
+		}
+
+		return $this->verify_round_trip();
+	}
+
+	/**
+	 * Upload a tiny marker file, download it back and compare the bytes, then
+	 * remove the remote copy - the only way to prove this account can actually
+	 * read and write in the configured folder, rather than just hold a valid token.
+	 *
+	 * @return true|WP_Error
+	 */
+	private function verify_round_trip() {
+		$file_handler = FileHandler::get_instance();
+
+		$staging_ready = $file_handler->create_staging_dir();
+		if ( is_wp_error( $staging_ready ) ) {
+			return $staging_ready;
+		}
+
+		$marker     = 'BackupEase connection test ' . wp_generate_password( 16, false );
+		$local_path = Paths::get_staging_dir() . '/gdrive-test-' . wp_generate_password( 8, false ) . '.txt';
+
+		$written = $file_handler->write_file( $local_path, $marker );
+
+		if ( is_wp_error( $written ) ) {
+			return $written;
+		}
+
+		$remote_name = 'backupease-connection-test-' . wp_generate_password( 8, false ) . '.txt';
+		$uploaded    = $this->upload_file( $local_path, $remote_name );
+		$file_handler->delete_file( $local_path );
+
+		if ( is_wp_error( $uploaded ) ) {
+			return $uploaded;
+		}
+
+		$remote_id     = $uploaded['id'];
+		$download_path = Paths::get_staging_dir() . '/gdrive-test-dl-' . wp_generate_password( 8, false ) . '.txt';
+		$downloaded    = $this->download_file( $remote_id, $download_path );
+
+		if ( is_wp_error( $downloaded ) ) {
+			$this->delete_file( $remote_id );
+			$file_handler->delete_file( $download_path );
+			return $downloaded;
+		}
+
+		$read_back = $file_handler->read_file( $download_path );
+		$file_handler->delete_file( $download_path );
+		$this->delete_file( $remote_id );
+
+		if ( is_wp_error( $read_back ) ) {
+			return $read_back;
+		}
+
+		if ( $read_back !== $marker ) {
+			return new WP_Error(
+				'round_trip_mismatch',
+				Msg::t( static fn() => __( 'Google Drive accepted a test upload but returned different content when it was downloaded back.', 'backupease' ) )
+			);
 		}
 
 		return true;

@@ -378,13 +378,20 @@ final class RestorePoints {
 			return 'googledrive';
 		}
 
+		$first = '';
 		foreach ( $backup['storage_locations'] as $location ) {
-			if ( 'local' !== $location ) {
+			if ( 'local' === $location ) {
+				continue;
+			}
+			if ( '' !== (string) apply_filters( 'backupease_remote_file_id', '', $backup, $type, $location ) ) {
 				return $location;
+			}
+			if ( '' === $first ) {
+				$first = $location;
 			}
 		}
 
-		return 'local';
+		return '' !== $first ? $first : 'local';
 	}
 
 	/**

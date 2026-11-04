@@ -275,6 +275,61 @@ final class Exclusions {
 	}
 
 	/**
+	 * Common cache, log and temp locations worth leaving out of a backup.
+	 *
+	 * Only paths that exist on this site and are not already always-excluded
+	 * are returned, so the list shown to the admin is never padded with
+	 * folders the site does not have. Paths are relative to the site root, in
+	 * the same form the exclusions lists store.
+	 *
+	 * @return string[]
+	 */
+	public static function get_suggested_exclusions(): array {
+		$candidates = [
+			'wp-content/upgrade',
+			'wp-content/debug.log',
+			'wp-content/et-cache',
+			'wp-content/w3tc-cache',
+			'wp-content/litespeed',
+			'wp-content/wflogs',
+			'wp-content/uploads/wc-logs',
+			'wp-content/uploads/cache',
+			'wp-content/uploads/minify',
+			'wp-content/uploads/wpo-cache',
+			'wp-content/uploads/elementor/css',
+		];
+
+		/**
+		 * Filters the list of suggested exclusion paths (relative to the site root).
+		 *
+		 * @param string[] $candidates Paths to check for on disk.
+		 */
+		$candidates = apply_filters( 'backupease_suggested_exclusions', $candidates );
+		if ( ! is_array( $candidates ) ) {
+			return [];
+		}
+
+		$root     = trailingslashit( Paths::get_site_root() );
+		$defaults = self::get_default_exclusions();
+		$found    = [];
+
+		foreach ( $candidates as $path ) {
+			if ( ! is_string( $path ) ) {
+				continue;
+			}
+			$path = trim( $path, '/\\' );
+			if ( true !== self::get_instance()->validate_exclusion( $path ) || in_array( $path, $defaults, true ) ) {
+				continue;
+			}
+			if ( file_exists( $root . $path ) ) {
+				$found[] = $path;
+			}
+		}
+
+		return array_values( array_unique( $found ) );
+	}
+
+	/**
 	 * Apply a preset template
 	 *
 	 * @param string $preset_key Preset key (minimal, standard, aggressive)

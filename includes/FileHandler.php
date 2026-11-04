@@ -900,7 +900,7 @@ final class FileHandler {
 		foreach ( $list as $item ) {
 			$item_path = trailingslashit( Paths::get_staging_dir() ) . $item['name'];
 			
-			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME ], true ) ) {
+			if ( ! $remove_all && in_array( $item['name'], [ '.htaccess', 'index.php', 'web.config', Restore\RestorePointIndex::FILE_NAME, Restore\EmergencyAccess::FILE_NAME, Restore\EmergencyAccess::LOCK_NAME, BackupEngine::START_LOCK_NAME ], true ) ) {
 				continue;
 			}
 			
@@ -1199,13 +1199,20 @@ final class FileHandler {
 							return false;
 						}
 					}
+
+					if ( $current->isDir() && ! $current->isReadable() ) {
+						Logger::warning( 'Skipping unreadable directory: ' . $current->getPathname() );
+						return false;
+					}
+
 					return true;
 				}
 			);
 
 			$iterator = new \RecursiveIteratorIterator(
 				$filtered,
-				\RecursiveIteratorIterator::SELF_FIRST
+				\RecursiveIteratorIterator::SELF_FIRST,
+				\RecursiveIteratorIterator::CATCH_GET_CHILD
 			);
 
 			$scanned = 0;

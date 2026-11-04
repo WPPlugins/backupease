@@ -282,7 +282,7 @@ final class TarReader {
 		}
 
 		$pipes   = [];
-		$process = @proc_open( // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open
+		$process = @proc_open( // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open, Generic.PHP.ForbiddenFunctions.Found
 			[ $binary, '-d', '-q', '-f', '-o', $dest, $source ],
 			[
 				0 => [ 'pipe', 'r' ],

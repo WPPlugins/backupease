@@ -101,6 +101,9 @@ final class Scheduler {
 	private function register_hooks(): void {
 		add_filter( 'cron_schedules', [ $this, 'register_schedules' ] );
 
+		add_action( 'admin_init', [ $this, 'remember_overdue_schedules' ] );
+		add_filter( 'pre_unschedule_event', [ $this, 'note_late_event' ], 10, 3 );
+
 		$this->register_cron_callbacks();
 
 		add_action( 'backupease_scheduled_backup', [ $this, 'handle_legacy_scheduled_backup' ] );
@@ -416,6 +419,7 @@ final class Scheduler {
 
 		$entry['id']         = $id;
 		$entry['created_at'] = (int) ( $existing['created_at'] ?? time() );
+		$entry['rescheduled_at'] = time();
 
 		$schedules[ $id ] = $entry;
 		update_option( self::OPTION_KEY, $schedules );
@@ -467,6 +471,9 @@ final class Scheduler {
 		}
 
 		$schedules[ $id ]['enabled'] = $enabled;
+		if ( $enabled ) {
+			$schedules[ $id ]['rescheduled_at'] = time();
+		}
 		update_option( self::OPTION_KEY, $schedules );
 
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
@@ -486,6 +493,243 @@ final class Scheduler {
 	 */
 	public function get_next_run( string $id ) {
 		return wp_next_scheduled( self::HOOK_PREFIX . $id );
+	}
+
+	/**
+	 * Setting key for the missed-backup notice.
+	 */
+	public const MISSED_NOTICE_SETTING = 'missed_backup_notice';
+
+	/**
+	 * Whether the missed-backup notice is switched on. On unless it was turned off.
+	 *
+	 * @return bool
+	 */
+	public static function is_missed_notice_enabled(): bool {
+		$settings = get_option( 'backupease_settings', [] );
+
+		if ( ! is_array( $settings ) || ! isset( $settings[ self::MISSED_NOTICE_SETTING ] ) ) {
+			return true;
+		}
+
+		return filter_var( $settings[ self::MISSED_NOTICE_SETTING ], FILTER_VALIDATE_BOOLEAN );
+	}
+
+	/**
+	 * Option holding when a late cron event was first seen, per schedule id.
+	 */
+	public const MISSED_SEEN_OPTION = 'backupease_missed_seen';
+
+	/**
+	 * How long a remembered late run keeps the notice up, in seconds.
+	 */
+	public const MISSED_SEEN_TTL = 3 * DAY_IN_SECONDS;
+
+	/**
+	 * How far behind its time a cron event must be to count as late, in seconds.
+	 */
+	public const MISSED_LATE_AFTER = 15 * MINUTE_IN_SECONDS;
+
+	/**
+	 * Interval of a frequency in seconds, with a fallback for the built-in ones.
+	 *
+	 * @param string $frequency Frequency key.
+	 * @param array  $cron      Result of wp_get_schedules().
+	 *
+	 * @return int
+	 */
+	private function get_interval( string $frequency, array $cron ): int {
+		$interval = (int) ( $cron[ $frequency ]['interval'] ?? 0 );
+		if ( $interval > 0 ) {
+			return $interval;
+		}
+
+		return [
+			'daily'   => DAY_IN_SECONDS,
+			'weekly'  => WEEK_IN_SECONDS,
+			'monthly' => 30 * DAY_IN_SECONDS,
+		][ $frequency ] ?? 0;
+	}
+
+	/**
+	 * Whether a cron event is late enough to count as missed: more than 15 minutes behind.
+	 *
+	 * @param int|false $next     Scheduled time of the event, or false when it has none.
+	 * @param int       $now      Current time.
+	 *
+	 * @return bool
+	 */
+	private function is_cron_overdue( $next, int $now ): bool {
+		return false !== $next && ( $now - (int) $next ) > self::MISSED_LATE_AFTER;
+	}
+
+	/**
+	 * Note a schedule's cron event that WP-Cron is about to run late (pre_unschedule_event).
+	 *
+	 * WP-Cron removes the event just before it runs it, so this is the one place that still knows
+	 * the time the event was due, whoever's request runs it (a visitor, a bot, a server cron).
+	 *
+	 * @param mixed  $pre       Short-circuit value, passed through untouched.
+	 * @param int    $timestamp Time the event was due.
+	 * @param string $hook      Event hook.
+	 *
+	 * @return mixed
+	 */
+	public function note_late_event( $pre, $timestamp, $hook ) {
+		if ( null !== $pre || ! wp_doing_cron() || ! is_string( $hook ) || 0 !== strpos( $hook, self::HOOK_PREFIX ) || ! self::is_missed_notice_enabled() ) {
+			return $pre;
+		}
+
+		$started = isset( $_SERVER['REQUEST_TIME'] ) ? (int) $_SERVER['REQUEST_TIME'] : time(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated
+		if ( ! $this->is_cron_overdue( (int) $timestamp, $started ) ) {
+			return $pre;
+		}
+
+		$id = substr( $hook, strlen( self::HOOK_PREFIX ) );
+		if ( ! isset( $this->get_all_schedules()[ $id ] ) || empty( $this->get_all_schedules()[ $id ]['enabled'] ) ) {
+			return $pre;
+		}
+
+		$seen        = get_option( self::MISSED_SEEN_OPTION, [] );
+		$seen        = is_array( $seen ) ? $seen : [];
+		$seen[ $id ] = time();
+		update_option( self::MISSED_SEEN_OPTION, $seen, true );
+
+		return $pre;
+	}
+
+	/**
+	 * Remember schedules whose cron event is late (admin_init).
+	 *
+	 * WP-Cron runs a late event on the very next page visit, so by the time anyone looks it can
+	 * look healthy again. This notes the lateness first, cheaply (the cron queue only), so the
+	 * notice stays for three days even after WP-Cron has caught up. Entries for schedules that are gone or
+	 * paused are dropped.
+	 *
+	 * @return void
+	 */
+	public function remember_overdue_schedules(): void {
+		if ( wp_doing_ajax() || wp_doing_cron() || ! current_user_can( 'manage_options' ) || ! self::is_missed_notice_enabled() ) {
+			return;
+		}
+
+		$stored = get_option( self::MISSED_SEEN_OPTION, [] );
+		$seen   = is_array( $stored ) ? $stored : [];
+		$new    = [];
+		$now    = time();
+		$cron   = wp_get_schedules();
+
+		foreach ( $this->get_all_schedules() as $id => $schedule ) {
+			$id = (string) $id;
+			if ( empty( $schedule['enabled'] ) ) {
+				continue;
+			}
+
+			$interval = $this->get_interval( (string) ( $schedule['frequency'] ?? 'daily' ), $cron );
+			$next = $this->get_next_run( $id );
+			if ( $interval > 0 && $this->is_cron_overdue( $next, $now ) ) {
+				$new[ $id ] = isset( $seen[ $id ] ) && (int) $seen[ $id ] >= (int) $next ? (int) $seen[ $id ] : $now;
+			} elseif ( isset( $seen[ $id ] ) && ( $now - (int) $seen[ $id ] ) < self::MISSED_SEEN_TTL ) {
+				$new[ $id ] = (int) $seen[ $id ];
+			}
+		}
+
+		if ( $new !== $seen ) {
+			update_option( self::MISSED_SEEN_OPTION, $new, true );
+		}
+	}
+
+	/**
+	 * Enabled schedules whose backups have stopped arriving.
+	 *
+	 * A schedule counts as missed when its cron event is more than 15 minutes late (WP-Cron is
+	 * off or blocked, or nobody visited the site), or when its newest successful
+	 * backup, or failing that its creation, is more than twice its interval ago. Nothing else changes:
+	 * it looks at the schedules, the cron queue and the Backup Log, and only writes the remembered late runs. A late
+	 * run seen earlier (see remember_overdue_schedules) keeps counting for three days even after
+	 * WP-Cron has caught up, unless the schedule was edited or re-enabled since.
+	 *
+	 * @return array<int,array{id:string,name:string,last:int,late:bool}> Missed schedules; last is the
+	 *                                                          time of the last successful
+	 *                                                          backup, or 0 when there is none.
+	 */
+	public function get_missed_schedules(): array {
+		$missed = [];
+		$now    = time();
+		$cron   = wp_get_schedules();
+
+		$seen_all = get_option( self::MISSED_SEEN_OPTION, [] );
+		$seen_all = is_array( $seen_all ) ? $seen_all : [];
+
+		foreach ( $this->get_all_schedules() as $id => $schedule ) {
+			$id = (string) $id;
+
+			if ( empty( $schedule['enabled'] ) ) {
+				continue;
+			}
+
+			$frequency = (string) ( $schedule['frequency'] ?? 'daily' );
+			$interval  = $this->get_interval( $frequency, $cron );
+			if ( $interval <= 0 ) {
+				continue;
+			}
+
+			$last = $this->get_last_successful_run( $id );
+			$ref  = max( $last, (int) ( $schedule['created_at'] ?? 0 ), (int) ( $schedule['rescheduled_at'] ?? 0 ) );
+
+			$next    = $this->get_next_run( $id );
+			$overdue = $this->is_cron_overdue( $next, $now );
+			$stale   = $ref > 0 && ( $now - $ref ) > 2 * $interval;
+			$seen    = (int) ( $seen_all[ $id ] ?? 0 );
+			$late    = $seen > 0 && $seen >= (int) ( $schedule['created_at'] ?? 0 ) && $seen > (int) ( $schedule['rescheduled_at'] ?? 0 ) && ( $now - $seen ) < self::MISSED_SEEN_TTL;
+			$overdue = $overdue || $late;
+
+			if ( $overdue || $stale ) {
+				$missed[] = [
+					'id'   => $id,
+					'name' => (string) ( $schedule['name'] ?? $id ),
+					'last' => $last,
+					'late' => $late && ! $stale && ! $this->is_cron_overdue( $next, $now ),
+				];
+			}
+		}
+
+		return $missed;
+	}
+
+	/**
+	 * Time of the newest successful backup a schedule made.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return int Unix time, or 0 when it has none.
+	 */
+	private function get_last_successful_run( string $id ): int {
+		$ids = get_posts(
+			[
+				'post_type'              => \BackupEase\BackupHistory::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => 1,
+				'orderby'                => 'date',
+				'order'                  => 'DESC',
+				'fields'                 => 'ids',
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_query'             => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+					'relation' => 'AND',
+					[
+						'key'   => '_backupease_schedule_id',
+						'value' => $id,
+					],
+					[
+						'key'   => '_backupease_status',
+						'value' => 'complete',
+					],
+				],
+			]
+		);
+
+		return empty( $ids ) ? 0 : (int) get_post_time( 'U', true, (int) $ids[0] );
 	}
 
 	/**
@@ -577,6 +821,12 @@ final class Scheduler {
 		];
 
 		$result = $engine->start_backup( $usable_destinations, $include_db, $include_files, 'scheduled', '', $options );
+
+		if ( is_wp_error( $result ) && 'backup_running' === $result->get_error_code() ) {
+			\BackupEase\Logger::info( 'Scheduled backup skipped: a backup is already in progress' );
+
+			return $result;
+		}
 
 		if ( is_wp_error( $result ) ) {
 			\BackupEase\Logger::error( 'Scheduled backup failed to start: ' . $result->get_error_message() );
@@ -959,6 +1209,18 @@ final class Scheduler {
 	}
 
 	/**
+	 * Cap an error message so a notification email never carries a huge log dump.
+	 *
+	 * @param string $message Raw error message.
+	 * @return string The message, cut to its first 600 characters when longer.
+	 */
+	public static function shorten_error( string $message ): string {
+		$message = trim( $message );
+
+		return mb_strlen( $message ) > 600 ? mb_substr( $message, 0, 600 ) . '...' : $message;
+	}
+
+	/**
 	 * Resolve which color theme the failure email should render in.
 	 *
 	 * The explicit `schedule_email_theme` setting (Settings → Notifications)
@@ -981,7 +1243,8 @@ final class Scheduler {
 			return $setting_theme;
 		}
 
-		$user = get_user_by( 'email', $email );
+		$addresses = explode( ',', $email );
+		$user      = get_user_by( 'email', trim( $addresses[0] ) );
 
 		if ( ! $user ) {
 			return 'auto';
@@ -1162,7 +1425,7 @@ final class Scheduler {
 		if ( ! $success && $error_message ) {
 			$error_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#fef2f2;border-left:4px solid #ef4444;border-radius:4px;font-size:14px;color:#991b1b;">';
 			$error_block .= '<strong>' . esc_html__( 'Error:', 'backupease' ) . '</strong> ';
-			$error_block .= esc_html( $error_message );
+			$error_block .= esc_html( self::shorten_error( $error_message ) );
 			$error_block .= '</div>';
 		}
 
@@ -1331,7 +1594,7 @@ final class Scheduler {
 
 		$html .= '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
 		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-error-bg" style="background:' . $colors['error_bg'] . ';border-radius:10px;">';
-		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( $error_message ) . '</td></tr>';
+		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( self::shorten_error( $error_message ) ) . '</td></tr>';
 		$html .= '</table>';
 		$html .= '<div style="line-height:22px;font-size:22px;">&nbsp;</div>';
 		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) . '</p>';

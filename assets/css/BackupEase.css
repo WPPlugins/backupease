@@ -427,6 +427,10 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     color: var(--be-muted);
 }
 
+.backupease-admin-page .backupease-local-usage {
+    margin: 0 0 14px;
+}
+
 .backupease-admin-page .backupease-badge-success {
     background: rgba(var(--be-moss-rgb), 0.1);
     border-color: rgba(var(--be-moss-rgb), 0.25);
@@ -919,6 +923,13 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 
 .backupease-admin-page .backupease-card-body {
     padding: 22px;
+}
+
+/* A form card body spaces its children with its flex gap, so the default
+   paragraph margins (and the local usage line's own margin) must not add to it. */
+.backupease-admin-page .pwp-form-card-body > p,
+.backupease-admin-page .pwp-form-card-body > .backupease-local-usage {
+    margin: 0;
 }
 
 .backupease-admin-page #backupease-log-textarea {
@@ -2000,6 +2011,48 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 }
 
 
+.backupease-admin-page .backup-label-edit {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.backupease-admin-page .backup-label-edit .backup-label-badge {
+    cursor: pointer;
+}
+
+.backupease-admin-page .backup-label-edit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    margin-top: 4px;
+    background: none;
+    border: 0;
+    color: inherit;
+    opacity: 0.45;
+    cursor: pointer;
+}
+
+.backupease-admin-page .backup-label-edit-btn:hover,
+.backupease-admin-page .backup-label-edit-btn:focus {
+    opacity: 1;
+}
+
+.backupease-admin-page .backup-label-edit-btn .dashicons {
+    width: 14px;
+    height: 14px;
+    font-size: 14px;
+}
+
+.backupease-admin-page .backup-label-input {
+    width: 140px;
+    max-width: 100%;
+    margin-top: 4px;
+    padding: 2px 6px;
+    font-size: 12px;
+}
+
 .backupease-admin-page .backup-label-badge {
     display: inline-flex;
     margin-top: 4px;
@@ -2321,6 +2374,11 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     border-bottom: 1px solid var(--be-line);
 }
 
+.backupease-admin-page .backupease-suggested-exclusions .backupease-suggest-exclusions-btn {
+    border-radius: 6px;
+    padding: 6px 12px;
+}
+
 .backupease-admin-page .backupease-file-tree,
 .backupease-admin-page .backupease-tables-checkboxes,
 .backupease-admin-page .backupease-excluded-list {
@@ -2328,6 +2386,25 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     overflow-y: auto;
     max-height: 320px;
     padding: 8px 4px;
+}
+
+/* "Add suggested exclusions" row under the list header: padded like the header,
+   button on its own line with the hint underneath. */
+.backupease-admin-page .backupease-suggested-exclusions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--be-line);
+}
+
+.backupease-admin-page .backupease-suggested-exclusions .description {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--be-muted);
 }
 
 .backupease-admin-page .backupease-file-tree ul,
@@ -4845,13 +4922,15 @@ body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
     line-height: 1.6;
 }
 
-#settings-panel-safety .pwp-field-children {
-    border-left: 2px solid var(--be-line);
+/* Options that belong to the switch above them: indented under a guide line. */
+.backupease-admin-page .pwp-field-children {
+    border-inline-start: 2px solid var(--be-line);
     display: flex;
     flex-direction: column;
     gap: 18px;
-    margin: -4px 0 20px 9px;
-    padding-left: 22px;
+    margin: -4px 0 20px 0;
+    margin-inline-start: 9px;
+    padding-inline-start: 22px;
 }
 
 #settings-panel-safety .update-hold-field {
@@ -4865,7 +4944,7 @@ body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
     margin: 0;
 }
 
-#settings-panel-safety .pwp-field-children.is-off {
+.backupease-admin-page .pwp-field-children.is-off {
     display: none;
 }
 

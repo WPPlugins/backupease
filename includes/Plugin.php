@@ -36,6 +36,12 @@ final class Plugin {
 	private const UPLOAD_SLOT_TTL = 7200;
 
 	/**
+	 * Seconds an upload may sit at "Starting upload..." with no worker heartbeat
+	 * before it is reported as never started.
+	 */
+	private const UPLOAD_START_SECONDS = 60;
+
+	/**
 	 * How long an upload may report the same byte count before it counts as dead.
 	 *
 	 * Must exceed the slowest single chunk a live worker can take: a connection
@@ -271,6 +277,7 @@ final class Plugin {
 			'update_prompt_keep'   => Features\UpdatePrompt::DEFAULT_KEEP,
 			'update_prompt_hold'   => '0',
 			'emergency_email_link' => '1',
+			'missed_backup_notice' => '1',
 			'delete_on_uninstall'  => '0',
 		];
 
@@ -437,11 +444,92 @@ final class Plugin {
 	}
 
 	/**
+	 * Likely paths of the PHP CLI binary for one PHP version on Linux hosts.
+	 *
+	 * Covers the Debian/Ubuntu, cPanel (EasyApache), CloudLinux and Plesk layouts.
+	 * Paths that do not exist are skipped by the caller.
+	 *
+	 * @param string $version Major.minor PHP version, e.g. "8.3".
+	 *
+	 * @return string[] Candidate binary paths, most specific first.
+	 */
+	public static function versioned_php_cli_candidates( string $version ): array {
+		if ( 1 !== preg_match( '/^\d+\.\d+\z/', $version ) ) {
+			return [];
+		}
+
+		$digits = str_replace( '.', '', $version );
+
+		return [
+			PHP_BINDIR . '/php' . $version,
+			'/usr/local/bin/php' . $version,
+			'/usr/bin/php' . $version,
+			'/usr/local/bin/ea-php' . $digits,
+			'/opt/cpanel/ea-php' . $digits . '/root/usr/bin/php',
+			'/opt/alt/php' . $digits . '/usr/bin/php',
+			'/opt/plesk/php/' . $version . '/bin/php',
+			'/usr/local/php' . $digits . '/bin/php',
+		];
+	}
+
+	/**
+	 * PHP major.minor version a CLI binary runs, or an empty string when it cannot be read.
+	 *
+	 * @param string $php_cli Absolute path to a PHP binary.
+	 *
+	 * @return string Version such as "8.3", or empty string.
+	 */
+	private static function php_cli_version( string $php_cli ): string {
+		if ( '' === $php_cli || ! function_exists( 'shell_exec' ) ) {
+			return '';
+		}
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+		$out = trim( (string) @shell_exec( escapeshellarg( $php_cli ) . ' -n -r "echo PHP_MAJOR_VERSION . \'.\' . PHP_MINOR_VERSION;" 2>/dev/null' ) );
+
+		return 1 === preg_match( '/^\d+\.\d+\z/', $out ) ? $out : '';
+	}
+
+	/**
+	 * The PHP CLI binary a backup launch should use.
+	 *
+	 * The stored path is written once, at activation or on Re-detect, so a site whose
+	 * stored binary runs an older PHP than the site itself keeps failing after an update
+	 * (another plugin's Composer platform check fatals in the child). When the stored
+	 * binary's version differs from the site's and detection finds one that matches, that
+	 * one is used for this launch. The stored setting is left alone.
+	 *
+	 * @param string $stored Stored php_cli_path setting, possibly empty.
+	 *
+	 * @return string Absolute path, or empty string when none is available.
+	 */
+	public static function php_cli_for_launch( string $stored ): string {
+		if ( '' === $stored ) {
+			return self::resolve_php_cli_binary();
+		}
+
+		$site_version = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+
+		if ( self::php_cli_version( $stored ) === $site_version ) {
+			return $stored;
+		}
+
+		$resolved = self::resolve_php_cli_binary();
+
+		if ( '' !== $resolved && self::php_cli_version( $resolved ) === $site_version ) {
+			return $resolved;
+		}
+
+		return $stored;
+	}
+
+	/**
 	 * Resolve the PHP CLI binary path.
 	 *
 	 * On CGI/FastCGI servers the default PHP binary uses the wrong SAPI for WP-CLI.
 	 * This method probes common PHP binary locations and returns the first one that
-	 * reports the 'cli' SAPI, or an empty string if none is found.
+	 * reports the 'cli' SAPI, or an empty string if none is found. When several
+	 * do, the first one that has the mysqli extension wins.
 	 *
 	 * @return string Absolute path to a CLI PHP binary, or empty string.
 	 */
@@ -463,19 +551,24 @@ final class Plugin {
 
 			$null_device = 'nul';
 		} else {
-			$candidates = [
-				PHP_BINDIR . '/php',
-				'/usr/local/bin/php',
-				'/usr/bin/php',
-			];
+			$candidates = array_merge(
+				[ PHP_BINDIR . '/php' ],
+				self::versioned_php_cli_candidates( PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION ),
+				[
+					'/usr/local/bin/php',
+					'/usr/bin/php',
+				]
+			);
 
 			$null_device = '/dev/null';
 		}
 
 		$candidates = array_unique( $candidates );
 
+		$cli_binaries = [];
+
 		foreach ( $candidates as $php ) {
-			if ( ! file_exists( $php ) ) {
+			if ( ! @file_exists( $php ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors -- open_basedir warns for paths outside it.
 				continue;
 			}
 			$sapi = @shell_exec( escapeshellarg( $php ) . ' -n -r "echo PHP_SAPI;" 2>' . $null_device ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
@@ -483,11 +576,26 @@ final class Plugin {
 			$lines = preg_split( '/\R/', trim( (string) $sapi ) );
 
 			if ( 'cli' === trim( (string) end( $lines ) ) ) {
-				return $php;
+				$real = realpath( $php );
+
+				if ( false === $real || ! in_array( $real, array_map( 'realpath', $cli_binaries ), true ) ) {
+					$cli_binaries[] = $php;
+				}
 			}
 		}
 
-		return '';
+		if ( count( $cli_binaries ) > 1 ) {
+			foreach ( $cli_binaries as $php ) {
+				$has_mysqli = @shell_exec( escapeshellarg( $php ) . ' -r "echo extension_loaded(\'mysqli\') ? \'mysqli\' : \'no\';" 2>' . $null_device ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+				$lines      = preg_split( '/\R/', trim( (string) $has_mysqli ) );
+
+				if ( 'mysqli' === trim( (string) end( $lines ) ) ) {
+					return $php;
+				}
+			}
+		}
+
+		return $cli_binaries[0] ?? '';
 	}
 
 	/**
@@ -542,6 +650,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_save_settings', [ $this, 'ajax_save_settings' ] );
 		add_action( 'wp_ajax_backupease_save_gd_creds', [ $this, 'ajax_save_gd_creds' ] );
 		add_action( 'wp_ajax_backupease_start_backup', [ $this, 'ajax_start_backup' ] );
+		add_action( 'wp_ajax_backupease_system_info', [ $this, 'ajax_system_info' ] );
 		add_action( 'wp_ajax_backupease_check_progress', [ $this, 'ajax_check_progress' ] );
 		add_action( 'wp_ajax_backupease_stream_progress', [ $this, 'ajax_stream_progress' ] );
 		add_action( 'wp_ajax_backupease_test_storage', [ $this, 'ajax_test_storage' ] );
@@ -567,6 +676,7 @@ final class Plugin {
 		add_action( 'wp_ajax_backupease_cancel_backup', [ $this, 'ajax_cancel_backup' ] );
 		add_action( 'wp_ajax_backupease_download_backup', [ $this, 'ajax_download_backup' ] );
 		add_action( 'wp_ajax_backupease_delete_backup', [ $this, 'ajax_delete_backup' ] );
+		add_action( 'wp_ajax_backupease_edit_backup_label', [ $this, 'ajax_edit_backup_label' ] );
 		add_action( 'wp_ajax_backupease_get_backup_log', [ $this, 'ajax_get_backup_log' ] );
 		add_action( 'wp_ajax_backupease_download_backup_log', [ $this, 'ajax_download_backup_log' ] );
 		add_action( 'wp_ajax_backupease_run_cleanup', [ $this, 'ajax_run_cleanup' ] );
@@ -824,12 +934,18 @@ final class Plugin {
 				exit;
 			}
 
-			$settings['google_drive_token']   = $result['access_token'];
-			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
-			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
-			$settings['google_drive_account'] = self::read_google_account( $api, $settings, $result );
-			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
-			self::save_settings( $settings );
+			$finalized = self::finalize_google_connection( $api, $settings, $result );
+			self::save_settings( $finalized['settings'] );
+
+			if ( '' !== $finalized['error'] ) {
+				wp_safe_redirect(
+					add_query_arg(
+						[ 'google_oauth_error' => rawurlencode( $finalized['error'] ) ],
+						$redirect_base
+					)
+				);
+				exit;
+			}
 
 			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
 			wp_safe_redirect( $redirect_base );
@@ -934,13 +1050,16 @@ final class Plugin {
 				], $redirect_base ) );
 				exit;
 			}
-			
-			$settings['google_drive_token']   = $result['access_token'];
-			$settings['google_drive_refresh'] = $result['refresh_token'] ?? '';
-			$settings['google_drive_expires'] = time() + ( $result['expires_in'] ?? 3600 );
-			$settings['google_drive_account'] = self::read_google_account( $api, $settings, $result );
-			unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
-			self::save_settings( $settings );
+
+			$finalized = self::finalize_google_connection( $api, $settings, $result );
+			self::save_settings( $finalized['settings'] );
+
+			if ( '' !== $finalized['error'] ) {
+				wp_safe_redirect( add_query_arg( [
+					'google_oauth_error' => urlencode( $finalized['error'] ),
+				], $redirect_base ) );
+				exit;
+			}
 
 			set_transient( 'backupease_oauth_success_' . get_current_user_id(), 1, 120 );
 			wp_safe_redirect( $redirect_base );
@@ -956,6 +1075,68 @@ final class Plugin {
 			], $redirect_base ) );
 			exit;
 		}
+	}
+
+	/**
+	 * Persist the freshly issued token, then prove the connection actually works
+	 * before the Storage panel is allowed to call it green.
+	 *
+	 * A valid token only means the OAuth consent screen was completed; it is not
+	 * proof the Drive API can be reached. A Google Cloud project with the Drive
+	 * API left disabled completes authorization normally and only fails once a
+	 * real backup tries to use it - which is why a prior version of this method
+	 * saved the token unconditionally and read the account email through a call
+	 * (`get_about()`) whose own failure was swallowed as "cosmetic". Routing
+	 * through `GoogleDrive::test_connection()` here instead - the same check used
+	 * by the Settings "Test connection" button, which now also performs a round
+	 * trip upload/download of a tiny file - means that failure is caught at
+	 * connect time and surfaced as `google_oauth_error`, instead of showing
+	 * "Connected" until the next scheduled backup fails against it.
+	 *
+	 * Tokens are kept even when verification fails, rather than discarded: once
+	 * the underlying problem is fixed (e.g. the Drive API enabled in Cloud
+	 * Console), the existing refresh token lets the next test or backup succeed
+	 * without sending the user through the Google consent screen again.
+	 *
+	 * @param StorageProviders\GoogleDriveAPI $api      API instance used for the exchange.
+	 * @param array                           $settings Current settings, holding the client credentials.
+	 * @param array                           $token    Token payload returned by exchange_code().
+	 *
+	 * @return array{settings: array, error: string} Updated settings to save, plus an
+	 *                                                error message (empty when the connection verified).
+	 */
+	private static function finalize_google_connection( StorageProviders\GoogleDriveAPI $api, array $settings, array $token ): array {
+		$settings['google_drive_token']   = $token['access_token'];
+		$settings['google_drive_refresh'] = $token['refresh_token'] ?? '';
+		$settings['google_drive_expires'] = time() + ( $token['expires_in'] ?? 3600 );
+
+		$drive = new StorageProviders\GoogleDrive();
+		$auth  = $drive->authenticate( [
+			'client_id'     => $settings['google_drive_client_id'],
+			'client_secret' => $settings['google_drive_client_secret'],
+			'access_token'  => $settings['google_drive_token'],
+			'refresh_token' => $settings['google_drive_refresh'],
+			'folder_id'     => $settings['google_drive_folder_id'] ?? '',
+		] );
+
+		$verify = is_wp_error( $auth ) ? $auth : $drive->test_connection();
+
+		if ( is_wp_error( $verify ) ) {
+			$settings['google_drive_auth_error']      = $verify->get_error_message();
+			$settings['google_drive_auth_error_time'] = time();
+			return [
+				'settings' => $settings,
+				'error'    => $verify->get_error_message(),
+			];
+		}
+
+		$settings['google_drive_account'] = self::read_google_account( $api, $settings, $token );
+		unset( $settings['google_drive_auth_error'], $settings['google_drive_auth_error_time'] );
+
+		return [
+			'settings' => $settings,
+			'error'    => '',
+		];
 	}
 
 	/**
@@ -1108,6 +1289,7 @@ final class Plugin {
 						'saveExcludedTables'   => wp_create_nonce( 'save_excluded_tables' ),
 						'saveGdCreds'          => wp_create_nonce( 'save_gd_creds' ),
 						'startBackup'          => wp_create_nonce( 'start_backup' ),
+						'systemInfo'           => wp_create_nonce( 'system_info' ),
 						'checkProgress'        => wp_create_nonce( 'check_progress' ),
 						'testStorage'          => wp_create_nonce( 'test_storage' ),
 						'testGoogleCredentials' => wp_create_nonce( 'test_google_credentials' ),
@@ -1126,6 +1308,7 @@ final class Plugin {
 						'cancelBackup'         => wp_create_nonce( 'cancel_backup' ),
 						'downloadBackup'       => wp_create_nonce( 'download_backup' ),
 						'deleteBackup'         => wp_create_nonce( 'delete_backup' ),
+						'editBackupLabel'      => wp_create_nonce( 'edit_backup_label' ),
 						'getRecentBackups'     => wp_create_nonce( 'get_recent_backups' ),
 						'getBackupLogHistory'  => wp_create_nonce( 'get_backup_log_history' ),
 						'getBackupLog'         => wp_create_nonce( 'get_backup_log' ),
@@ -1173,6 +1356,9 @@ final class Plugin {
 						'uploadFailed'      => esc_html__( 'Upload failed', 'backupease' ),
 						'uploadingTo'       => esc_html__( 'Uploading to', 'backupease' ),
 						'uploadedTo'        => esc_html__( 'Uploaded to', 'backupease' ),
+						/* translators: %1$s: storage destination name */
+						'uploadToFailed'    => esc_html__( 'Upload to %1$s failed', 'backupease' ),
+						'backupCompleteErrors' => esc_html__( 'Backup completed with errors', 'backupease' ),
 						'startingUploadTo'  => esc_html__( 'Starting upload to', 'backupease' ),
 						'uploadQueued'      => esc_html__( 'Queued - waiting for a free upload slot...', 'backupease' ),
 						'cancelUpload'      => esc_html__( 'Cancel', 'backupease' ),
@@ -1225,6 +1411,7 @@ final class Plugin {
 						/* translators: 1: number of folders */
 						'foldersMoved'                => __( '%1$d folder(s) moved to excluded paths.', 'backupease' ),
 						'noExclusions'                => __( 'No exclusions configured', 'backupease' ),
+						'suggestedAlreadyAdded'       => __( 'The suggested exclusions are already in the list.', 'backupease' ),
 						'noTablesExcluded'            => __( 'No tables excluded', 'backupease' ),
 						'selectTableExclude'          => __( 'Please select at least one table to exclude', 'backupease' ),
 						'selectTableRemove'           => __( 'Please select at least one table to remove', 'backupease' ),
@@ -1282,6 +1469,8 @@ final class Plugin {
 						'confirmUndoRestore'          => __( 'Undo the restore and go back to how your site was before it?', 'backupease' ),
 						/* translators: 1: storage location name */
 						'confirmDeleteFromProvider'   => __( 'Are you sure you want to delete this backup from %1$s? This action cannot be undone.', 'backupease' ),
+						'editLabel'                   => __( 'Edit label', 'backupease' ),
+						'labelSaveFailed'             => __( 'Could not save the label.', 'backupease' ),
 						/* translators: 1: storage location name */
 						'deletedFromProvider'         => __( 'Backup deleted from %1$s', 'backupease' ),
 						'noBackupsFound'              => __( 'No backups found. Create your first backup from the Manual Backup tab.', 'backupease' ),
@@ -1449,6 +1638,23 @@ final class Plugin {
 		Logger::info( 'Google Drive credentials saved via inline Manual Backup setup' );
 
 		wp_send_json_success( [ 'message' => esc_html__( 'Credentials saved.', 'backupease' ) ] );
+	}
+
+	/**
+	 * AJAX: return the plain-text system info for the support ticket button.
+	 *
+	 * @return void
+	 */
+	public function ajax_system_info(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'system_info' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
+		}
+
+		if ( ! self::can_manage_backups() ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
+		}
+
+		wp_send_json_success( [ 'text' => SupportInfo::get_text() ] );
 	}
 
 	/**
@@ -2192,6 +2398,39 @@ final class Plugin {
 			if ( ! in_array( $sanitized_settings['schedule_email_theme'], $valid_themes, true ) ) {
 				return new WP_Error( 'schedule_email_theme', esc_html__( 'Invalid email notification theme', 'backupease' ) );
 			}
+		}
+
+		$stored_email = self::get_settings()['schedule_email'] ?? '';
+		if (
+			! empty( $sanitized_settings['schedule_email'] )
+			&& is_string( $sanitized_settings['schedule_email'] )
+			&& $sanitized_settings['schedule_email'] !== $stored_email
+			&& get_option( 'admin_email' ) !== $sanitized_settings['schedule_email']
+		) {
+			$clean_emails = [];
+			$bad_emails   = [];
+			foreach ( explode( ',', $sanitized_settings['schedule_email'] ) as $candidate ) {
+				$candidate = trim( $candidate );
+				if ( '' === $candidate ) {
+					continue;
+				}
+				if ( is_email( $candidate ) ) {
+					$clean_emails[ strtolower( $candidate ) ] = $clean_emails[ strtolower( $candidate ) ] ?? sanitize_email( $candidate );
+				} else {
+					$bad_emails[] = $candidate;
+				}
+			}
+			if ( ! empty( $bad_emails ) ) {
+				return new WP_Error(
+					'schedule_email',
+					sprintf(
+						/* translators: %s: comma separated list of invalid email addresses */
+						__( 'Notification email is not valid: %s. Nothing was saved.', 'backupease' ),
+						implode( ', ', $bad_emails )
+					)
+				);
+			}
+			$sanitized_settings['schedule_email'] = implode( ', ', $clean_emails );
 		}
 
 		if ( ! empty( $sanitized_settings['storage_provider'] ) ) {
@@ -3700,6 +3939,39 @@ final class Plugin {
 	}
 
 	/**
+	 * AJAX handler: rename the label of an existing backup (up to 255 characters like the Manual Backup field, empty clears it).
+	 *
+	 * @return void
+	 */
+	public function ajax_edit_backup_label(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'edit_backup_label' ) ) {
+			wp_send_json_error( [ 'code' => 'security', 'message' => esc_html__( 'Security check failed', 'backupease' ) ] );
+		}
+
+		if ( ! self::can_manage_backups() ) {
+			wp_send_json_error( [ 'code' => 'permissions', 'message' => esc_html__( 'You do not have sufficient permissions', 'backupease' ) ] );
+		}
+
+		$backup_id = isset( $_POST['backup_id'] ) ? absint( $_POST['backup_id'] ) : 0;
+
+		if ( ! $backup_id || BackupHistory::POST_TYPE !== get_post_type( $backup_id ) ) {
+			wp_send_json_error( [ 'code' => 'invalid_id', 'message' => esc_html__( 'Invalid backup ID', 'backupease' ) ] );
+		}
+
+		$label = isset( $_POST['label'] ) ? sanitize_text_field( wp_unslash( $_POST['label'] ) ) : '';
+		$label = trim( mb_substr( $label, 0, 255 ) );
+
+		if ( '' === $label ) {
+			delete_post_meta( $backup_id, '_backupease_label' );
+		} else {
+			update_post_meta( $backup_id, '_backupease_label', wp_slash( $label ) );
+		}
+		\BackupEase\Restore\RestorePointIndex::refresh();
+
+		wp_send_json_success( [ 'label' => $label ] );
+	}
+
+	/**
 	 * AJAX handler for deleting backup
 	 */
 	public function ajax_delete_backup(): void {
@@ -4791,6 +5063,7 @@ final class Plugin {
 				'phase'    => __( 'Starting upload...', 'backupease' ),
 				'uploaded' => 0,
 				'total'    => 0,
+				'started'  => time(),
 			], self::UPLOAD_SLOT_TTL );
 
 			if ( ! self::fire_upload_loopback( $next_id, $next_provider ) ) {
@@ -4903,6 +5176,7 @@ final class Plugin {
 			'phase'    => __( 'Starting upload...', 'backupease' ),
 			'uploaded' => 0,
 			'total'    => 0,
+			'started'  => time(),
 		], self::UPLOAD_SLOT_TTL );
 
 		if ( ! self::fire_upload_loopback( $backup_id, $provider ) ) {
@@ -4961,6 +5235,33 @@ final class Plugin {
 				self::release_slot_and_drain( $backup_id, $provider );
 				$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
 			}
+		}
+
+		$beat_key = self::upload_progress_key( $backup_id, $provider ) . '_beat';
+
+		if ( is_array( $state ) && 'uploading' === ( $state['status'] ?? '' ) && empty( $state['total'] ) && ! empty( $state['started'] )
+			&& time() - (int) $state['started'] > self::UPLOAD_START_SECONDS
+			&& false === get_transient( $beat_key )
+		) {
+			$acquired = self::acquire_upload_lock();
+			$state    = get_transient( self::upload_progress_key( $backup_id, $provider ) );
+
+			if ( is_array( $state ) && 'uploading' === ( $state['status'] ?? '' ) && empty( $state['total'] ) && false === get_transient( $beat_key ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors
+				@file_put_contents( self::upload_attempt_file( $backup_id, $provider ), strtolower( wp_generate_password( 16, false ) ), LOCK_EX );
+
+				Logger::error( sprintf( 'Upload to %s for backup #%d never started: the background request did not reach the site', $provider, $backup_id ) );
+				set_transient( self::upload_progress_key( $backup_id, $provider ), [
+					'status' => 'error',
+					'phase'  => __( 'The upload did not start. BackupEase runs uploads through a request your site sends to itself, and that request did not arrive. Check Tools > Site Health for a loopback error, then try again.', 'backupease' ),
+				], 60 );
+				self::release_upload_lock( $acquired );
+				self::release_slot_and_drain( $backup_id, $provider );
+			} else {
+				self::release_upload_lock( $acquired );
+			}
+
+			$state = get_transient( self::upload_progress_key( $backup_id, $provider ) );
 		}
 
 		if ( is_array( $state ) && 'uploading' === ( $state['status'] ?? '' ) && ! empty( $state['total'] ) ) {

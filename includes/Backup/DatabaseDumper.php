@@ -183,10 +183,7 @@ class DatabaseDumper {
 			$manifest_engine->save_state( $manifest_state );
 		}
 
-		$php_cli = ! empty( $settings['php_cli_path'] ) ? $settings['php_cli_path'] : '';
-		if ( empty( $php_cli ) ) {
-			$php_cli = \BackupEase\Plugin::resolve_php_cli_binary();
-		}
+		$php_cli = \BackupEase\Plugin::php_cli_for_launch( ! empty( $settings['php_cli_path'] ) ? (string) $settings['php_cli_path'] : '' );
 		if ( empty( $php_cli ) ) {
 			\BackupEase\Logger::warning( '[WP-CLI] No PHP CLI binary found - cannot run wp db export' );
 			return new WP_Error(

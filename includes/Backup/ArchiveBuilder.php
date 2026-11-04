@@ -255,7 +255,7 @@ class ArchiveBuilder implements CompressionInterface {
 					Msg::t(
 						/* translators: %s: command output */
 						static fn() => __( 'System zip command failed: %s', 'backupease' ),
-						$output
+						self::summarize_zip_output( (string) $output )
 					)
 				);
 			}
@@ -474,7 +474,7 @@ class ArchiveBuilder implements CompressionInterface {
 		$full_output = $output . $error_output;
 
 		if ( ! empty( trim( $full_output ) ) ) {
-			\BackupEase\Logger::info( '[ZIP] Process output: ' . substr( trim( $full_output ), 0, 500 ) );
+			\BackupEase\Logger::info( '[ZIP] Process output (tail): ' . substr( trim( $full_output ), -500 ) );
 		}
 
 		if ( ! file_exists( $this->output_file ) ) {
@@ -484,7 +484,7 @@ class ArchiveBuilder implements CompressionInterface {
 				Msg::t(
 					/* translators: %s: command output */
 					static fn() => __( 'System zip command failed: %s', 'backupease' ),
-					$full_output
+					self::summarize_zip_output( $full_output )
 				)
 			);
 		}
@@ -494,6 +494,32 @@ class ArchiveBuilder implements CompressionInterface {
 		\BackupEase\Logger::info( sprintf( '[ZIP] Archive created successfully: %s', size_format( $final_size ) ) );
 
 		return true;
+	}
+
+	/**
+	 * Reduce raw zip output to the part worth showing in an error message.
+	 *
+	 * zip prints one "adding:" line per file, so on a failed run the output can
+	 * be hundreds of kilobytes of progress lines with the real reason (for
+	 * example "zip error: Interrupted") at the very end. The full output still
+	 * goes to the log; the error message keeps only the last few lines that are
+	 * not progress lines, capped in length.
+	 *
+	 * @param string $output Raw zip output (stdout and stderr).
+	 * @return string Short text for the error message.
+	 */
+	public static function summarize_zip_output( string $output ): string {
+		$output = (string) preg_replace( '/\b(?:adding|updating): [^\r\n]*?\((?:deflated|stored)[^)]*\)/', "\n", $output );
+		$output = (string) preg_replace( '/\b(?:adding|updating): [^\r\n]*?(?=zip (?:error|warning)|\\r?$)/m', "\n", $output );
+
+		$lines = array_values( array_filter( array_map( 'trim', preg_split( '/\R/', $output ) ?: [] ), 'strlen' ) );
+		$text  = implode( ' ', array_slice( $lines, -5 ) );
+
+		if ( mb_strlen( $text ) > 500 ) {
+			$text = '...' . mb_substr( $text, -497 );
+		}
+
+		return '' === $text ? __( 'no output', 'backupease' ) : $text;
 	}
 
 	/**
