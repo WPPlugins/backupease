@@ -7,8 +7,11 @@ use BackupEase\Msg;
 use BackupEase\Paths;
 use BackupEase\Backup\DatabaseDumper;
 use BackupEase\Backup\ArchiveBuilder;
+use BackupEase\Backup\WorkerWatch;
 use BackupEase\Features\Scheduler;
 use BackupEase\Restore\EmergencyLink;
+use BackupEase\Restore\RestoreEngine;
+use BackupEase\Restore\RestorePoints;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -43,12 +46,26 @@ class BackupCommand {
 	 * stored content type, storage destinations, and per-schedule exclusions
 	 * override --database-only / --files-only / --storage.
 	 *
+	 * [--detach]
+	 * : Start the backup and return at once instead of waiting. Check it later
+	 * with `wp backupease status`.
+	 *
+	 * The command exits with status 1 when the backup was made but an upload to a
+	 * storage destination failed, after printing the failed destinations.
+	 *
+	 * The command starts the backup, prints what the run includes and, unless
+	 * --detach is given, waits and prints progress until it ends. With WP-CLI mode
+	 * the backup runs in its own background process, in its own session where
+	 * setsid or the PHP posix extension exists, so there it keeps going if this
+	 * command is stopped or the terminal is closed.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp backupease run
 	 *     wp backupease run --database-only
 	 *     wp backupease run --storage=googledrive
 	 *     wp backupease run --schedule=sched_abc12345
+	 *     wp backupease run --schedule=sched_abc12345 --detach
 	 *
 	 * @when after_wp_load
 	 */
@@ -136,10 +153,23 @@ class BackupCommand {
 		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, $trigger, '', $options );
 
 		if ( is_wp_error( $result ) ) {
+			if ( 'backup_running' === $result->get_error_code() ) {
+				WP_CLI::log( __( 'Check it with: wp backupease status. If its process is gone and it is stuck, stop it with: wp backupease cancel', 'backupease' ) );
+			}
+
 			WP_CLI::error( $result->get_error_message() );
 		}
 
 		WP_CLI::log( __( 'Backup initiated successfully.', 'backupease' ) );
+
+		$this->print_run_contents( (array) $engine->get_state() );
+
+		if ( isset( $assoc_args['detach'] ) ) {
+			WP_CLI::log( __( 'Running in the background. Check it with: wp backupease status', 'backupease' ) );
+			return;
+		}
+
+		WP_CLI::log( __( 'Waiting for the backup to finish. The backup runs in its own process, so where setsid or the PHP posix extension exists, stopping this command does not stop it. Check it later with: wp backupease status', 'backupease' ) );
 
 		$max_iterations = 1000;
 		$iteration      = 0;
@@ -185,10 +215,20 @@ class BackupCommand {
 						$status['zip_file'] ?? __( 'N/A', 'backupease' )
 					)
 				);
+				if ( ! empty( $status['failed_destinations'] ) ) {
+					$this->halt_for_failed_uploads( (array) $status['failed_destinations'] );
+				}
 				return;
 			}
 
 			if ( 'error' === $status['status'] ) {
+				WP_CLI::log(
+					sprintf(
+						/* translators: %s: error message */
+						__( 'Backup failed: %s', 'backupease' ),
+						$status['error'] ?? __( 'Unknown error', 'backupease' )
+					)
+				);
 				WP_CLI::error(
 					sprintf(
 						/* translators: %s: error message */
@@ -201,7 +241,92 @@ class BackupCommand {
 			$iteration++;
 		}
 
-		WP_CLI::error( __( 'Backup timeout - maximum iterations reached', 'backupease' ) );
+		WP_CLI::error( __( 'Stopped waiting after about 33 minutes. The backup may still be running in the background; check it with: wp backupease status', 'backupease' ) );
+	}
+
+	/**
+	 * Warns about the destinations whose upload failed and exits with status 1.
+	 *
+	 * @param array $failed_destinations Destination slugs that failed.
+	 *
+	 * @return void
+	 */
+	private function halt_for_failed_uploads( array $failed_destinations ): void {
+		WP_CLI::warning(
+			sprintf(
+				/* translators: %s: comma separated list of storage destinations. */
+				__( 'Upload failed for: %s', 'backupease' ),
+				implode( ', ', array_map( [ \BackupEase\Plugin::class, 'get_storage_label' ], array_unique( $failed_destinations ) ) )
+			)
+		);
+		WP_CLI::halt( 1 );
+	}
+
+	/**
+	 * Prints what a run backs up, from the state start_backup() wrote.
+	 *
+	 * The exclusions are the effective ones for the run: the built-in defaults plus the
+	 * schedule's, or the global setting for an ad-hoc run.
+	 *
+	 * @param array $state Backup state of the run that just started.
+	 *
+	 * @return void
+	 */
+	private function print_run_contents( array $state ): void {
+		$include_db           = (bool) ( $state['include_db'] ?? true );
+		$include_files        = (bool) ( $state['include_files'] ?? true );
+		$storage_destinations = (array) ( $state['storage_destinations'] ?? [] );
+		$exclusions           = (array) ( $state['exclusions'] ?? [] );
+		$excluded_tables      = (array) ( $state['excluded_tables'] ?? [] );
+		$none                 = __( 'none', 'backupease' );
+		$clean                = static function ( array $items ): array {
+			return array_map( 'sanitize_text_field', array_map( 'strval', $items ) );
+		};
+
+		WP_CLI::log( __( 'This run includes:', 'backupease' ) );
+		WP_CLI::log(
+			sprintf(
+				/* translators: %s: yes or no */
+				__( '  Database: %s', 'backupease' ),
+				$include_db ? __( 'yes', 'backupease' ) : __( 'no', 'backupease' )
+			)
+		);
+
+		if ( $include_db ) {
+			WP_CLI::log(
+				sprintf(
+					/* translators: %s: comma separated table names */
+					__( '  Excluded tables: %s', 'backupease' ),
+					$excluded_tables ? implode( ', ', $clean( $excluded_tables ) ) : $none
+				)
+			);
+		}
+
+		WP_CLI::log(
+			sprintf(
+				/* translators: %s: yes or no */
+				__( '  Files (the whole site folder, minus the excluded paths): %s', 'backupease' ),
+				$include_files ? __( 'yes', 'backupease' ) : __( 'no', 'backupease' )
+			)
+		);
+
+		if ( $include_files ) {
+			WP_CLI::log(
+				sprintf(
+					/* translators: %s: comma separated paths */
+					__( '  Excluded paths: %s', 'backupease' ),
+					$exclusions ? implode( ', ', $clean( $exclusions ) ) : $none
+				)
+			);
+		}
+
+		WP_CLI::log(
+			sprintf(
+				/* translators: %s: comma separated destination names */
+				__( '  Destinations: %s', 'backupease' ),
+				implode( ', ', $clean( $storage_destinations ) )
+			)
+		);
 	}
 
 	/**
@@ -233,6 +358,23 @@ class BackupCommand {
 		if ( ! $state ) {
 			WP_CLI::error( __( 'No active backup state found', 'backupease' ) );
 		}
+
+		/**
+		 * Filters whether the backup worker moves itself into a new session.
+		 *
+		 * The test suite turns it off, so PHPUnit itself is not detached.
+		 *
+		 * @param bool $detach True to call posix_setsid().
+		 */
+		if ( function_exists( 'posix_setsid' ) && apply_filters( 'backupease_worker_new_session', true ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Already a session leader is fine.
+			@posix_setsid();
+		}
+
+		$worker = WorkerWatch::stamp( [] );
+		$fresh  = $engine->get_state();
+		$engine->save_state( array_merge( is_array( $fresh ) ? $fresh : $state, $worker ) );
+		$state = array_merge( $state, $worker );
 
 		try {
 			$include_db    = $state['include_db'] ?? true;
@@ -728,12 +870,16 @@ class BackupCommand {
 			if ( ! empty( $backup_id ) && ! empty( $failed_destinations ) ) {
 				\BackupEase\Logger::warning( 'Backup completed with errors (upload failed: ' . implode( ', ', $failed_destinations ) . ')' );
 				WP_CLI::warning( __( 'Backup completed with errors: some uploads failed.', 'backupease' ) );
+				$this->halt_for_failed_uploads( $failed_destinations );
 			} elseif ( ! empty( $backup_id ) ) {
 				\BackupEase\Logger::info( 'Backup completed successfully' );
 				WP_CLI::success( __( 'Backup completed successfully!', 'backupease' ) );
 			} else {
 				\BackupEase\Logger::error( 'Backup completed but the history record could not be saved; files remain on disk' );
 				WP_CLI::warning( __( 'Backup completed but the history record could not be saved; files remain on disk', 'backupease' ) );
+				if ( ! empty( $failed_destinations ) ) {
+					$this->halt_for_failed_uploads( $failed_destinations );
+				}
 			}
 		} catch ( \Exception $e ) {
 			if ( false !== strpos( $e->getMessage(), 'Google Drive authentication failed' ) ) {
@@ -958,18 +1104,50 @@ class BackupCommand {
 		);
 
 		if ( ! empty( $status['error'] ) ) {
-			WP_CLI::warning(
-				sprintf(
+			WP_CLI::log(
+				'  ' . sprintf(
 					/* translators: %s: error message */
 					__( 'Error: %s', 'backupease' ),
 					$status['error']
 				)
 			);
 		}
+
+		if ( in_array( $status['status'] ?? '', BackupEngine::get_running_statuses(), true ) ) {
+			WP_CLI::log( __( 'If this backup is stuck and its process is gone, stop it with: wp backupease cancel', 'backupease' ) );
+		}
 	}
 
 	/**
-	 * Clean up staging directory
+	 * Cancel the running backup
+	 *
+	 * Marks the backup as cancelled and stops its zip or database export process. Use it
+	 * for a backup that is stuck on a phase after its process died: the next backup can
+	 * then start.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease cancel
+	 *
+	 * @when after_wp_load
+	 */
+	public function cancel( $args, $assoc_args ) {
+		$result = BackupEngine::get_instance()->cancel_backup();
+
+		if ( empty( $result['cancelled'] ) ) {
+			WP_CLI::log( (string) $result['message'] );
+			return;
+		}
+
+		WP_CLI::success( (string) $result['message'] );
+	}
+
+	/**
+	 * Remove leftovers from the staging directory
+	 *
+	 * Deletes only files no backup record points to (temp files and dumps left
+	 * by a stopped run). Finished backups, the log and the Undo data are kept. Does nothing
+	 * while a backup or a restore is running.
 	 *
 	 * ## EXAMPLES
 	 *
@@ -978,14 +1156,364 @@ class BackupCommand {
 	 * @when after_wp_load
 	 */
 	public function cleanup( $args, $assoc_args ) {
-		$file_handler = \BackupEase\FileHandler::get_instance();
-		$result       = $file_handler->cleanup_staging( false );
+		if ( BackupEngine::is_backup_running() || \BackupEase\Restore\RestoreEngine::is_restore_running() ) {
+			WP_CLI::error( __( 'A backup or restore is running. Try again when it has finished, or stop a stuck run with: wp backupease cancel', 'backupease' ) );
+		}
+
+		$result = \BackupEase\BackupHistory::cleanup_orphaned_files();
+
+		WP_CLI::success(
+			sprintf(
+				/* translators: 1: number of files removed, 2: size freed. */
+				__( 'Removed %1$d leftover file(s), %2$s freed.', 'backupease' ),
+				$result['count'],
+				\BackupEase\BackupHistory::format_size( $result['size'] )
+			)
+		);
+	}
+
+	/**
+	 * List recorded backups
+	 *
+	 * Prints the newest backups first: ID, date, type, status, size and the
+	 * places each backup is stored.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<number>]
+	 * : Maximum number of backups to list. Default 50. Use 0 for all.
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - ids
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease list
+	 *     wp backupease list --format=json
+	 *     wp backupease list --limit=0 --format=csv
+	 *
+	 * @subcommand list
+	 * @when after_wp_load
+	 */
+	public function list_( $args, $assoc_args ) {
+		$limit = 50;
+		if ( isset( $assoc_args['limit'] ) ) {
+			if ( ! ctype_digit( (string) $assoc_args['limit'] ) ) {
+				WP_CLI::error( __( '--limit must be a whole number, 0 or more', 'backupease' ) );
+			}
+			$limit = (int) $assoc_args['limit'];
+		}
+		$format = isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table';
+
+		$items    = [];
+		$page     = 1;
+		$per_page = 100;
+
+		while ( 0 === $limit || count( $items ) < $limit ) {
+			$backups = \BackupEase\BackupHistory::get_recent_backups( $per_page, $page );
+			if ( empty( $backups ) ) {
+				break;
+			}
+
+			foreach ( $backups as $backup ) {
+				$bytes   = (int) ( $backup['db_size'] ?? 0 ) + (int) ( $backup['zip_size'] ?? 0 );
+				$items[] = [
+					'id'      => (int) $backup['id'],
+					'date'    => (string) ( $backup['completed_at'] ? $backup['completed_at'] : $backup['started_at'] ),
+					'type'    => (string) $backup['trigger'],
+					'status'  => (string) $backup['status'],
+					'size'    => \BackupEase\BackupHistory::format_size( $bytes ),
+					'bytes'   => $bytes,
+					'storage' => implode( ',', array_map( 'strval', (array) $backup['storage_locations'] ) ),
+				];
+				if ( $limit > 0 && count( $items ) >= $limit ) {
+					break 2;
+				}
+			}
+
+			if ( count( $backups ) < $per_page ) {
+				break;
+			}
+			++$page;
+		}
+
+		if ( empty( $items ) && 'table' === $format ) {
+			WP_CLI::log( __( 'No backups found', 'backupease' ) );
+			return;
+		}
+
+		if ( 'ids' === $format ) {
+			WP_CLI::line( implode( ' ', wp_list_pluck( $items, 'id' ) ) );
+			return;
+		}
+
+		WP_CLI\Utils\format_items( $format, $items, [ 'id', 'date', 'type', 'status', 'size', 'bytes', 'storage' ] );
+	}
+
+	/**
+	 * Check that a backup can be restored
+	 *
+	 * Runs the same check as "Verify backup" on the Restore tab. A backup that has a
+	 * database is checked by loading that database into temporary tables, which are
+	 * removed afterwards. A backup of files alone is checked by reading its archive.
+	 * A backup kept only in remote storage is downloaded first. Nothing on the site
+	 * is changed. The command exits with an error when the backup cannot be restored.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<id>]
+	 * : ID of the backup to check. See the IDs with `wp backupease list`.
+	 *
+	 * [--latest]
+	 * : Check the newest backup instead of giving an ID.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease verify 123
+	 *     wp backupease verify --latest
+	 *
+	 * @when after_wp_load
+	 */
+	public function verify( $args, $assoc_args ) {
+		$backup_id = isset( $args[0] ) ? absint( $args[0] ) : 0;
+
+		if ( ! $backup_id && ! empty( $assoc_args['latest'] ) ) {
+			$newest = \BackupEase\BackupHistory::get_recent_backups( 1 );
+
+			if ( empty( $newest ) ) {
+				WP_CLI::error( __( 'No backups found', 'backupease' ) );
+			}
+
+			$backup_id = (int) $newest[0]['id'];
+			$points    = RestorePoints::get_all( 1 );
+
+			if ( empty( $points ) || (int) $points[0]['id'] !== $backup_id ) {
+				/* translators: %d: backup ID */
+				WP_CLI::error( sprintf( __( 'The newest backup, #%d, failed or has no files left to check.', 'backupease' ), $backup_id ) );
+			}
+		}
+
+		if ( ! $backup_id ) {
+			WP_CLI::error( __( 'Give a backup ID, or --latest for the newest backup. See the IDs with: wp backupease list', 'backupease' ) );
+		}
+
+		$engine = RestoreEngine::get_instance();
+		$last   = $engine->get_status();
+
+		$ended = [ RestoreEngine::STATE_COMPLETE, RestoreEngine::STATE_ERROR, RestoreEngine::STATE_IDLE ];
+
+		if ( ! empty( $last['can_undo'] ) || '' !== (string) ( $last['undo_error'] ?? '' ) ) {
+			WP_CLI::error( __( 'A finished restore is still waiting to be kept or undone. Decide that on the Restore tab first, then check the backup.', 'backupease' ) );
+		}
+
+		if ( ! in_array( $last['status'], $ended, true ) ) {
+			WP_CLI::error( __( 'A restore is already running. Wait for it to finish before starting another.', 'backupease' ) );
+		}
+
+		$result = $engine->start( $backup_id, RestoreEngine::MODE_VERIFY );
 
 		if ( is_wp_error( $result ) ) {
 			WP_CLI::error( $result->get_error_message() );
 		}
 
-		WP_CLI::success( __( 'Staging directory cleaned up', 'backupease' ) );
+		/* translators: %d: backup ID */
+		WP_CLI::log( sprintf( __( 'Checking backup #%d', 'backupease' ), $backup_id ) );
+
+		$phase    = '';
+		$updated  = 0;
+		$previous = [];
+
+		while ( true ) {
+			$result = $engine->process_step();
+
+			if ( is_wp_error( $result ) ) {
+				WP_CLI::error( $result->get_error_message() );
+			}
+
+			if ( in_array( $result['status'], $ended, true ) ) {
+				break;
+			}
+
+			if ( $phase !== $result['phase'] ) {
+				$phase = (string) $result['phase'];
+				WP_CLI::log( $phase );
+			}
+
+			$state = $engine->get_state();
+			$stamp = (int) ( $state['last_updated_at'] ?? time() );
+
+			if ( ( time() - $stamp ) > 10 * MINUTE_IN_SECONDS ) {
+				$engine->cancel();
+				$engine->process_step();
+				$engine->dismiss();
+				WP_CLI::error( __( 'The check stopped making progress and was cancelled.', 'backupease' ) );
+			}
+
+			if ( $stamp === $updated && $result === $previous ) {
+				usleep( 250000 );
+			}
+
+			$updated  = $stamp;
+			$previous = $result;
+		}
+
+		$engine->dismiss();
+
+		foreach ( (array) $result['warnings'] as $warning ) {
+			WP_CLI::warning( (string) $warning );
+		}
+
+		if ( RestoreEngine::STATE_COMPLETE !== $result['status'] ) {
+			$error = (string) $result['error'];
+
+			if ( '' === $error ) {
+				$error = __( 'The check ended without a result.', 'backupease' );
+			}
+
+			/* translators: 1: backup ID, 2: what is wrong with the backup */
+			WP_CLI::error( sprintf( __( 'Backup #%1$d cannot be restored: %2$s', 'backupease' ), $backup_id, $error ) );
+		}
+
+		$report = (array) $result['report'];
+
+		if ( ! empty( $report['files'] ) ) {
+			/* translators: 1: number of files */
+			$detail = sprintf( __( 'Checked %1$d files. The archive is readable and complete.', 'backupease' ), (int) $report['files'] );
+		} elseif ( ! empty( $report['partial'] ) ) {
+			/* translators: 1: number of tables */
+			$detail = sprintf( __( 'Checked %1$d database tables. This backup holds part of a database rather than a whole site, so restoring it replaces those tables and leaves the rest of your database alone.', 'backupease' ), (int) ( $report['tables'] ?? 0 ) );
+		} else {
+			/* translators: 1: number of tables, 2: number of settings */
+			$detail = sprintf( __( 'Checked %1$d database tables and %2$d settings. The backup is readable and complete.', 'backupease' ), (int) ( $report['tables'] ?? 0 ), (int) ( $report['options'] ?? 0 ) );
+		}
+
+		/* translators: 1: backup ID, 2: what was checked */
+		WP_CLI::success( sprintf( __( 'Backup #%1$d can be restored. %2$s', 'backupease' ), $backup_id, $detail ) );
+	}
+
+	/**
+	 * Delete backups, their local files and their copies on every storage destination
+	 *
+	 * Does what the Delete button on Recent Backups does (remote copies on Pro
+	 * destinations are only removed while BackupEase Pro is active). Prints one line per
+	 * backup and exits with an error if any could not be deleted. Refuses while a
+	 * backup or a restore is running.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <id>...
+	 * : One or more backup IDs, as shown by `wp backupease list`.
+	 *
+	 * [--yes]
+	 * : Do not ask for confirmation.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease delete 123
+	 *     wp backupease delete 123 456 --yes
+	 *
+	 * @when after_wp_load
+	 */
+	public function delete( $args, $assoc_args ) {
+		$ids = [];
+		foreach ( (array) $args as $arg ) {
+			if ( ! ctype_digit( (string) $arg ) || 0 === (int) $arg ) {
+				WP_CLI::error(
+					sprintf(
+						/* translators: %s: the value that was given */
+						__( '"%s" is not a backup ID. Use the IDs shown by wp backupease list.', 'backupease' ),
+						(string) $arg
+					)
+				);
+			}
+			$ids[] = (int) $arg;
+		}
+		$ids = array_values( array_unique( $ids ) );
+
+		if ( empty( $ids ) ) {
+			WP_CLI::error( __( 'Give at least one backup ID.', 'backupease' ) );
+		}
+
+		WP_CLI::confirm(
+			sprintf(
+				/* translators: %s: comma separated backup IDs */
+				__( 'Delete backup(s) %s from this site and every storage destination?', 'backupease' ),
+				implode( ', ', $ids )
+			),
+			$assoc_args
+		);
+
+		if ( BackupEngine::is_backup_running() ) {
+			WP_CLI::error( __( 'A backup is running. Wait for it to finish before deleting backups.', 'backupease' ) );
+		}
+
+		if ( \BackupEase\Restore\RestoreEngine::is_restore_running() ) {
+			WP_CLI::error( __( 'A restore is running. Wait for it to finish before deleting backups.', 'backupease' ) );
+		}
+
+		$failed = 0;
+		foreach ( $ids as $id ) {
+			$post = get_post( $id );
+
+			if ( ! $post || \BackupEase\BackupHistory::POST_TYPE !== $post->post_type ) {
+				++$failed;
+				WP_CLI::warning(
+					sprintf(
+						/* translators: %d: backup ID */
+						__( 'Backup %d: not found.', 'backupease' ),
+						$id
+					)
+				);
+				continue;
+			}
+
+			if ( \BackupEase\BackupHistory::delete_backup( $id ) ) {
+				\BackupEase\Logger::info( sprintf( 'Backup #%d deleted from all storage locations (WP-CLI)', $id ) );
+				WP_CLI::log(
+					sprintf(
+						/* translators: %d: backup ID */
+						__( 'Backup %d: deleted.', 'backupease' ),
+						$id
+					)
+				);
+			} else {
+				++$failed;
+				WP_CLI::warning(
+					sprintf(
+						/* translators: %d: backup ID */
+						__( 'Backup %d: could not be deleted from every destination. Check the Backup Log.', 'backupease' ),
+						$id
+					)
+				);
+			}
+		}
+
+		if ( $failed > 0 ) {
+			WP_CLI::error(
+				sprintf(
+					/* translators: 1: number of failed backups, 2: number asked for */
+					__( '%1$d of %2$d backups could not be deleted.', 'backupease' ),
+					$failed,
+					count( $ids )
+				)
+			);
+		}
+
+		WP_CLI::success(
+			sprintf(
+				/* translators: %d: number of backups */
+				_n( '%d backup deleted.', '%d backups deleted.', count( $ids ), 'backupease' ),
+				count( $ids )
+			)
+		);
 	}
 
 	/**

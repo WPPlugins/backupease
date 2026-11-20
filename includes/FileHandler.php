@@ -1,6 +1,7 @@
 <?php
 namespace BackupEase;
 
+use BackupEase\Features\Exclusions;
 use WP_Error;
 use WP_Filesystem_Base;
 
@@ -737,6 +738,10 @@ final class FileHandler {
 				continue;
 			}
 			
+			if ( is_link( $item_path ) && is_dir( $item_path ) ) {
+				continue;
+			}
+
 			if ( is_dir( $item_path ) ) {
 				$size += $this->calculate_directory_size( $item_path, $exclusions );
 			} else {
@@ -762,8 +767,17 @@ final class FileHandler {
 	private function is_path_excluded( string $path, array $exclusions ): bool {
 		$relative_path = Paths::relative_to_site_root( $path );
 		
-		$rel = untrailingslashit( $relative_path );
+		$rel  = untrailingslashit( $relative_path );
+		$name = wp_basename( $rel );
 		foreach ( $exclusions as $exclusion ) {
+			$pattern = Exclusions::get_name_pattern( (string) $exclusion );
+			if ( '' !== $pattern ) {
+				if ( '' !== $name && fnmatch( $pattern, $name ) ) {
+					return true;
+				}
+				continue;
+			}
+
 			$exclusion = untrailingslashit( ltrim( $exclusion, '/\\' ) );
 
 			if ( '' === $exclusion ) {
@@ -798,7 +812,13 @@ final class FileHandler {
 		global $wpdb;
 		
 		$excluded_tables = Plugin::get_settings( 'excluded_tables' );
-		
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$other_site_tables = \BackupEase\Backup\DatabaseDumper::other_site_tables( (array) $wpdb->get_col( 'SHOW TABLES' ) );
+		if ( ! empty( $other_site_tables ) ) {
+			$excluded_tables = array_merge( is_array( $excluded_tables ) ? $excluded_tables : [], $other_site_tables );
+		}
+
 		if ( ! empty( $excluded_tables ) && is_array( $excluded_tables ) ) {
 			$placeholders = implode( ',', array_fill( 0, count( $excluded_tables ), '%s' ) );
 			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $placeholders contains only %s format specifiers
@@ -1169,10 +1189,17 @@ final class FileHandler {
 		$directory = trailingslashit( wp_normalize_path( $directory ) );
 
 		$normalised_exclusions = [];
+		$name_patterns         = [];
 		foreach ( $exclusions as $exclusion ) {
 			$exclusion = trim( wp_normalize_path( (string) $exclusion ) );
 
 			if ( '' === $exclusion ) {
+				continue;
+			}
+
+			$pattern = Exclusions::get_name_pattern( $exclusion );
+			if ( '' !== $pattern ) {
+				$name_patterns[] = $pattern;
 				continue;
 			}
 
@@ -1192,10 +1219,16 @@ final class FileHandler {
 
 			$filtered = new \RecursiveCallbackFilterIterator(
 				$dir_iterator,
-				static function ( $current ) use ( $normalised_exclusions ): bool {
+				static function ( $current ) use ( $normalised_exclusions, $name_patterns ): bool {
 					$path = trailingslashit( wp_normalize_path( $current->getPathname() ) );
 					foreach ( $normalised_exclusions as $exclusion ) {
 						if ( 0 === strpos( $path, $exclusion ) ) {
+							return false;
+						}
+					}
+
+					foreach ( $name_patterns as $pattern ) {
+						if ( fnmatch( $pattern, $current->getFilename() ) ) {
 							return false;
 						}
 					}

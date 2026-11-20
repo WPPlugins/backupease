@@ -127,7 +127,8 @@
     left: 8px;
 }
 
-.backupease-admin-page .storage-card-pro {
+.backupease-admin-page .storage-card-pro,
+.backupease-admin-page .storage-card-warn {
     right: auto;
     left: 8px;
 }

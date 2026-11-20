@@ -357,7 +357,7 @@ final class BackupEngine {
 			);
 		} else {
 			$command = sprintf(
-				'cd %s && (%s %s backupease run_background --path=%s --skip-themes --allow-root >> %s 2>&1 &) && echo backupease_bg_launched',
+				'cd %s && ($(command -v setsid || command -v nohup) %s %s backupease run_background --path=%s --skip-themes --allow-root >> %s 2>&1 &) && echo backupease_bg_launched',
 				escapeshellarg( $wp_root ),
 				escapeshellarg( $php_cli ),
 				escapeshellarg( $wpcli_path ),
@@ -1618,6 +1618,37 @@ final class BackupEngine {
 				),
 				'execution (WP-CLI stopped while starting)'
 			);
+		}
+
+		$gone_reason = Backup\WorkerWatch::find_gone_reason( $state, $this->staging_dir . '/wpcli-debug.log' );
+
+		if ( '' !== $gone_reason ) {
+			$fresh = $this->get_state();
+
+			if ( ! is_array( $fresh ) || ! empty( $fresh['failure_recorded'] ) || ! in_array( $fresh['status'] ?? '', self::get_running_statuses(), true ) ) {
+				return $fresh;
+			}
+
+			$state = $fresh;
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			file_put_contents( $this->staging_dir . '/wpcli-debug.log', '[' . wp_date( 'Y-m-d H:i:s' ) . '] BackupEase: ' . $gone_reason . "\n", FILE_APPEND );
+
+			if ( $this->check_if_backup_completed( $state ) ) {
+				$done    = array_merge( [ 'local' ], (array) ( $state['uploads_complete'] ?? [] ), (array) ( $state['failed_destinations'] ?? [] ) );
+				$pending = array_values( array_diff( (array) ( $state['storage_destinations'] ?? [] ), $done ) );
+
+				foreach ( $pending as $slug ) {
+					$state['failed_destinations'][] = $slug;
+					$state[ $slug . '_error' ]      = $gone_reason;
+				}
+
+				Logger::warning( 'Backup recovered after the WP-CLI worker stopped: ' . $gone_reason . ( $pending ? ' | Not uploaded to: ' . implode( ', ', $pending ) : '' ) );
+
+				return $this->finalize_recovered_backup( $state );
+			}
+
+			return $this->fail_backup( $state, $gone_reason, 'execution (WP-CLI background process gone)' );
 		}
 
 		$running_statuses = self::get_running_statuses();

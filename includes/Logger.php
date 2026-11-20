@@ -195,13 +195,18 @@ final class Logger {
 	}
 
 	/**
-	 * Clear the log file contents.
+	 * Clear the log file contents and delete the rotated .bak copy.
 	 *
 	 * @return void
 	 */
 	public function clear_log(): void {
 		if ( file_exists( $this->log_file ) ) {
 			file_put_contents( $this->log_file, '' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		}
+
+		$bak_file = $this->log_file . '.bak';
+		if ( file_exists( $bak_file ) ) {
+			wp_delete_file( $bak_file );
 		}
 	}
 

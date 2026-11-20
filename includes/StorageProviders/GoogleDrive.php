@@ -194,7 +194,7 @@ class GoogleDrive implements StorageInterface {
 		}
 
 		$remote_name = 'backupease-connection-test-' . wp_generate_password( 8, false ) . '.txt';
-		$uploaded    = $this->upload_file( $local_path, $remote_name );
+		$uploaded    = $this->upload_file( $local_path, $remote_name, [ 'skip_make_room' => true ] );
 		$file_handler->delete_file( $local_path );
 
 		if ( is_wp_error( $uploaded ) ) {
@@ -269,7 +269,146 @@ class GoogleDrive implements StorageInterface {
 		$file_size = filesize( $local_file_path );
 		\BackupEase\Logger::info( sprintf( 'GoogleDrive: Uploading %s (%s)', basename( $local_file_path ), size_format( $file_size ) ) );
 
+		if ( empty( $options['skip_make_room'] ) ) {
+			$this->make_room_for_upload( (int) $file_size );
+		}
+
 		return $this->resumable_upload( $local_file_path, $remote_destination, $options );
+	}
+
+	/**
+	 * Free space on the Drive account before an upload when it would not fit.
+	 *
+	 * Retention only ran after a backup finished, so a full account refused the
+	 * upload ("storage quota exceeded") and the backup was lost. If the free space
+	 * is below the file size, delete the oldest surplus backup (per the Google
+	 * Drive retention rule, leaving a slot for the incoming one) and check again.
+	 * An unlimited account (no limit reported) or an unreadable quota is skipped,
+	 * so the upload proceeds as before.
+	 *
+	 * @param int $needed_bytes Size of the file about to be uploaded.
+	 */
+	private function make_room_for_upload( int $needed_bytes ): void {
+		$needed_bytes = (int) ceil( $needed_bytes * 1.01 );
+
+		for ( $i = 0; $i < 20; $i++ ) {
+			$quota = $this->get_storage_quota();
+			if ( is_wp_error( $quota ) || empty( $quota['total'] ) ) {
+				return;
+			}
+
+			$free = (int) $quota['free'];
+			if ( $free >= $needed_bytes ) {
+				return;
+			}
+
+			if ( 0 === $i ) {
+				\BackupEase\Logger::warning(
+					sprintf(
+						'GoogleDrive: only %s free, %s needed; removing the oldest backups (per the retention rule first, then old files with no backup record) before uploading',
+						size_format( max( 0, $free ) ),
+						size_format( $needed_bytes )
+					)
+				);
+			}
+
+			if ( ! \BackupEase\BackupHistory::delete_oldest_for_room( 'googledrive' ) && ! $this->delete_oldest_unrecorded_file() ) {
+				\BackupEase\Logger::warning( 'GoogleDrive: not enough free space and no older backup can be removed' );
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Delete the oldest backup file in the backup folder that no backup record knows.
+	 *
+	 * Retention only sees files a backup record points at. Files from before the
+	 * records existed stay on Drive for ever and fill it. Deliberately narrow:
+	 * - only when Drive retention is on, as "keep 2 or more" or with a days rule,
+	 * - only inside the chosen backup folder, and only names this site creates
+	 *   (database-/files- plus this site's domain slug), so other sites sharing the
+	 *   folder are never touched,
+	 * - only files older than the oldest backup record that points at Drive, and
+	 *   nothing at all when no record does (after a restore, a migration or a
+	 *   reinstall the records are gone and those files may be the only copies),
+	 * - for a days rule, only files older than that many days,
+	 * - never a file younger than a day.
+	 *
+	 * @return bool True if a file was deleted.
+	 */
+	private function delete_oldest_unrecorded_file(): bool {
+		$config = \BackupEase\BackupHistory::get_remote_retention_config( 'googledrive' );
+		if ( empty( $config['enabled'] ) || empty( $this->folder_id ) ) {
+			return false;
+		}
+
+		$policy = $config['policy'] ?? 'count';
+		if ( in_array( $policy, [ 'count', 'both' ], true ) && intval( $config['count'] ?? 0 ) < 2 ) {
+			return false;
+		}
+
+		$oldest_record = \BackupEase\BackupHistory::get_oldest_recorded_remote_time( 'googledrive' );
+		if ( $oldest_record <= 0 ) {
+			return false;
+		}
+
+		$cutoff = min( $oldest_record, time() - DAY_IN_SECONDS );
+		if ( in_array( $policy, [ 'days', 'both' ], true ) ) {
+			$cutoff = min( $cutoff, time() - max( 1, intval( $config['days'] ?? 30 ) ) * DAY_IN_SECONDS );
+		}
+
+		$files      = [];
+		$page_token = '';
+		for ( $page = 0; $page < 10; $page++ ) {
+			$args = [
+				'q'        => "'" . $this->escape_query_value( $this->folder_id ) . "' in parents and trashed=false and (name contains 'database-' or name contains 'files-')",
+				'pageSize' => 100,
+				'fields'   => 'nextPageToken,files(id,name,createdTime)',
+				'orderBy'  => 'createdTime',
+			];
+			if ( '' !== $page_token ) {
+				$args['pageToken'] = $page_token;
+			}
+			$result = $this->api->list_files( $args );
+			if ( is_wp_error( $result ) ) {
+				return false;
+			}
+			$files      = array_merge( $files, $result['files'] ?? [] );
+			$page_token = (string) ( $result['nextPageToken'] ?? '' );
+			if ( '' === $page_token ) {
+				break;
+			}
+		}
+
+		if ( empty( $files ) ) {
+			return false;
+		}
+
+		$recorded = \BackupEase\BackupHistory::get_recorded_remote_file_ids( 'googledrive' );
+		$pattern  = '/^(database|files)-' . preg_quote( \BackupEase\Paths::get_domain_slug(), '/' ) . '-\d{4}(-\d{2}){5}(-[a-z0-9]+)?\.(sql|zip|tar\.gz|tgz|tar\.zst)$/i';
+
+		foreach ( $files as $file ) {
+			$name = (string) ( $file['name'] ?? '' );
+			$id   = (string) ( $file['id'] ?? '' );
+
+			if ( '' === $id || ! preg_match( $pattern, $name ) || in_array( $id, $recorded, true ) ) {
+				continue;
+			}
+
+			$created = strtotime( (string) ( $file['createdTime'] ?? '' ) );
+			if ( ! $created || $created >= $cutoff ) {
+				continue;
+			}
+
+			$deleted = $this->delete_file( $id );
+			if ( true === $deleted || ( is_wp_error( $deleted ) && 'not_found' === $deleted->get_error_code() ) ) {
+				\BackupEase\Logger::info( 'GoogleDrive: removed old backup file with no backup record to free space: ' . $name );
+				return true;
+			}
+
+		}
+
+		return false;
 	}
 
 	/**
@@ -854,6 +993,10 @@ class GoogleDrive implements StorageInterface {
 		$upload_progress = $start_pct + ( $file_pct / 100.0 ) * ( $end_pct - $start_pct );
 
 		if ( $backup_id > 0 ) {
+			if ( Plugin::is_upload_cancelled( $backup_id, 'googledrive' ) ) {
+				return;
+			}
+
 			set_transient( Plugin::upload_progress_key( $backup_id, 'googledrive' ), Msg::attach( [
 				'status'   => 'uploading',
 				'progress' => round( min( 100.0, $upload_progress ), 1 ),

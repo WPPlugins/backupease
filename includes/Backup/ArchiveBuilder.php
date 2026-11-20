@@ -311,6 +311,8 @@ class ArchiveBuilder implements CompressionInterface {
 		$engine      = BackupEngine::get_instance();
 		$proc_status = proc_get_status( $proc );
 		$zip_pid     = (int) ( $proc_status['pid'] ?? 0 );
+
+		$exit_status = $proc_status['running'] ? null : $proc_status;
 		\BackupEase\Logger::info( sprintf( '[ZIP] System zip process started, PID: %s', $zip_pid > 0 ? $zip_pid : 'unknown' ) );
 
 		$engine->record_process_pid( 'zip', $zip_pid, wp_basename( $this->output_file ) );
@@ -360,6 +362,9 @@ class ArchiveBuilder implements CompressionInterface {
 			}
 
 			$status = proc_get_status( $proc );
+			if ( null === $exit_status && ! $status['running'] ) {
+				$exit_status = $status;
+			}
 			$current_time = time();
 
 			$new_output = (string) stream_get_contents( $pipes[1] );
@@ -477,14 +482,35 @@ class ArchiveBuilder implements CompressionInterface {
 			\BackupEase\Logger::info( '[ZIP] Process output (tail): ' . substr( trim( $full_output ), -500 ) );
 		}
 
-		if ( ! file_exists( $this->output_file ) ) {
-			\BackupEase\Logger::error( '[ZIP] Archive file not created, exit code: ' . $exit_code );
+		$status    = $exit_status ?? $status;
+		$exit_note = WorkerWatch::describe_exit( $status );
+
+		if ( ! file_exists( $this->output_file ) || WorkerWatch::is_fatal_zip_exit( $status ) ) {
+			\BackupEase\Logger::error( sprintf( '[ZIP] Archive not finished, exit code: %s, proc_close: %d, %s', $status['exitcode'] ?? 'unknown', $exit_code, '' !== $exit_note ? $exit_note : 'no signal' ) );
+
+			$messages = self::summarize_zip_output( $full_output );
+			$messages = __( 'no output', 'backupease' ) === $messages ? '' : WorkerWatch::strip_paths( $messages );
+
 			return new WP_Error(
 				'system_zip_failed',
-				Msg::t(
-					/* translators: %s: command output */
-					static fn() => __( 'System zip command failed: %s', 'backupease' ),
-					self::summarize_zip_output( $full_output )
+				Msg::join(
+					array_filter(
+						[
+							Msg::t(
+								/* translators: 1: how the process ended, 2: files added, 3: total files */
+								static fn() => __( 'The zip process stopped before the archive was finished (%1$s) after %2$d of %3$d files.', 'backupease' ),
+								'' !== $exit_note ? $exit_note : Msg::t( static fn() => __( 'no archive was written', 'backupease' ) ),
+								$files_added_count,
+								$file_count
+							),
+							WorkerWatch::low_disk_note( dirname( $this->output_file ) ),
+							'' !== $messages ? Msg::t(
+								/* translators: %s: output of the zip command */
+								static fn() => __( 'zip said: %s', 'backupease' ),
+								$messages
+							) : '',
+						]
+					)
 				)
 			);
 		}

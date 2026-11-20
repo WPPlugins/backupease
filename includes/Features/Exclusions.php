@@ -29,7 +29,7 @@ final class Exclusions {
 	 */
 	public static function get_default_exclusions(): array {
 		return [
-			'wp-content/cache',
+			self::content_folder() . '/cache',
 			Paths::relative_to_site_root( Paths::get_base_dir()['basedir'] ),
 		];
 	}
@@ -38,6 +38,38 @@ final class Exclusions {
 	 * Option key for tracking auto-added backup directory exclusions.
 	 */
 	private const AUTO_EXCLUDED_DIRS_OPTION = 'backupease_auto_excluded_dirs';
+
+	/**
+	 * The content folder as the exclusion lists name it: relative to the site root.
+	 *
+	 * "wp-content" on a normal site, the real name (for example "app") where the folder
+	 * was renamed. Taken from WP_CONTENT_DIR and not from the uploads folder, which can be
+	 * moved on its own and sits deeper on a multisite subsite.
+	 *
+	 * @return string Relative path with forward slashes, no leading or trailing slash.
+	 */
+	private static function content_folder(): string {
+		return self::relative_or( WP_CONTENT_DIR, 'wp-content' ); // phpcs:ignore WordPress.PHP.DiscouragedConstants
+	}
+
+	/**
+	 * A path relative to the site root, or the fallback when it is not inside the site root.
+	 *
+	 * @param string $absolute Absolute path.
+	 * @param string $fallback Value to use when the path cannot be made relative.
+	 *
+	 * @return string Relative path with forward slashes, no leading or trailing slash.
+	 */
+	private static function relative_or( string $absolute, string $fallback ): string {
+		$absolute = rtrim( str_replace( '\\', '/', $absolute ), '/' );
+		$relative = Paths::relative_to_site_root( $absolute );
+
+		if ( '' === $relative || ltrim( $absolute, '/' ) === $relative || false !== strpos( $relative, '..' ) ) {
+			return $fallback;
+		}
+
+		return $relative;
+	}
 
 	/**
 	 * Prevents cloning of the singleton instance
@@ -191,7 +223,44 @@ final class Exclusions {
 			return new WP_Error( 'absolute', esc_html__( 'Path must be relative to WordPress root', 'backupease' ) );
 		}
 
+		if ( false !== strpos( $path, '*' ) ) {
+			if ( '' === self::get_name_pattern( $path ) ) {
+				return new WP_Error( 'pattern', esc_html__( 'A name pattern such as *.log cannot contain a folder path or match every file', 'backupease' ) );
+			}
+		}
+
 		return true;
+	}
+
+	/**
+	 * Name pattern of an exclusion entry, or '' when the entry is a path.
+	 *
+	 * An entry containing * is matched against the file or folder name at any depth,
+	 * for example "*.log". A leading "**" folder (as in "** / node_modules" without the
+	 * spaces) only says "at any depth" and is dropped. Every other entry, including a
+	 * single name without *, stays a path relative to the site root, exactly as
+	 * before patterns existed.
+	 *
+	 * @param string $exclusion Exclusion entry as stored.
+	 *
+	 * @return string Pattern for fnmatch() on the base name, or '' for a path entry.
+	 */
+	public static function get_name_pattern( string $exclusion ): string {
+		$exclusion = trim( str_replace( '\\', '/', $exclusion ), '/' );
+
+		if ( false === strpos( $exclusion, '*' ) ) {
+			return '';
+		}
+
+		if ( 0 === strpos( $exclusion, '**/' ) ) {
+			$exclusion = substr( $exclusion, 3 );
+		}
+
+		if ( '' === trim( $exclusion, '*' ) || false !== strpos( $exclusion, '/' ) ) {
+			return '';
+		}
+
+		return $exclusion;
 	}
 
 	/**
@@ -236,6 +305,8 @@ final class Exclusions {
 	 * @return array Array of preset templates
 	 */
 	public function get_presets(): array {
+		$content = self::content_folder();
+
 		return [
 			'minimal' => [
 				'label' => esc_html__( 'Minimal (Cache & Staging Only)', 'backupease' ),
@@ -246,10 +317,10 @@ final class Exclusions {
 				'paths' => array_merge(
 					self::get_default_exclusions(),
 					[
-						'wp-content/debug.log',
-						'wp-content/uploads/wc-logs',
-						'wp-content/et-cache',
-						'wp-content/w3tc-cache',
+						$content . '/debug.log',
+						$content . '/uploads/wc-logs',
+						$content . '/et-cache',
+						$content . '/w3tc-cache',
 					]
 				),
 			],
@@ -258,16 +329,16 @@ final class Exclusions {
 				'paths' => array_merge(
 					self::get_default_exclusions(),
 					[
-						'wp-content/debug.log',
-						'wp-content/uploads/wc-logs',
-						'wp-content/et-cache',
-						'wp-content/w3tc-cache',
-						'wp-content/cache',
-						'wp-content/object-cache.php',
-						'wp-content/advanced-cache.php',
-						'wp-content/uploads/cache',
-						'wp-content/uploads/minify',
-						'wp-content/uploads/wpo-cache',
+						$content . '/debug.log',
+						$content . '/uploads/wc-logs',
+						$content . '/et-cache',
+						$content . '/w3tc-cache',
+						$content . '/cache',
+						$content . '/object-cache.php',
+						$content . '/advanced-cache.php',
+						$content . '/uploads/cache',
+						$content . '/uploads/minify',
+						$content . '/uploads/wpo-cache',
 					]
 				),
 			],
@@ -285,18 +356,19 @@ final class Exclusions {
 	 * @return string[]
 	 */
 	public static function get_suggested_exclusions(): array {
+		$content    = self::content_folder();
 		$candidates = [
-			'wp-content/upgrade',
-			'wp-content/debug.log',
-			'wp-content/et-cache',
-			'wp-content/w3tc-cache',
-			'wp-content/litespeed',
-			'wp-content/wflogs',
-			'wp-content/uploads/wc-logs',
-			'wp-content/uploads/cache',
-			'wp-content/uploads/minify',
-			'wp-content/uploads/wpo-cache',
-			'wp-content/uploads/elementor/css',
+			$content . '/upgrade',
+			$content . '/debug.log',
+			$content . '/et-cache',
+			$content . '/w3tc-cache',
+			$content . '/litespeed',
+			$content . '/wflogs',
+			$content . '/uploads/wc-logs',
+			$content . '/uploads/cache',
+			$content . '/uploads/minify',
+			$content . '/uploads/wpo-cache',
+			$content . '/uploads/elementor/css',
 		];
 
 		/**
@@ -396,6 +468,7 @@ final class Exclusions {
 		$detected           = [];
 		$default_exclusions = self::get_default_exclusions();
 		$content_dir        = Paths::get_content_dir();
+		$content_folder     = self::content_folder();
 		
 		if ( ! is_dir( $content_dir ) || ! is_readable( $content_dir ) ) {
 			return;
@@ -415,7 +488,7 @@ final class Exclusions {
 				continue;
 			}
 			
-			$rel_path = 'wp-content/' . $item;
+			$rel_path = self::relative_or( $content_dir . '/' . $item, $content_folder . '/' . $item );
 			
 			if ( in_array( $rel_path, $default_exclusions, true ) ) {
 				continue;

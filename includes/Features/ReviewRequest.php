@@ -85,7 +85,36 @@ class ReviewRequest {
 			return;
 		}
 
+		if ( ! self::has_complete_backup() ) {
+			return;
+		}
+
 		self::render_notice();
+	}
+
+	/**
+	 * Whether the site has at least one complete backup in its history.
+	 * @return bool
+	 */
+	public static function has_complete_backup(): bool {
+		$ids = get_posts(
+			[
+				'post_type'              => \BackupEase\BackupHistory::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => 1,
+				'fields'                 => 'ids',
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_query'             => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+					[
+						'key'   => '_backupease_status',
+						'value' => 'complete',
+					],
+				],
+			]
+		);
+
+		return ! empty( $ids );
 	}
 
 	/**

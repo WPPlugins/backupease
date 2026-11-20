@@ -585,7 +585,7 @@ class BackupHistory {
 	 *
 	 * @return array { count: int, size: int } Number of files deleted and total bytes freed.
 	 */
-	private static function cleanup_orphaned_files(): array {
+	public static function cleanup_orphaned_files(): array {
 		return self::scan_orphaned_files( true );
 	}
 
@@ -739,6 +739,151 @@ class BackupHistory {
 				$kept_count
 			),
 		];
+	}
+
+	/**
+	 * Retention rule of a remote provider, as cleanup_backups_by_provider() reads it.
+	 *
+	 * @param string $provider Provider slug.
+	 *
+	 * @return array Keys: enabled, policy, count, days.
+	 */
+	public static function get_remote_retention_config( string $provider ): array {
+		$settings = Plugin::get_settings();
+
+		/** This filter is documented in cleanup_backups_by_provider(). */
+		return (array) apply_filters(
+			'backupease_retention_config',
+			[
+				'enabled' => ! empty( $settings[ "retention_{$provider}_enabled" ] ),
+				'policy'  => $settings[ "retention_{$provider}_policy" ] ?? 'count',
+				'count'   => intval( $settings[ "retention_{$provider}_count" ] ?? 5 ),
+				'days'    => intval( $settings[ "retention_{$provider}_days" ] ?? 30 ),
+			],
+			$provider
+		);
+	}
+
+	/**
+	 * Remote file IDs that a backup record points at, for one provider.
+	 *
+	 * @param string $provider Provider slug.
+	 *
+	 * @return string[] File IDs.
+	 */
+	public static function get_recorded_remote_file_ids( string $provider ): array {
+		global $wpdb;
+
+		$keys = [ "_backupease_{$provider}_db_file_id", "_backupease_{$provider}_zip_file_id" ];
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s) AND meta_value <> ''", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$keys[0],
+				$keys[1]
+			)
+		);
+
+		return array_map( 'strval', (array) $ids );
+	}
+
+	/**
+	 * Date of the oldest backup record that points at a file on a remote provider.
+	 *
+	 * @param string $provider Provider slug.
+	 *
+	 * @return int Unix time, or 0 when no record points at a remote file.
+	 */
+	public static function get_oldest_recorded_remote_time( string $provider ): int {
+		$posts = get_posts(
+			[
+				'post_type'      => self::POST_TYPE,
+				'posts_per_page' => -1,
+				'orderby'        => 'date',
+				'order'          => 'ASC',
+				'post_status'    => 'publish',
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				'meta_query'     => [
+					'relation' => 'OR',
+					[ 'key' => "_backupease_{$provider}_db_file_id", 'value' => '', 'compare' => '!=' ],
+					[ 'key' => "_backupease_{$provider}_zip_file_id", 'value' => '', 'compare' => '!=' ],
+				],
+			]
+		);
+
+		foreach ( $posts as $post ) {
+			$locations = get_post_meta( $post->ID, '_backupease_storage_locations', true );
+			if ( is_array( $locations ) && in_array( $provider, $locations, true ) ) {
+				return (int) strtotime( $post->post_date_gmt . ' UTC' );
+			}
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Delete the oldest backup at a remote destination that the retention rule
+	 * would drop once the backup being uploaded is added.
+	 *
+	 * Retention normally runs after a backup finishes, so at a full destination
+	 * the upload failed with "quota exceeded" before the oldest copy was ever
+	 * removed. This frees one slot early, only when the caller found that the
+	 * destination lacks room. Only backups beyond "keep N minus one" are
+	 * candidates (the incoming backup takes the last slot). A days-only rule has
+	 * no slot to free, and a disabled rule frees nothing.
+	 *
+	 * @param string $provider Remote provider slug (never 'local').
+	 *
+	 * @return bool True if a backup was deleted from the provider.
+	 */
+	public static function delete_oldest_for_room( string $provider ): bool {
+		if ( 'local' === $provider ) {
+			return false;
+		}
+
+		$config = self::get_remote_retention_config( $provider );
+
+		if ( empty( $config['enabled'] ) || ! in_array( $config['policy'] ?? 'count', [ 'count', 'both' ], true ) ) {
+			return false;
+		}
+
+		if ( intval( $config['count'] ?? 0 ) < 2 ) {
+			return false;
+		}
+
+		$keep = intval( $config['count'] ) - 1;
+
+		$posts = get_posts(
+			[
+				'post_type'      => self::POST_TYPE,
+				'posts_per_page' => -1,
+				'orderby'        => 'date',
+				'order'          => 'DESC',
+				'post_status'    => 'publish',
+			]
+		);
+
+		$on_provider = [];
+		foreach ( $posts as $post ) {
+			if ( Features\UpdatePrompt::TRIGGER === get_post_meta( $post->ID, '_backupease_trigger', true ) ) {
+				continue;
+			}
+			$locations = get_post_meta( $post->ID, '_backupease_storage_locations', true );
+			$has_ids = get_post_meta( $post->ID, "_backupease_{$provider}_db_file_id", true ) || get_post_meta( $post->ID, "_backupease_{$provider}_zip_file_id", true );
+			if ( $has_ids && is_array( $locations ) && in_array( $provider, $locations, true ) ) {
+				$on_provider[] = $post;
+			}
+		}
+
+		$surplus = array_slice( $on_provider, $keep );
+		if ( empty( $surplus ) ) {
+			return false;
+		}
+
+		$oldest = end( $surplus );
+
+		return true === self::delete_backup_from_provider( (int) $oldest->ID, $provider );
 	}
 
 	/**

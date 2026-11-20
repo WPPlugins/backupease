@@ -66,6 +66,8 @@ final class Features {
 		$this->update_prompt = Features\UpdatePrompt::get_instance();
 
 		$this->update_hold = Features\UpdateHold::get_instance();
+
+		new SiteHealth();
 	}
 
 	/**

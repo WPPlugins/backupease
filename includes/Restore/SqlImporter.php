@@ -1107,6 +1107,9 @@ final class SqlImporter {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( 'UNLOCK TABLES' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query( 'SET FOREIGN_KEY_CHECKS = 0' );
 
 		foreach ( $tables as $table ) {

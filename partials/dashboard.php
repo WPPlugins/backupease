@@ -445,10 +445,19 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									<?php esc_html_e( 'No backups found. Create your first backup from the Manual Backup tab.', 'backupease' ); ?>
                                 </p>
 							<?php } else { ?>
+                                <div class="backupease-bulk-bar" style="margin:0 0 8px;">
+                                    <button type="button" class="button button-secondary button-small backupease-delete-selected" disabled>
+										<?php esc_html_e( 'Delete selected', 'backupease' ); ?>
+                                        <span class="backupease-selected-count"></span>
+                                    </button>
+                                </div>
                                 <div class="pwp-table-wrap" style="overflow-x:auto;">
                                     <table class="pwp-data-table backupease-backups-table">
                                         <thead>
                                         <tr>
+                                            <th class="pwp-check-col" style="width:32px;">
+                                                <input type="checkbox" class="backupease-select-all" aria-label="<?php esc_attr_e( 'Select all backups on this page', 'backupease' ); ?>" />
+                                            </th>
                                             <th class="col-datetime"><?php esc_html_e( 'Date & Time', 'backupease' ); ?></th>
                                             <th class="col-files"><?php esc_html_e( 'Files', 'backupease' ); ?></th>
                                             <th class="col-size"><?php esc_html_e( 'Size', 'backupease' ); ?></th>
@@ -476,6 +485,9 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 											$backupease_has_zip             = $backupease_backup['zip_exists'] || '' !== $backupease_drive_zip_id || '' !== $backupease_remote_zip_provider;
 											?>
                                             <tr>
+                                                <td class="pwp-check-col">
+                                                    <input type="checkbox" class="backupease-select-row" value="<?php echo esc_attr( $backupease_backup['id'] ); ?>" aria-label="<?php esc_attr_e( 'Select this backup', 'backupease' ); ?>" />
+                                                </td>
                                                 <td>
                                                     <div class="cell-datetime">
                                                         <div class="date"><?php echo esc_html( ! empty( $backupease_backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backupease_backup['completed_at'] ) ) : '-' ); ?></div>
@@ -808,29 +820,14 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <div class="storage-card-check"><?php UiIcons::render( 'check' ); ?></div>
                                             <div class="storage-card-icon"><?php echo wp_kses( \BackupEase\Icons::get( 'google-drive' ), Icons::get_allowed_svg_tags() ); ?></div>
                                             <div class="storage-card-label"><?php esc_html_e( 'Google Drive', 'backupease' ); ?></div>
+											<?php if ( ! $backupease_google_drive_connected ) { ?>
+                                            <div class="storage-card-warn" role="img" title="<?php esc_attr_e( 'Not connected', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'Not connected', 'backupease' ); ?>"><?php UiIcons::render( 'unplug' ); ?></div>
+											<?php } ?>
                                             <input type="checkbox" id="backup-storage-googledrive" style="display:none;" <?php disabled( ! $backupease_google_drive_connected ); ?> />
                                         </div>
 										
 										<?php do_action( 'backupease_manual_backup_storage_destinations', $backupease_settings ); ?>
                                     </div>
-									
-									<?php if ( ! $backupease_google_drive_connected ) { ?>
-                                        <div id="manual-gd-inline-setup" class="gd-inline-setup" style="display:none;">
-                                            <div class="pwp-field-group">
-                                                <label for="manual-google-drive-client-id" class="pwp-field-label"><?php esc_html_e( 'OAuth Client ID', 'backupease' ); ?></label>
-                                                <input type="text" id="manual-google-drive-client-id" class="pwp-field-input" value="<?php echo esc_attr( $backupease_settings['google_drive_client_id'] ?? '' ); ?>" placeholder="<?php esc_attr_e( 'Your OAuth Client ID', 'backupease' ); ?>"/>
-                                            </div>
-                                            <div class="pwp-field-group">
-                                                <label for="manual-google-drive-client-secret" class="pwp-field-label"><?php esc_html_e( 'OAuth Client Secret', 'backupease' ); ?></label>
-                                                <input type="password" id="manual-google-drive-client-secret" class="pwp-field-input" value="<?php echo esc_attr( $backupease_settings['google_drive_client_secret'] ?? '' ); ?>" placeholder="GOCSPX-..." autocomplete="new-password" spellcheck="false"/>
-                                            </div>
-                                            <button type="button" id="manual-connect-googledrive-btn" class="pwp-btn pwp-btn-primary">
-												<?php echo wp_kses( \BackupEase\Icons::get( 'google-drive' ), Icons::get_allowed_svg_tags() ); ?>
-												<?php esc_html_e( 'Save & Connect to Google Drive', 'backupease' ); ?>
-                                            </button>
-                                            <p class="field-help"><?php esc_html_e( 'Saving will store credentials in plugin settings, then redirect to Google for authorization.', 'backupease' ); ?></p>
-                                        </div>
-									<?php } ?>
                                 </div>
                             </div>
 
@@ -873,6 +870,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                     <span class="description"><?php esc_html_e( 'Adds the cache, log and temp folders this site has. You can remove any of them.', 'backupease' ); ?></span>
                                                 </p>
                                                 <?php } ?>
+                                                <p class="backupease-suggested-exclusions backupease-pattern-exclusions">
+                                                    <span class="backupease-pattern-row">
+                                                        <input type="text" class="backupease-pattern-input" placeholder="<?php esc_attr_e( '*.log or node_modules', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'File or folder name to exclude', 'backupease' ); ?>" />
+                                                        <button type="button" class="button button-secondary pwp-btn-sm backupease-add-pattern-btn" data-target="#excluded-paths-list" data-error="<?php esc_attr_e( 'Type a name such as *.log or node_modules, without a folder path.', 'backupease' ); ?>"><?php esc_html_e( 'Add', 'backupease' ); ?></button>
+                                                    </span>
+                                                    <span class="description"><?php esc_html_e( 'Skips every file or folder with this name, in any folder. Use * as a wildcard.', 'backupease' ); ?></span>
+                                                </p>
                                                 <div id="excluded-paths-list" class="backupease-excluded-list">
 													<?php
 													// Manual-backup exclusions are per-run, not persisted. The list
@@ -1234,6 +1238,19 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 												<?php } ?>
                                             </select>
                                         </div>
+                                        <div class="pwp-field-group" id="backupease-schedule-day-of-month-row" style="display:none;">
+                                            <label class="pwp-field-label" for="backupease-schedule-day-of-month">
+												<?php esc_html_e( 'Day of Month', 'backupease' ); ?>
+                                            </label>
+                                            <select id="backupease-schedule-day-of-month"
+                                                    name="day_of_month"
+                                                    class="pwp-field-select">
+												<?php for ( $backupease_dom = 1; $backupease_dom <= 28; $backupease_dom++ ) { ?>
+                                                    <option value="<?php echo esc_attr( $backupease_dom ); ?>"><?php echo esc_html( $backupease_dom ); ?></option>
+												<?php } ?>
+                                                <option value="31"><?php esc_html_e( 'Last day', 'backupease' ); ?></option>
+                                            </select>
+                                        </div>
                                         <div class="pwp-field-group">
                                             <label class="pwp-field-label" for="backupease-schedule-time">
 												<?php esc_html_e( 'Time', 'backupease' ); ?>
@@ -1390,6 +1407,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                             <span class="description"><?php esc_html_e( 'Adds the cache, log and temp folders this site has. You can remove any of them.', 'backupease' ); ?></span>
                                                         </p>
                                                         <?php } ?>
+                                                        <p class="backupease-suggested-exclusions backupease-pattern-exclusions">
+                                                            <span class="backupease-pattern-row">
+                                                                <input type="text" class="backupease-pattern-input" placeholder="<?php esc_attr_e( '*.log or node_modules', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'File or folder name to exclude', 'backupease' ); ?>" />
+                                                                <button type="button" class="button button-secondary pwp-btn-sm backupease-add-pattern-btn" data-target="#excluded-paths-list-schedule" data-error="<?php esc_attr_e( 'Type a name such as *.log or node_modules, without a folder path.', 'backupease' ); ?>"><?php esc_html_e( 'Add', 'backupease' ); ?></button>
+                                                            </span>
+                                                            <span class="description"><?php esc_html_e( 'Skips every file or folder with this name, in any folder. Use * as a wildcard.', 'backupease' ); ?></span>
+                                                        </p>
                                                         <div id="excluded-paths-list-schedule" class="backupease-excluded-list">
                                                             <p class="backupease-empty-state"><?php esc_html_e( 'No exclusions configured', 'backupease' ); ?></p>
                                                         </div>
@@ -1487,6 +1511,9 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									$backupease_sched_next_label = __( 'Not scheduled', 'backupease' );
 								}
 								
+								// Result of the newest finished run, from the Backup Log history.
+								$backupease_sched_last = $backupease_scheduler->get_last_run( $backupease_sched_id );
+								
 								// Local retention is this schedule's own rule (or the global one).
 								// Remote copies always follow each destination's rule in
 								// Settings > Retention, so the card only points there.
@@ -1523,8 +1550,14 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									$backupease_cron_fields = sprintf( '%d %d * * %d', $backupease_cron_min, $backupease_cron_hour, $backupease_cron_dow );
 									$backupease_cron_caveat = '';
 								} elseif ( 'monthly' === $backupease_sched_freq ) {
-									$backupease_cron_fields = sprintf( '%d %d 1 * *', $backupease_cron_min, $backupease_cron_hour );
-									$backupease_cron_caveat = __( 'BackupEase runs monthly schedules every 30 days from the last run. The crontab line above approximates that as the 1st of each calendar month.', 'backupease' );
+									if ( isset( $backupease_sched['day_of_month'] ) ) {
+										$backupease_cron_dom    = 31 === (int) $backupease_sched['day_of_month'] ? '28-31' : (int) $backupease_sched['day_of_month'];
+										$backupease_cron_fields = sprintf( '%d %d %s * *', $backupease_cron_min, $backupease_cron_hour, $backupease_cron_dom );
+										$backupease_cron_caveat = 31 === (int) $backupease_sched['day_of_month'] ? __( 'The crontab line above runs on the 28th to the 31st. BackupEase itself runs once, on the last day of each month.', 'backupease' ) : '';
+									} else {
+										$backupease_cron_fields = sprintf( '%d %d 1 * *', $backupease_cron_min, $backupease_cron_hour );
+										$backupease_cron_caveat = __( 'BackupEase runs monthly schedules every 30 days from the last run. The crontab line above approximates that as the 1st of each calendar month.', 'backupease' );
+									}
 								} else {
 									$backupease_cron_fields = sprintf( '%d %d * * *', $backupease_cron_min, $backupease_cron_hour );
 									$backupease_cron_caveat = '';
@@ -1593,6 +1626,49 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 												<?php
 											}
 											?>
+                                            <div class="schedule-meta-item schedule-last-run">
+												<?php UiIcons::render( 'log' ); ?>
+												<?php if ( null === $backupease_sched_last ) { ?>
+													<?php esc_html_e( 'Last: Never', 'backupease' ); ?>
+												<?php } else { ?>
+													<?php
+													printf(
+													/* translators: %s: date and time of the last run */
+														esc_html__( 'Last: %s', 'backupease' ),
+														esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $backupease_sched_last['time'] ) )
+													);
+													// Same status pills and wording as the Backup Log.
+													$backupease_last_tip = '';
+													if ( 'complete' === $backupease_sched_last['status'] && empty( $backupease_sched_last['failed_destinations'] ) ) {
+														$backupease_last_class = 'pwp-pill-success';
+														$backupease_last_label = '&#10003; ' . __( 'Success', 'backupease' );
+													} elseif ( 'complete' === $backupease_sched_last['status'] ) {
+														$backupease_last_class = 'pwp-pill-warn';
+														$backupease_last_label = '&#9888; ' . __( 'Warning', 'backupease' );
+														$backupease_last_tip   = sprintf(
+															/* translators: %s: comma-separated list of storage destinations */
+															__( 'Not saved to: %s', 'backupease' ),
+															implode(
+																', ',
+																array_map(
+																	fn( $slug ) => $backupease_storage_labels[ $slug ] ?? ucfirst( $slug ),
+																	$backupease_sched_last['failed_destinations']
+																)
+															)
+														);
+													} else {
+														$backupease_last_class = 'pwp-pill-fail';
+														$backupease_last_label = '&#10007; ' . __( 'Failed', 'backupease' );
+														$backupease_last_tip   = $backupease_sched_last['error'];
+													}
+													?>
+													<?php if ( '' !== $backupease_last_tip ) { ?>
+                                                    <span class="<?php echo esc_attr( 'pwp-pill ' . $backupease_last_class ); ?>" title="<?php echo esc_attr( $backupease_last_tip ); ?>"><?php echo esc_html( $backupease_last_label ); ?></span>
+													<?php } else { ?>
+                                                    <span class="<?php echo esc_attr( 'pwp-pill ' . $backupease_last_class ); ?>"><?php echo esc_html( $backupease_last_label ); ?></span>
+													<?php } ?>
+												<?php } ?>
+                                            </div>
                                             <div class="schedule-meta-item">
 												<?php UiIcons::render( 'schedule' ); ?>
 												<?php
@@ -2053,6 +2129,16 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 											<?php } ?>
                                         </div>
 
+										<?php if ( current_user_can( 'manage_privacy_options' ) ) { ?>
+                                        <div class="pwp-field-group">
+                                            <div class="pwp-field-label"><?php esc_html_e( 'Privacy Policy', 'backupease' ); ?></div>
+                                            <p class="description"><?php esc_html_e( 'BackupEase adds suggested text about backups to the WordPress Privacy Policy Guide.', 'backupease' ); ?></p>
+                                            <div>
+                                                <a href="<?php echo esc_url( admin_url( 'options-privacy.php?tab=policyguide' ) ); ?>" class="pwp-btn-sm"><?php esc_html_e( 'View suggested text', 'backupease' ); ?></a>
+                                            </div>
+                                        </div>
+										<?php } ?>
+
                                     </div>
                                 </div>
                             </div>
@@ -2409,7 +2495,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 
                                                         <div class="pwp-field-group">
                                                             <div class="pwp-field-label"><?php esc_html_e( 'Client Secret', 'backupease' ); ?></div>
-                                                            <input type="password" name="backupease[google_drive_client_secret]" id="google-drive-client-secret" value="<?php echo esc_attr( $backupease_gd_client_secret_val ); ?>" class="pwp-field-input" placeholder="GOCSPX-..." autocomplete="new-password" spellcheck="false"/>
+                                                            <input type="password" name="backupease[google_drive_client_secret]" id="google-drive-client-secret" value="" class="pwp-field-input" placeholder="<?php echo '' !== $backupease_gd_client_secret_val ? esc_attr__( 'Saved, leave blank to keep it', 'backupease' ) : 'GOCSPX-...'; ?>" data-saved="<?php echo '' !== $backupease_gd_client_secret_val ? '1' : '0'; ?>" autocomplete="new-password" spellcheck="false"/>
                                                         </div>
 
                                                         <div class="pwp-field-group gd-folder-id-group">
@@ -2625,6 +2711,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <div class="pwp-field-label"><?php esc_html_e( 'Notification Email', 'backupease' ); ?></div>
                                             <input type="email" multiple id="schedule-email" name="backupease[schedule_email]" value="<?php echo esc_attr( $backupease_schedule_email ); ?>" class="pwp-field-input"/>
                                             <p class="description"><?php esc_html_e( 'Email address to receive backup notifications. Separate several addresses with commas.', 'backupease' ); ?></p>
+                                            <p>
+                                                <button type="button" class="button" id="send-test-email-btn" data-nonce="<?php echo esc_attr( wp_create_nonce( 'backupease_send_test_email' ) ); ?>"><?php esc_html_e( 'Send test email', 'backupease' ); ?></button>
+                                                <span id="send-test-email-result" class="description" role="status"></span>
+                                            </p>
                                         </div>
 
                                         <div class="pwp-field-group">

@@ -19,10 +19,19 @@ use BackupEase\Icons;
 use BackupEase\Restore\RestorePoints;
 use BackupEase\UiIcons;
 ?>
+<div class="backupease-bulk-bar" style="margin:0 0 8px;">
+	<button type="button" class="button button-secondary button-small backupease-delete-selected" disabled>
+		<?php esc_html_e( 'Delete selected', 'backupease' ); ?>
+		<span class="backupease-selected-count"></span>
+	</button>
+</div>
 <div class="pwp-table-wrap" style="overflow-x:auto;">
 	<table class="backupease-backups-table pwp-data-table">
 		<thead>
 		<tr>
+			<th class="pwp-check-col" style="width:32px;">
+				<input type="checkbox" class="backupease-select-all" aria-label="<?php esc_attr_e( 'Select all backups on this page', 'backupease' ); ?>" />
+			</th>
 			<th><?php esc_html_e( 'Date & Time', 'backupease' ); ?></th>
 			<th><?php esc_html_e( 'Files', 'backupease' ); ?></th>
 			<th><?php esc_html_e( 'Size', 'backupease' ); ?></th>
@@ -52,6 +61,9 @@ use BackupEase\UiIcons;
 			$zip_format   = BackupHistory::archive_format_label( (string) ( $backup['zip_file'] ?? '' ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 			?>
 			<tr>
+				<td class="pwp-check-col">
+					<input type="checkbox" class="backupease-select-row" value="<?php echo esc_attr( $backup['id'] ); ?>" aria-label="<?php esc_attr_e( 'Select this backup', 'backupease' ); ?>" />
+				</td>
 				<td>
 					<div class="cell-datetime">
 						<div class="date"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backup['completed_at'] ) ) : '-' ); ?></div>

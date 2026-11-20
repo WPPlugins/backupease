@@ -101,10 +101,15 @@ final class Scheduler {
 	private function register_hooks(): void {
 		add_filter( 'cron_schedules', [ $this, 'register_schedules' ] );
 
+		add_action( 'wp_ajax_backupease_send_test_email', [ $this, 'ajax_send_test_email' ] );
+
 		add_action( 'admin_init', [ $this, 'remember_overdue_schedules' ] );
 		add_filter( 'pre_unschedule_event', [ $this, 'note_late_event' ], 10, 3 );
 
 		$this->register_cron_callbacks();
+
+		add_action( 'update_option_timezone_string', [ $this, 'reschedule_enabled' ] );
+		add_action( 'update_option_gmt_offset', [ $this, 'reschedule_enabled' ] );
 
 		add_action( 'backupease_scheduled_backup', [ $this, 'handle_legacy_scheduled_backup' ] );
 
@@ -212,7 +217,7 @@ final class Scheduler {
 		$subject = sprintf(
 			/* translators: %s: Site name */
 			esc_html__( '[%s] Backup storage disconnected', 'backupease' ),
-			$site_name
+			wp_specialchars_decode( $site_name, ENT_QUOTES )
 		);
 
 		$when = esc_html( wp_date( get_option( 'date_format' ) ) ) . ' &#183; ' . esc_html( wp_date( get_option( 'time_format' ) ) );
@@ -733,6 +738,63 @@ final class Scheduler {
 	}
 
 	/**
+	 * The newest finished run of a schedule, for its card on the Scheduled Backups tab.
+	 *
+	 * Read from the Backup Log history. A history entry is only written once a run has ended,
+	 * as `complete` or `failed` (a run blocked before it started is recorded as `failed` by
+	 * record_blocked_run()), so a run still going is not shown here until it ends.
+	 *
+	 * Failed records are pruned by BackupHistory::cleanup_failed_records() (the 20 newest are
+	 * kept, for up to 90 days), so once a failure is pruned this falls back to an older run.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return array{time:int,status:string,error:string,failed_destinations:string[]}|null Null when the schedule has no finished run.
+	 */
+	public function get_last_run( string $id ): ?array {
+		$ids = get_posts(
+			[
+				'post_type'              => \BackupEase\BackupHistory::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => 1,
+				'orderby'                => [
+					'date' => 'DESC',
+					'ID'   => 'DESC',
+				],
+				'fields'                 => 'ids',
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_query'             => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+					'relation' => 'AND',
+					[
+						'key'   => '_backupease_schedule_id',
+						'value' => $id,
+					],
+					[
+						'key'     => '_backupease_status',
+						'value'   => [ 'complete', 'failed' ],
+						'compare' => 'IN',
+					],
+				],
+			]
+		);
+
+		if ( empty( $ids ) ) {
+			return null;
+		}
+
+		$post_id = (int) $ids[0];
+		$failed  = get_post_meta( $post_id, '_backupease_failed_destinations', true );
+
+		return [
+			'time'                => (int) get_post_time( 'U', true, $post_id ),
+			'status'              => (string) get_post_meta( $post_id, '_backupease_status', true ),
+			'error'               => (string) get_post_meta( $post_id, '_backupease_error', true ),
+			'failed_destinations' => is_array( $failed ) ? array_values( array_map( 'strval', $failed ) ) : [],
+		];
+	}
+
+	/**
 	 * Run a single schedule by id (cron callback target).
 	 *
 	 * @param string $id Schedule id.
@@ -759,6 +821,12 @@ final class Scheduler {
 				__( 'This schedule is paused. Enable it before running a backup.', 'backupease' )
 			);
 		}
+
+		if ( null !== $this->get_day_of_month( $schedule ) && false === wp_next_scheduled( self::HOOK_PREFIX . $id ) ) {
+			$this->schedule_cron_event( $id, $schedule );
+		}
+
+		$this->align_next_run( $id, $schedule );
 
 		\BackupEase\Logger::info( sprintf( 'Scheduled backup triggered: %s (id %s)', $schedule['name'] ?? $id, $id ) );
 
@@ -963,6 +1031,14 @@ final class Scheduler {
 			$day_of_week = 1;
 		}
 
+		$day_of_month = null;
+		if ( isset( $data['day_of_month'] ) ) {
+			$day_of_month = (int) $data['day_of_month'];
+			if ( 31 !== $day_of_month && ( $day_of_month < 1 || $day_of_month > 28 ) ) {
+				$day_of_month = 1;
+			}
+		}
+
 		$include_db    = ! empty( $data['include_db'] );
 		$include_files = ! empty( $data['include_files'] );
 		if ( ! $include_db && ! $include_files ) {
@@ -1011,7 +1087,7 @@ final class Scheduler {
 		}
 		$excluded_tables = array_values( array_unique( $excluded_tables ) );
 
-		return [
+		$entry = [
 			'id'                     => '',
 			'name'                   => $name,
 			'frequency'              => $frequency,
@@ -1029,6 +1105,12 @@ final class Scheduler {
 			'excluded_tables'        => $excluded_tables,
 			'created_at'             => 0,
 		];
+
+		if ( null !== $day_of_month ) {
+			$entry['day_of_month'] = $day_of_month;
+		}
+
+		return $entry;
 	}
 
 	/**
@@ -1040,13 +1122,99 @@ final class Scheduler {
 	 * @return void
 	 */
 	private function schedule_cron_event( string $id, array $entry ): void {
-		$timestamp = $this->calculate_next_run(
+		$day_of_month = $this->get_day_of_month( $entry );
+		$timestamp    = $this->calculate_next_run(
 			(string) $entry['time'],
 			(string) $entry['frequency'],
-			isset( $entry['day_of_week'] ) ? (int) $entry['day_of_week'] : null
+			isset( $entry['day_of_week'] ) ? (int) $entry['day_of_week'] : null,
+			$day_of_month
 		);
 
+		if ( null !== $day_of_month ) {
+			wp_schedule_single_event( $timestamp, self::HOOK_PREFIX . $id );
+			return;
+		}
+
 		wp_schedule_event( $timestamp, (string) $entry['frequency'], self::HOOK_PREFIX . $id );
+	}
+
+	/**
+	 * Day of the month a monthly schedule runs on, or null when it uses the old 30 day repeat.
+	 *
+	 * Schedules saved before this setting existed have no day_of_month key and keep repeating.
+	 *
+	 * @param array<string,mixed> $entry Schedule data.
+	 *
+	 * @return int|null 1 to 28, or 31 for the last day.
+	 */
+	private function get_day_of_month( array $entry ): ?int {
+		if ( 'monthly' !== ( $entry['frequency'] ?? '' ) || ! isset( $entry['day_of_month'] ) ) {
+			return null;
+		}
+
+		return (int) $entry['day_of_month'];
+	}
+
+	/**
+	 * Move the queued run of a schedule back to its chosen clock time.
+	 *
+	 * Recurring cron events repeat after a fixed number of seconds, so after a daylight
+	 * saving change every run lands an hour off. Only a shift of a few hours is corrected,
+	 * which keeps the date cron already picked (and the 30 day step of monthly).
+	 *
+	 * @param string              $id       Schedule id.
+	 * @param array<string,mixed> $schedule Saved schedule.
+	 *
+	 * @return void
+	 */
+	private function align_next_run( string $id, array $schedule ): void {
+		$hook = self::HOOK_PREFIX . $id;
+		$next = wp_next_scheduled( $hook );
+
+		if ( false === $next || null !== $this->get_day_of_month( $schedule ) || empty( $schedule['enabled'] ) || ! in_array( $schedule['frequency'] ?? '', [ 'daily', 'weekly', 'monthly' ], true ) ) {
+			return;
+		}
+
+		$parts  = explode( ':', (string) ( $schedule['time'] ?? '02:00' ) );
+		$wanted = null;
+
+		foreach ( [ -1, 0, 1 ] as $offset ) {
+			$candidate = new \DateTime( '@' . $next );
+			$candidate->setTimezone( wp_timezone() );
+			$candidate->modify( sprintf( '%+d day', $offset ) );
+			$candidate->setTime( (int) $parts[0], isset( $parts[1] ) ? (int) $parts[1] : 0, 0 );
+			$stamp = $candidate->getTimestamp();
+
+			if ( null === $wanted || abs( $stamp - (int) $next ) < abs( $wanted - (int) $next ) ) {
+				$wanted = $stamp;
+			}
+		}
+
+		if ( $wanted === (int) $next || abs( $wanted - (int) $next ) > 3 * HOUR_IN_SECONDS || $wanted <= time() ) {
+			return;
+		}
+
+		wp_unschedule_event( (int) $next, $hook );
+
+		if ( false === wp_schedule_event( $wanted, (string) $schedule['frequency'], $hook ) ) {
+			wp_schedule_event( (int) $next, (string) $schedule['frequency'], $hook );
+		}
+	}
+
+	/**
+	 * Queue every enabled schedule again at its chosen time, e.g. after a timezone change.
+	 *
+	 * @return void
+	 */
+	public function reschedule_enabled(): void {
+		foreach ( $this->get_all_schedules() as $id => $entry ) {
+			if ( empty( $entry['enabled'] ) ) {
+				continue;
+			}
+
+			wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+			$this->schedule_cron_event( (string) $id, $entry );
+		}
 	}
 
 	/**
@@ -1108,7 +1276,7 @@ final class Scheduler {
 	 *
 	 * @return int Timestamp
 	 */
-	private function calculate_next_run( string $time, string $frequency = 'daily', ?int $day = null ): int {
+	private function calculate_next_run( string $time, string $frequency = 'daily', ?int $day = null, ?int $day_of_month = null ): int {
 		$parts = explode( ':', $time );
 		$hour  = isset( $parts[0] ) ? intval( $parts[0] ) : 2;
 		$min   = isset( $parts[1] ) ? intval( $parts[1] ) : 0;
@@ -1119,7 +1287,13 @@ final class Scheduler {
 		$target = clone $now;
 		$target->setTime( $hour, $min, 0 );
 
-		if ( in_array( $frequency, [ 'weekly', 'monthly' ], true ) && null !== $day ) {
+		if ( 'monthly' === $frequency && null !== $day_of_month ) {
+			$this->set_day_of_month( $target, $day_of_month, $hour, $min );
+			if ( $target <= $now ) {
+				$target->modify( 'first day of next month' );
+				$this->set_day_of_month( $target, $day_of_month, $hour, $min );
+			}
+		} elseif ( in_array( $frequency, [ 'weekly', 'monthly' ], true ) && null !== $day ) {
 			$current_dow = (int) $target->format( 'w' );
 			$diff        = ( $day - $current_dow + 7 ) % 7;
 
@@ -1135,6 +1309,22 @@ final class Scheduler {
 		}
 
 		return $target->getTimestamp();
+	}
+
+	/**
+	 * Move a date to a day of its month at a clock time, stopping at the last day of short months.
+	 *
+	 * @param \DateTime $date         Date to change.
+	 * @param int       $day_of_month 1 to 28, or 31 for the last day.
+	 * @param int       $hour         Hour.
+	 * @param int       $min          Minute.
+	 *
+	 * @return void
+	 */
+	private function set_day_of_month( \DateTime $date, int $day_of_month, int $hour, int $min ): void {
+		$day = min( $day_of_month, (int) $date->format( 't' ) );
+		$date->setDate( (int) $date->format( 'Y' ), (int) $date->format( 'n' ), $day );
+		$date->setTime( $hour, $min, 0 );
 	}
 
 	/**
@@ -1189,7 +1379,7 @@ final class Scheduler {
 		$subject = sprintf(
 			/* translators: %s: Site name */
 			esc_html__( '[%s] Backup Failed', 'backupease' ),
-			$site_name
+			wp_specialchars_decode( $site_name, ENT_QUOTES )
 		);
 
 		$when = esc_html( wp_date( get_option( 'date_format' ) ) ) . ' &#183; ' . esc_html( wp_date( get_option( 'time_format' ) ) );
@@ -1256,6 +1446,67 @@ final class Scheduler {
 	}
 
 	/**
+	 * AJAX: send the normal notification email, marked as a test, to the address in the field.
+	 *
+	 * @return void
+	 */
+	public function ajax_send_test_email(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'backupease_send_test_email' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
+		}
+
+		if ( ! Plugin::can_manage_backups() ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
+		}
+
+		$typed     = isset( $_POST['email'] ) ? sanitize_text_field( wp_unslash( $_POST['email'] ) ) : '';
+		$addresses = [];
+		foreach ( explode( ',', $typed ) as $address ) {
+			$address = trim( $address );
+			if ( '' === $address ) {
+				continue;
+			}
+			if ( ! is_email( $address ) ) {
+				wp_send_json_error(
+					[
+						/* translators: %s: Email address */
+						'message' => sprintf( esc_html__( '%s is not a valid email address.', 'backupease' ), $address ),
+					]
+				);
+			}
+			$addresses[] = $address;
+		}
+
+		if ( empty( $addresses ) ) {
+			$addresses[] = get_option( 'admin_email' );
+		}
+
+		$recipients = implode( ', ', $addresses );
+		$site_name  = get_option( 'blogname' );
+		$subject    = sprintf(
+			/* translators: %s: Site name */
+			esc_html__( '[%s] Backup Notification Test', 'backupease' ),
+			wp_specialchars_decode( $site_name, ENT_QUOTES )
+		);
+		$html_body  = $this->build_html_email( $site_name, [ 'success' => true, 'test' => true ], [] );
+
+		$sent = wp_mail( $recipients, $subject, $html_body, [ 'Content-Type: text/html; charset=UTF-8' ] );
+
+		if ( ! $sent ) {
+			global $phpmailer;
+			$reason = ( isset( $phpmailer ) && is_object( $phpmailer ) && ! empty( $phpmailer->ErrorInfo ) ) ? $phpmailer->ErrorInfo : esc_html__( 'wp_mail() could not send the email.', 'backupease' );
+			wp_send_json_error( [ 'message' => $reason ] );
+		}
+
+		wp_send_json_success(
+			[
+				/* translators: %s: Email address(es) */
+				'message' => sprintf( esc_html__( 'Sent to %s', 'backupease' ), $recipients ),
+			]
+		);
+	}
+
+	/**
 	 * Send email notification about backup result
 	 *
 	 * @param mixed      $result         Backup result (WP_Error or success array)
@@ -1271,7 +1522,7 @@ final class Scheduler {
 			return;
 		}
 
-		if ( ! is_wp_error( $result ) && ! empty( $settings['schedule_notifications_failure_only'] ) ) {
+		if ( ! is_wp_error( $result ) && empty( $result['has_failures'] ) && ! empty( $settings['schedule_notifications_failure_only'] ) ) {
 			return;
 		}
 
@@ -1282,7 +1533,7 @@ final class Scheduler {
 			$subject = sprintf(
 				/* translators: %s: Site name */
 				esc_html__( '[%s] Backup Failed', 'backupease' ),
-				$site_name
+				wp_specialchars_decode( $site_name, ENT_QUOTES )
 			);
 
 			$details = [
@@ -1296,12 +1547,12 @@ final class Scheduler {
 				? sprintf(
 					/* translators: %s: Site name */
 					esc_html__( '[%s] Backup Completed (with upload errors)', 'backupease' ),
-					$site_name
+					wp_specialchars_decode( $site_name, ENT_QUOTES )
 				)
 				: sprintf(
 					/* translators: %s: Site name */
 					esc_html__( '[%s] Backup Completed', 'backupease' ),
-					$site_name
+					wp_specialchars_decode( $site_name, ENT_QUOTES )
 				);
 
 			$details = [ 'success' => true ];
@@ -1351,8 +1602,14 @@ final class Scheduler {
 		$failed_dests     = $details['failed_destinations'] ?? [];
 		$error_message    = $details['error'] ?? '';
 		$admin_url        = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) );
+		$domain           = wp_parse_url( home_url(), PHP_URL_HOST );
+		$domain           = is_string( $domain ) ? $domain : '';
 
-		if ( ! $success ) {
+		if ( ! empty( $details['test'] ) ) {
+			$header_color = '#3b82f6';
+			$status_label = esc_html__( 'Test Email: notifications work', 'backupease' );
+			$status_icon  = '&#10003;';
+		} elseif ( ! $success ) {
 			$header_color = '#ef4444';
 			$status_label = esc_html__( 'Backup Failed', 'backupease' );
 			$status_icon  = '&#10007;';
@@ -1457,7 +1714,7 @@ final class Scheduler {
 
 		$html .= '<tr><td style="background:#1e293b;padding:20px 28px;">';
 		$html .= '<span style="color:#fff;font-size:18px;font-weight:700;">BackupEase</span>';
-		$html .= '<span style="color:#94a3b8;font-size:14px;margin-left:8px;">&middot; ' . esc_html( $site_name ) . '</span>';
+		$html .= '<span style="color:#94a3b8;font-size:14px;margin-left:8px;">&middot; ' . esc_html( $site_name ) . ( '' !== $domain ? ', ' . esc_html( $domain ) : '' ) . '</span>';
 		$html .= '</td></tr>';
 
 		$html .= '<tr><td style="background:' . esc_attr( $header_color ) . ';padding:16px 28px;">';

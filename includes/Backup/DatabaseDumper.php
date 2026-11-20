@@ -32,6 +32,35 @@ class DatabaseDumper {
 	private bool $used_php_fallback = false;
 
 	/**
+	 * Table the row order below was worked out for.
+	 *
+	 * @var string
+	 */
+	private string $order_table = '';
+
+	/**
+	 * Primary key columns of that table, in key order. Empty: the rows are read unordered.
+	 *
+	 * @var array
+	 */
+	private array $order_columns = [];
+
+	/**
+	 * The primary key column when it is a single integer column, so each slice can start
+	 * after the last key read instead of counting rows from the top. Empty otherwise.
+	 *
+	 * @var string
+	 */
+	private string $seek_column = '';
+
+	/**
+	 * Last value of $seek_column written to the dump, null before the first slice.
+	 *
+	 * @var string|null
+	 */
+	private ?string $last_key = null;
+
+	/**
 	 * Included tables (post-exclusion) for the current run, sorted alphabetically
 	 * to match mysqldump's output order for accurate per-table progress mapping.
 	 *
@@ -47,12 +76,26 @@ class DatabaseDumper {
 	private array $working_tables = [];
 
 	/**
+	 * Tables of another WordPress site that shares this database, which are left out.
+	 *
+	 * @var array
+	 */
+	private array $other_site_tables = [];
+
+	/**
 	 * Tables actually excluded this run (configured exclusions ∩ existing tables).
 	 * Surfaced in the live log so users can verify their exclusions took effect.
 	 *
 	 * @var array
 	 */
 	private array $excluded_applied = [];
+
+	/**
+	 * Database views, which never go into a backup.
+	 *
+	 * @var array
+	 */
+	private array $views = [];
 
 	/** @var IoThrottle Holds dump writes to the configured bytes-per-second ceiling */
 	private IoThrottle $throttle;
@@ -172,7 +215,14 @@ class DatabaseDumper {
 		}
 
 		$this->compute_table_lists();
-		$excluded_tables = array_merge( $this->get_excluded_tables(), $this->working_tables );
+		$excluded_tables = array_merge( $this->get_excluded_tables(), $this->working_tables, $this->other_site_tables );
+
+		if ( ! empty( $this->other_site_tables ) && strlen( implode( ',', $excluded_tables ) ) > 6000 ) {
+			return new WP_Error(
+				'exclude_list_too_long',
+				__( 'The list of tables to skip is too long for WP-CLI. Using PHP fallback.', 'backupease' )
+			);
+		}
 
 		$manifest_engine = BackupEngine::get_instance();
 		$manifest_state  = $manifest_engine->get_state();
@@ -182,6 +232,8 @@ class DatabaseDumper {
 			$manifest_state['db_tables_done']     = 0;
 			$manifest_engine->save_state( $manifest_state );
 		}
+
+		$excluded_tables = array_merge( $excluded_tables, $this->views );
 
 		$php_cli = \BackupEase\Plugin::php_cli_for_launch( ! empty( $settings['php_cli_path'] ) ? (string) $settings['php_cli_path'] : '' );
 		if ( empty( $php_cli ) ) {
@@ -1153,11 +1205,40 @@ class DatabaseDumper {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$all = $wpdb->get_col( 'SHOW TABLES' );
+		$all = $wpdb->get_col( 'SHOW FULL TABLES' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- null runs no query, it reads the second column of the SHOW FULL TABLES result above.
+		$types       = $wpdb->get_col( null, 1 );
+		$known_views = $this->views;
+		$this->views = [];
+		foreach ( $all as $index => $name ) {
+			if ( 'VIEW' === ( $types[ $index ] ?? '' ) ) {
+				$this->views[] = $name;
+				if ( ! in_array( $name, $known_views, true ) ) {
+					/* translators: %s: database view name */
+					\BackupEase\Logger::info( sprintf( __( 'View %s is not backed up.', 'backupease' ), $name ) );
+				}
+			}
+		}
+		$all = array_values( array_diff( $all, $this->views ) );
 		sort( $all );
 
 		$this->working_tables = array_values( array_filter( $all, [ SqlImporter::class, 'is_working_table' ] ) );
 		$all                  = array_values( array_diff( $all, $this->working_tables ) );
+
+		$this->other_site_tables = self::other_site_tables( $all );
+		if ( ! empty( $this->other_site_tables ) ) {
+			\BackupEase\Logger::info(
+				sprintf(
+					/* translators: 1: number of tables, 2: table prefixes of the other WordPress sites, 3: table names. */
+					__( 'Skipped %1$d tables of another WordPress site in this database (prefix %2$s): %3$s', 'backupease' ),
+					count( $this->other_site_tables ),
+					implode( ', ', self::other_site_prefixes( $all ) ),
+					implode( ', ', array_slice( $this->other_site_tables, 0, 20 ) ) . ( count( $this->other_site_tables ) > 20 ? ', ...' : '' )
+				)
+			);
+		}
+		$all = array_values( array_diff( $all, $this->other_site_tables ) );
 
 		$excluded = $this->get_excluded_tables();
 		if ( ! empty( $excluded ) ) {
@@ -1167,6 +1248,84 @@ class DatabaseDumper {
 			$this->excluded_applied = [];
 			$this->included_tables  = $all;
 		}
+	}
+
+	/**
+	 * Tables that belong to another WordPress site sharing this database.
+	 *
+	 * A prefix counts as another site when it has its own core tables (options, posts, users
+	 * and postmeta) and does not start with this site's table prefix, so a multisite network's
+	 * own sites are never touched. Tables that are not part of a full WordPress set stay in the
+	 * backup, as before. The filter `backupease_skip_other_site_tables` (default true) lets a
+	 * site opt back in to backing up the whole database.
+	 *
+	 * @param string[] $tables Table names of the database, working tables already removed.
+	 *
+	 * @return string[] The other site's table names.
+	 */
+	public static function other_site_tables( array $tables ): array {
+		global $wpdb;
+
+		$prefixes = self::other_site_prefixes( $tables );
+		if ( empty( $prefixes ) ) {
+			return [];
+		}
+
+		$own_prefix = strtolower( (string) $wpdb->base_prefix );
+
+		$own_tables = array_map( 'strtolower', array_merge( array_values( $wpdb->tables( 'all' ) ), [ $wpdb->users, $wpdb->usermeta ] ) );
+
+		$other = [];
+		foreach ( $tables as $table ) {
+			$lower = strtolower( $table );
+			if ( 0 === strpos( $lower, $own_prefix ) || in_array( $lower, $own_tables, true ) ) {
+				continue;
+			}
+			foreach ( $prefixes as $prefix ) {
+				if ( 0 === strpos( $lower, $prefix ) ) {
+					$other[] = $table;
+					break;
+				}
+			}
+		}
+
+		return $other;
+	}
+
+	/**
+	 * Table prefixes (lower case) of other WordPress sites in this database.
+	 *
+	 * A prefix counts when it ends in an underscore, is at least two characters long, has its
+	 * own options, posts, users and postmeta tables and does not start with this site's prefix.
+	 *
+	 * @param string[] $tables Table names of the database, working tables already removed.
+	 *
+	 * @return string[] Prefixes.
+	 */
+	public static function other_site_prefixes( array $tables ): array {
+		global $wpdb;
+
+		$own_prefix = strtolower( (string) $wpdb->base_prefix );
+		if ( '' === $own_prefix || ! apply_filters( 'backupease_skip_other_site_tables', true ) ) {
+			return [];
+		}
+
+		$names    = array_flip( array_map( 'strtolower', $tables ) );
+		$prefixes = [];
+		foreach ( $names as $table => $unused ) {
+			if ( 0 === strpos( $table, $own_prefix ) || 'options' !== substr( $table, -7 ) ) {
+				continue;
+			}
+			$prefix = substr( $table, 0, -7 );
+			if ( strlen( $prefix ) < 2 || '_' !== substr( $prefix, -1 ) ) {
+				continue;
+			}
+			if ( isset( $names[ $prefix . 'posts' ], $names[ $prefix . 'users' ], $names[ $prefix . 'postmeta' ] ) ) {
+				$prefixes[] = $prefix;
+			}
+		}
+
+		return $prefixes;
 	}
 
 	/**
@@ -1209,6 +1368,7 @@ class DatabaseDumper {
 
 		$this->current_table  = '';
 		$this->current_offset = 0;
+		$this->order_table    = '';
 
 		$header = $this->generate_sql_header();
 		$result = $this->file_handler->write_file( $this->output_file, $header, false );
@@ -1322,15 +1482,7 @@ class DatabaseDumper {
 			}
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT * FROM `' . esc_sql( $table ) . '` LIMIT %d OFFSET %d',
-				$batch_size,
-				$this->current_offset
-			),
-			ARRAY_A
-		);
+		$rows = $this->read_rows( $table, $batch_size );
 
 		if ( '' !== $wpdb->last_error ) {
 			return $this->rows_failed( $table );
@@ -1351,6 +1503,7 @@ class DatabaseDumper {
 		$this->throttle->wait( strlen( $sql ) );
 
 		$this->current_offset += $batch_size;
+		$this->remember_last_key( $rows );
 
 		unset( $rows );
 		unset( $sql );
@@ -1456,15 +1609,7 @@ class DatabaseDumper {
 
 		$batch_size = $this->config['db_batch_size'];
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT * FROM `' . esc_sql( $table ) . '` LIMIT %d OFFSET %d',
-				$batch_size,
-				$this->current_offset
-			),
-			ARRAY_A
-		);
+		$rows = $this->read_rows( $table, $batch_size );
 
 		if ( '' !== $wpdb->last_error ) {
 			return $this->rows_failed( $table );
@@ -1485,11 +1630,142 @@ class DatabaseDumper {
 		$this->throttle->wait( strlen( $sql ) );
 
 		$this->current_offset += $batch_size;
+		$this->remember_last_key( $rows );
 
 		unset( $rows );
 		unset( $sql );
 
 		return [ 'table_complete' => false ];
+	}
+
+	/**
+	 * Read the next slice of a table's rows.
+	 *
+	 * Rows are read in primary key order. With a single integer key the slice starts after
+	 * the last key read, so a row added or deleted while the dump runs cannot shift the
+	 * slices and make a row go missing or be written twice. With any other primary key the
+	 * slice still counts rows from the top: the order is fixed, but a row added or deleted
+	 * before the place reached can still shift the rest. A table without a primary key is
+	 * read as before.
+	 *
+	 * @param string $table      Table name.
+	 * @param int    $batch_size Number of rows to read.
+	 *
+	 * @return array Rows, empty when none are left or the query failed (see $wpdb->last_error).
+	 */
+	private function read_rows( string $table, int $batch_size ): array {
+		global $wpdb;
+
+		if ( $this->order_table !== $table || 0 === $this->current_offset ) {
+			$this->load_table_order( $table );
+		}
+
+		$from  = 'SELECT * FROM `' . esc_sql( $table ) . '`';
+		$order = '';
+
+		if ( ! empty( $this->order_columns ) ) {
+			$order = ' ORDER BY ' . implode( ', ', array_map( [ $this, 'quote_column' ], $this->order_columns ) );
+		}
+
+		$limit = ' LIMIT %d OFFSET %d';
+		$args  = [ $batch_size, $this->current_offset ];
+
+		if ( '' !== $this->seek_column ) {
+			$limit = ' LIMIT %d';
+			$args  = [ $batch_size ];
+
+			if ( null !== $this->last_key ) {
+				$from .= ' WHERE ' . $this->quote_column( $this->seek_column ) . ' > ' . $this->last_key;
+			}
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table and column names are quoted, the key is digits only, the numbers go through prepare().
+		$rows = $wpdb->get_results( $wpdb->prepare( $from . $order . $limit, $args ), ARRAY_A );
+
+		return is_array( $rows ) ? $rows : [];
+	}
+
+	/**
+	 * Work out the row order for a table from its primary key.
+	 *
+	 * @param string $table Table name.
+	 *
+	 * @return void
+	 */
+	private function load_table_order( string $table ): void {
+		global $wpdb;
+
+		$this->order_table   = $table;
+		$this->order_columns = [];
+		$this->seek_column   = '';
+		$this->last_key      = null;
+
+		if ( 0 !== $this->current_offset ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Table name sanitized via esc_sql()
+		$keys = $wpdb->get_results( 'SHOW KEYS FROM `' . esc_sql( $table ) . "` WHERE Key_name = 'PRIMARY'", ARRAY_A );
+
+		if ( empty( $keys ) ) {
+			return;
+		}
+
+		$columns = [];
+		foreach ( $keys as $key ) {
+			$columns[ (int) $key['Seq_in_index'] ] = (string) $key['Column_name'];
+		}
+		ksort( $columns );
+
+		$this->order_columns = array_values( $columns );
+
+		if ( 1 !== count( $this->order_columns ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$type = $wpdb->get_var(
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name sanitized via esc_sql()
+			$wpdb->prepare( 'SHOW COLUMNS FROM `' . esc_sql( $table ) . '` WHERE Field = %s', $this->order_columns[0] ),
+			1
+		);
+
+		if ( 1 === preg_match( '/^(tiny|small|medium|big)?int/i', (string) $type ) ) {
+			$this->seek_column = $this->order_columns[0];
+		}
+	}
+
+	/**
+	 * Keep the key of the last row written, for the next slice to start after.
+	 *
+	 * @param array $rows Rows just written.
+	 *
+	 * @return void
+	 */
+	private function remember_last_key( array $rows ): void {
+		if ( '' === $this->seek_column ) {
+			return;
+		}
+
+		$last = end( $rows );
+		$key  = (string) ( $last[ $this->seek_column ] ?? '' );
+
+		if ( 1 === preg_match( '/^-?\d+$/', $key ) ) {
+			$this->last_key = $key;
+		} else {
+			$this->seek_column = '';
+		}
+	}
+
+	/**
+	 * Quote a column name for use in a query handed to $wpdb->prepare().
+	 *
+	 * @param string $column Column name.
+	 *
+	 * @return string
+	 */
+	private function quote_column( string $column ): string {
+		return '`' . str_replace( [ '`', '%' ], [ '``', '%%' ], $column ) . '`';
 	}
 
 	/**
@@ -1655,6 +1931,10 @@ class DatabaseDumper {
 			'current_offset' => $this->current_offset,
 			'tables'         => $this->tables,
 			'output_file'    => $this->output_file,
+			'order_table'    => $this->order_table,
+			'order_columns'  => $this->order_columns,
+			'seek_column'    => $this->seek_column,
+			'last_key'       => $this->last_key,
 		];
 	}
 
@@ -1670,6 +1950,28 @@ class DatabaseDumper {
 		$this->current_offset = $state['current_offset'] ?? 0;
 		$this->tables         = $state['tables'] ?? [];
 		$this->output_file    = $state['output_file'] ?? '';
+		$this->order_table    = '';
+		$this->order_columns  = [];
+		$this->seek_column    = '';
+		$this->last_key       = null;
+
+		$order_table   = $state['order_table'] ?? '';
+		$order_columns = $state['order_columns'] ?? [];
+		$seek_column   = $state['seek_column'] ?? '';
+		$last_key      = $state['last_key'] ?? null;
+
+		if ( ! is_string( $order_table ) || ! is_string( $seek_column ) || ! is_array( $order_columns ) || array_filter( $order_columns, 'is_string' ) !== $order_columns ) {
+			return;
+		}
+
+		if ( '' !== $seek_column && ( ! is_string( $last_key ) || 1 !== preg_match( '/^-?\d+$/', $last_key ) ) ) {
+			return;
+		}
+
+		$this->order_table   = $order_table;
+		$this->order_columns = array_values( $order_columns );
+		$this->seek_column   = $seek_column;
+		$this->last_key      = '' !== $seek_column ? $last_key : null;
 	}
 
 	/**

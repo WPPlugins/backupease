@@ -2200,7 +2200,25 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 /* Storage card needs-setup state (Google Drive not connected) */
 
 .backupease-admin-page .storage-card.needs-setup {
-    opacity: 0.75;
+    opacity: 0.5;
+    filter: grayscale(1);
+    cursor: not-allowed;
+}
+
+.backupease-admin-page .storage-card-warn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 16px;
+    height: 16px;
+    display: grid;
+    place-items: center;
+    color: var(--be-muted);
+}
+
+.backupease-admin-page .storage-card-warn svg {
+    width: 14px;
+    height: 14px;
 }
 
 .backupease-admin-page .storage-card.needs-setup .storage-card-check {
@@ -2265,21 +2283,7 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 }
 
 
-/* Google Drive inline setup panel */
-
-.backupease-admin-page .gd-inline-setup {
-    margin-top: 14px;
-    padding: 16px;
-    border: 1px dashed var(--be-line-2);
-    border-radius: 10px;
-    background: var(--be-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
-
-/* Field group (Backup Label, GD inline setup) */
+/* Field group (Backup Label) */
 
 .backupease-admin-page .field-label-optional {
     color: var(--be-muted-2);
@@ -2388,6 +2392,25 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     padding: 8px 4px;
 }
 
+/* The Files & Folders panels are as tall as the taller one (the excluded list has
+   the suggestions row). Let the tree and the list fill the whole panel instead of
+   stopping at the 320px cap, so the white area reaches the bottom of both. Scoped
+   to the Files & Folders panes so the Database Tables tab keeps its layout. */
+.backupease-admin-page #exclusions-files-section .backupease-exclusions-browser,
+.backupease-admin-page #exclusions-files-section .backupease-exclusions-list,
+.backupease-admin-page #exclusions-files-section-schedule .backupease-exclusions-browser,
+.backupease-admin-page #exclusions-files-section-schedule .backupease-exclusions-list {
+    height: 400px;
+}
+
+.backupease-admin-page #exclusions-files-section .backupease-file-tree,
+.backupease-admin-page #exclusions-files-section .backupease-excluded-list,
+.backupease-admin-page #exclusions-files-section-schedule .backupease-file-tree,
+.backupease-admin-page #exclusions-files-section-schedule .backupease-excluded-list {
+    max-height: none;
+    min-height: 0;
+}
+
 /* "Add suggested exclusions" row under the list header: padded like the header,
    button on its own line with the hint underneath. */
 .backupease-admin-page .backupease-suggested-exclusions {
@@ -2398,6 +2421,18 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     margin: 0;
     padding: 12px 14px;
     border-bottom: 1px solid var(--be-line);
+}
+
+/* Name pattern row (*.log, node_modules): input and Add button side by side. */
+.backupease-admin-page .backupease-pattern-row {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+}
+
+.backupease-admin-page .backupease-pattern-row .backupease-pattern-input {
+    flex: 1;
+    min-width: 0;
 }
 
 .backupease-admin-page .backupease-suggested-exclusions .description {
