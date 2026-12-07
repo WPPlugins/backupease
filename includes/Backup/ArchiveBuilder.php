@@ -827,6 +827,7 @@ class ArchiveBuilder implements CompressionInterface {
 		$flush_bytes = 67108864;
 		$total_files = count( $this->files_to_add );
 		$memory_limit = $this->get_memory_limit_bytes();
+		$first_file   = $this->files_processed;
 
 		while ( $this->files_processed < $total_files && $files_added < $batch_size ) {
 			if ( microtime( true ) - $start_time >= $max_time ) {
@@ -840,6 +841,19 @@ class ArchiveBuilder implements CompressionInterface {
 					size_format( $memory_usage ),
 					size_format( $memory_limit )
 				) );
+
+				if ( $this->files_processed === $first_file ) {
+					$zip->close();
+					return new WP_Error(
+						'memory_too_low',
+						Msg::t(
+							/* translators: 1: memory in use, 2: PHP memory limit */
+							static fn() => __( 'Not enough PHP memory to add the next file to the archive (%1$s in use, limit %2$s). Ask your host to raise the PHP memory limit.', 'backupease' ),
+							Msg::bytes( (int) $memory_usage ),
+							Msg::bytes( (int) $memory_limit )
+						)
+					);
+				}
 				break;
 			}
 
@@ -1319,28 +1333,12 @@ class ArchiveBuilder implements CompressionInterface {
 	 * @return int Memory limit in bytes
 	 */
 	private function get_memory_limit_bytes(): int {
-		$memory_limit = ini_get( 'memory_limit' );
+		$memory_limit = wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) );
 
-		if ( '-1' === $memory_limit ) {
+		if ( $memory_limit < 1 ) {
 			return PHP_INT_MAX;
 		}
 
-		if ( preg_match( '/^(\d+)(.)$/', $memory_limit, $matches ) ) {
-			$value = (int) $matches[1];
-			$unit  = strtoupper( $matches[2] );
-
-			switch ( $unit ) {
-				case 'G':
-					return $value * 1024 * 1024 * 1024;
-				case 'M':
-					return $value * 1024 * 1024;
-				case 'K':
-					return $value * 1024;
-				default:
-					return $value;
-			}
-		}
-
-		return 128 * 1024 * 1024;
+		return $memory_limit;
 	}
 }

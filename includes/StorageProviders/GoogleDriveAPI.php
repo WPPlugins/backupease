@@ -17,6 +17,7 @@ class GoogleDriveAPI {
 	private const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 	private const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 	private const ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
+	private const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 
 	private string $access_token = '';
 	private string $refresh_token = '';
@@ -64,10 +65,17 @@ class GoogleDriveAPI {
 		$body = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
 
-		if ( isset( $data['error'] ) ) {
+		if ( isset( $data['error'] ) && is_string( $data['error'] ) ) {
 			return new WP_Error(
 				$data['error'],
-				$this->translate_google_error( $data['error'], $data['error_description'] ?? '', 'authorization_code' )
+				$this->translate_google_error( $data['error'], is_string( $data['error_description'] ?? '' ) ? ( $data['error_description'] ?? '' ) : '', 'authorization_code' )
+			);
+		}
+
+		if ( ! is_array( $data ) || empty( $data['access_token'] ) ) {
+			return new WP_Error(
+				'invalid_token_response',
+				Msg::t( static fn() => __( 'Google returned an unexpected response. Please try again in a moment.', 'backupease' ) )
 			);
 		}
 
@@ -122,6 +130,47 @@ class GoogleDriveAPI {
 		$this->access_token = $data['access_token'];
 
 		return $data;
+	}
+
+	/**
+	 * Tell Google to drop a token, so the site no longer shows under the
+	 * account's third-party access.
+	 *
+	 * Revoking the refresh token also ends every access token made from it.
+	 * Google answers 400 invalid_token for a token it no longer knows (already
+	 * revoked, expired or from a deleted OAuth client): the connection is gone
+	 * either way, so that counts as done.
+	 * A token that no longer decrypts (changed site keys) also gets that
+	 * answer, and also counts as done: there is nothing more the site can send.
+	 *
+	 * @param string $token Refresh token, or an access token when there is no refresh token.
+	 *
+	 * @return true|WP_Error True when Google no longer honours the token.
+	 */
+	public function revoke_token( string $token ) {
+		$response = wp_remote_post( self::REVOKE_URL, [
+			'body' => [
+				'token' => $token,
+			],
+			'timeout' => 15,
+		] );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 === $code ) {
+			return true;
+		}
+
+		$data  = json_decode( wp_remote_retrieve_body( $response ), true );
+		$error = is_array( $data ) && isset( $data['error'] ) && is_string( $data['error'] ) ? $data['error'] : '';
+		if ( 400 === $code && 'invalid_token' === $error ) {
+			return true;
+		}
+
+		return new WP_Error( 'revoke_failed', sprintf( 'HTTP %d %s', $code, $error ) );
 	}
 
 	/**

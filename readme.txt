@@ -1,9 +1,9 @@
 === BackupEase - Scheduled Backup, Restore & Site Migration ===
 Contributors: precisionwp
-Tags: google drive, shared hosting, wp-cli, cloud backup, backup
+Tags: google drive, shared hosting, wp-cli cloud backup, backup
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 2.6.0
+Stable tag: 2.7.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -30,7 +30,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Smart Exclusions**: Exclude unnecessary files and folders to save time and space
 - **Real-Time Progress**: Monitor backup progress with detailed status updates
 - **WP-CLI Integration**: Background processing for large sites without timeout issues
-- **Google Drive Backup**: Upload backups to Google Drive with OAuth integration
+- **Google Drive Backup**: Upload backups to Google Drive with OAuth integration. Each finished upload is checked against the size of the backup file
 - **Backup Retention**: Auto-delete old backups by count, age, or both - per storage provider
 - **Encrypted Credentials**: Your Google Drive login details are encrypted, never stored in plain text
 - **Works on Any Host**: No shell access, no configuration - it just works
@@ -58,7 +58,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Preview Before Cleanup**: See exactly which old backups will be removed before it happens.
 - **Delete Several at Once**: Tick backups in Recent Backups and delete them together, from every storage location.
 - **Dashboard Box**: The WordPress Dashboard shows your last backup, where it is stored, and the next scheduled run.
-- **Site Health Check**: Tools > Site Health warns you when no backup has finished in the last 7 days.
+- **Site Health Check**: Tools > Site Health warns you when no backup has finished in the last 7 days, or when WP-Cron is switched off and scheduled backups may not run.
 - **Quick Menu**: Each BackupEase tab has its own link in the admin menu.
 
 = Reliable Scheduling =
@@ -74,7 +74,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Encrypted Credentials**: Your Google Drive connection details are encrypted, never stored in plain text.
 - **Automatic Retention**: Old backups are cleaned up automatically by count, age, or both - set separately for each storage location, so you're never paying for storage you don't need.
 - **Exclude What You Don't Need**: Skip cache and other unnecessary folders to keep backups fast and small.
-- **Exclude by Name**: Skip a file or folder name in every folder, for example *.log or node_modules.
+- **Exclude by Name**: Skip a file or folder name in every folder, for example *.log or node_modules. Letter case does not matter, so *.mp4 also skips CLIP.MP4.
 - **Privacy Policy Text**: Settings > Privacy > Policy Guide gets suggested text about your backups.
 
 = Built for Reliability =
@@ -85,7 +85,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 = For Developers =
 - **WP-CLI Commands**: [Run and manage backups from the command line](https://precisionwp.net/docs/backupease/hooks-filters-in-backupease/#elementor-toc__heading-anchor-7) with `wp backupease`.
 - **Hooks & Filters**: Extend BackupEase with your own storage providers and custom logic.
-- **More WP-CLI Commands**: List, verify and delete backups, and create or change schedules, with `wp backupease list`, `verify`, `delete` and `schedule`.
+- **More WP-CLI Commands**: List, verify, restore and delete backups, and create or change schedules, with `wp backupease list`, `verify`, `restore`, `delete` and `schedule`.
 
 == Installation ==
 
@@ -183,7 +183,7 @@ By default, backups are stored on your server in a folder inside wp-content/uplo
 Yes, you can configure file and folder exclusions in the Settings tab. Common exclusions include cache directories, staging directories, and temporary files. To skip a name in every folder, type it in the box above the exclusion list and click Add, for example *.log or node_modules.
 
 = What happens if a backup fails? =
-If a scheduled backup fails, you'll receive an email notification (if enabled). You can view the error details in the backup history. Failed backups can be retried manually.
+If a scheduled backup fails, BackupEase tries it once more about 30 minutes later, and you'll receive an email notification (if enabled). You can view the error details in the backup history. Failed backups can be retried manually.
 
 = Can I cancel a running backup? =
 Yes, you can cancel a backup in progress using the Cancel button on the progress bar. This will stop the backup process and clean up temporary files.
@@ -202,11 +202,16 @@ Yes. Press Test next to any backup. BackupEase reads the whole database file int
 
 From the command line, `wp backupease verify <id>` (or `--latest`) does the same check. It prints OK or what is wrong, and ends with an error code on a bad backup, so monitoring scripts can use it.
 
+= Can I restore from the command line when wp-admin does not load? =
+Yes, if SSH and WP-CLI work. Run `wp backupease restore <id>` (or `--latest`). Add `--database-only` or `--files-only` to restore part of it. When it finishes, check the site, then run `wp backupease restore --keep`, or `--undo` within 24 hours to put the site back.
+
+A restore that includes the database puts back the backup list from that moment too, so the restored backup and any newer ones no longer show in Recent Backups or `wp backupease list`. Their files stay on disk.
+
 = Can a monthly backup run on a fixed date? =
 Yes. When you pick Monthly for a schedule, choose the day of the month (1 to 28) or Last day. A schedule made before this option keeps running every 30 days until you edit it and pick a day.
 
 = Can I manage backups and schedules from the command line? =
-Yes, with WP-CLI. `wp backupease list` shows your backups, `wp backupease delete <id>` removes one from every storage location, and `wp backupease schedule` lists, creates, changes, pauses and deletes schedules. `wp backupease run` exits with an error when an upload failed.
+Yes, with WP-CLI. `wp backupease list` shows your backups, `wp backupease delete <id>` removes one from every storage location, and `wp backupease schedule` lists, creates, changes, pauses and deletes schedules. `wp backupease run` exits with an error when an upload failed, and stops before it starts when none of its storage destinations can be used.
 
 = Does BackupEase work on WordPress Multisite? =
 Basic compatibility exists.
@@ -273,11 +278,53 @@ Please report security bugs found in the source code of the BackupEase plugin th
 3. Scheduled Backups
 4. Restore
 5. Backup Log
-6. Migration
-7. License
-8. Settings
+6. License
+7. Settings
 
 == Changelog ==
+
+= 2.7.0 =
+
+- Added: Recent Backups list checks every backup file on disk, not only the 20 shown (performance)
+- Added: Log a warning when a backup notification email could not be sent
+- Added: Site Health warns when the uploads folder lists its files on the web
+- Fixed: Fix the Plugin Check findings (6 Dec)
+- Fixed: A database backup can be cut short and still be reported as "Backup completed successfu...
+- Fixed: Site Health shows a red "No successful backup in the last 7 days" for sites that back up monthly
+- Fixed: Google connect no longer crashes when Google sends a bad reply
+- Fixed: Retry a failed scheduled backup once after a short wait
+- Fixed: Google Drive upload is not checked against the local file size
+- Fixed: Restore tab shows raw dates and code names for storage, and hides good backups after failed runs
+- Fixed: Undo data cleanup is scheduled again after the plugin is deactivated and reactivated
+- Fixed: Say so when saved Google Drive keys cannot be unlocked after a move or key change
+- Fixed: Backup emails say which schedule made the backup, or that it was manual, and show its label
+- Fixed: Seen on nt.third-ear.com with BackupEase 2.6.0 (the release that fixed the earlier "Quo...
+- Fixed: Test sFTP connection button is not working, showing "Network error. Please try again." ...
+- Fixed: Built-in database backup writes binary columns as raw text, so they come back damaged
+- Fixed: Wp backupease restore  from the command line, with --keep and --undo
+- Fixed: Local Storage Retention set to 1. OneDrive Retention set to 7. Currently there are 10 b...
+- Fixed: "Manage backup notifications" link in email footer sends to the wrong location
+- Fixed: Schedules stop running after the plugin is turned off and on again
+- Fixed: Exclude by name ignores capital letters, so *.mp4 also skips VIDEO.MP4
+- Fixed: Do not delete a backup while a restore is using it
+- Fixed: Still vulnerable in version 2.6.0: The PHP dumper runs scrub_secrets() on every generat...
+- Fixed: Title: Google Drive auto cleanup cannot free space when Drive holds backup files that h...
+- Fixed: Show why an upload failed in Recent Backups and the failure email
+- Fixed: Warn when WP-Cron is switched off and schedules are on
+- Fixed: Wp backupease schedule: --day-of-month option, and list shows the day for monthly schedules
+- Fixed: WP-CLI database dump uses a snapshot (single-transaction) so the shop is not locked
+- Fixed: Disconnect Google Drive also revokes the token at Google
+- Fixed: Google Drive folder ID: take it from a pasted address, refuse a bad one
+- Fixed: Wp backupease run refuses --database-only with --files-only
+- Fixed: Exact sizes show as 1 MB, not 1024 KB
+- Fixed: Dashboard database size updates after excluded tables change
+- Fixed: Backup Log uses the site's date and time format
+- Fixed: Wp backupease run checks storage destinations before it starts
+- Fixed: Folder tree refuses paths that still contain '..'
+- Fixed: Database backup: skip generated columns so the restore does not fail
+- Fixed: File backup no longer hangs when the PHP memory limit is a plain number
+- Fixed: Built-in database backup: read rows in UTC so TIMESTAMP values are not shifted on restore
+- Fixed: Built-in database backup: split INSERTs at about 1 MB so restore does not fail
 
 = 2.6.0 =
 

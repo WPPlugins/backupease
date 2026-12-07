@@ -102,6 +102,9 @@ class ScheduleCommand {
 	 * default: mon
 	 * ---
 	 *
+	 * [--day-of-month=<day>]
+	 * : For monthly schedules. 1 to 28, or last. Default: 1.
+	 *
 	 * [--database-only]
 	 * : Back up the database only.
 	 *
@@ -145,6 +148,7 @@ class ScheduleCommand {
 	 *
 	 *     wp backupease schedule create --name="Nightly database" --database-only --time=03:30
 	 *     wp backupease schedule create --frequency=weekly --day-of-week=sun --storage=local,googledrive
+	 *     wp backupease schedule create --frequency=monthly --day-of-month=last
 	 *
 	 * @when after_wp_load
 	 */
@@ -196,6 +200,9 @@ class ScheduleCommand {
 	 * [--day-of-week=<day>]
 	 * : 0 to 6 starting at Sunday, or sun to sat.
 	 *
+	 * [--day-of-month=<day>]
+	 * : For monthly schedules. 1 to 28, or last.
+	 *
 	 * [--database-only]
 	 * : Back up the database only.
 	 *
@@ -235,8 +242,8 @@ class ScheduleCommand {
 	 */
 	public function update( $args, $assoc_args ) {
 		$id        = $this->existing_id( $args );
-		$data      = $this->read_input( $assoc_args, false );
 		$scheduler = Scheduler::get_instance();
+		$data      = $this->read_input( $assoc_args, false, (array) $scheduler->get_schedule( $id ) );
 
 		if ( empty( $data ) ) {
 			WP_CLI::error( __( 'Nothing to change. Pass at least one option, for example --time=04:00.', 'backupease' ) );
@@ -411,10 +418,11 @@ class ScheduleCommand {
 	 *
 	 * @param array $assoc_args Options.
 	 * @param bool  $all        True for a new schedule, which also records the defaults.
+	 * @param array $existing   The saved schedule, on an update.
 	 *
 	 * @return array<string,mixed>
 	 */
-	private function read_input( array $assoc_args, bool $all ): array {
+	private function read_input( array $assoc_args, bool $all, array $existing = [] ): array {
 		$data = [];
 
 		if ( isset( $assoc_args['name'] ) ) {
@@ -428,6 +436,16 @@ class ScheduleCommand {
 		}
 		if ( isset( $assoc_args['day-of-week'] ) ) {
 			$data['day_of_week'] = $this->parse_day( (string) $assoc_args['day-of-week'] );
+		}
+
+		$frequency = (string) ( $data['frequency'] ?? $existing['frequency'] ?? 'daily' );
+		if ( isset( $assoc_args['day-of-month'] ) ) {
+			if ( 'monthly' !== $frequency ) {
+				WP_CLI::error( __( '--day-of-month only works on monthly schedules. Add --frequency=monthly.', 'backupease' ) );
+			}
+			$data['day_of_month'] = $this->parse_day_of_month( (string) $assoc_args['day-of-month'] );
+		} elseif ( 'monthly' === $frequency && ! isset( $existing['day_of_month'] ) && ( $all || ( $existing['frequency'] ?? '' ) !== $frequency ) ) {
+			$data['day_of_month'] = 1;
 		}
 
 		$db_only    = ! empty( $assoc_args['database-only'] );
@@ -567,6 +585,27 @@ class ScheduleCommand {
 	}
 
 	/**
+	 * Day of month as 1 to 28, or 31 for last.
+	 *
+	 * @param string $value Option value.
+	 *
+	 * @return int
+	 */
+	private function parse_day_of_month( string $value ): int {
+		$value = strtolower( trim( $value ) );
+
+		if ( 'last' === $value ) {
+			return 31;
+		}
+
+		if ( ! ctype_digit( $value ) || (int) $value < 1 || (int) $value > 28 ) {
+			WP_CLI::error( __( '--day-of-month must be 1 to 28, or last.', 'backupease' ) );
+		}
+
+		return (int) $value;
+	}
+
+	/**
 	 * Split a comma-separated option into trimmed, non-empty values.
 	 *
 	 * @param string $value     Option value.
@@ -605,7 +644,10 @@ class ScheduleCommand {
 		$next  = $scheduler->get_next_run( $id );
 		$freq  = (string) ( $schedule['frequency'] ?? 'daily' );
 
-		$day = in_array( $freq, [ 'weekly', 'monthly' ], true ) ? ( self::DAY_NAMES[ (int) ( $schedule['day_of_week'] ?? 1 ) ] ?? 'mon' ) : '';
+		$day = 'weekly' === $freq ? ( self::DAY_NAMES[ (int) ( $schedule['day_of_week'] ?? 1 ) ] ?? 'mon' ) : '';
+		if ( 'monthly' === $freq && isset( $schedule['day_of_month'] ) ) {
+			$day = 31 === (int) $schedule['day_of_month'] ? 'last' : (string) (int) $schedule['day_of_month'];
+		}
 
 		return [
 			'id'        => $id,

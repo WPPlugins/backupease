@@ -5167,33 +5167,58 @@
 			
 			$button.prop( 'disabled', true ).html( '<span class="dashicons dashicons-update spin"></span> ' + BackupEase.t( 'disconnecting', 'Disconnecting...' ) );
 			
+			// Tell Google to drop the token first. Whatever it answers, the disconnect goes on.
+			let revokeHint = '';
+			
 			$.ajax( {
 				url: BackupEaseAjaxObj.ajaxUrl,
 				type: 'POST',
 				data: {
-					action: 'backupease_save_settings',
-					security: BackupEaseAjaxObj.security.saveSettings,
-					data: 'backupease[google_drive_token]=&backupease[google_drive_refresh]=&backupease[google_drive_account]='
-				},
-				success: function( response ) {
-					if ( response.success ) {
-						BackupEase.showNotice( 'success', BackupEase.t( 'disconnectedGd', 'Disconnected from Google Drive successfully' ) );
-						setTimeout( function() {
-							location.reload();
-						}, 1500 );
-					}
-					else {
-						const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
-						BackupEase.showNotice( 'error', message );
-					}
-				},
-				error: function() {
-					BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
-				},
-				complete: function() {
-					$button.prop( 'disabled', false ).html( originalText );
+					action: 'backupease_revoke_google_drive',
+					security: BackupEaseAjaxObj.security.saveSettings
 				}
-			} );
+			} ).done( function( response ) {
+				if ( response && response.success && response.data && false === response.data.revoked && response.data.message ) {
+					revokeHint = response.data.message;
+				}
+			} ).fail( function() {
+				revokeHint = BackupEase.t( 'revokeFailedGd', 'Disconnected here, but could not tell Google. You can remove access in your Google account.' );
+			} ).always( saveDisconnect );
+			
+			function saveDisconnect() {
+				$.ajax( {
+					url: BackupEaseAjaxObj.ajaxUrl,
+					type: 'POST',
+					data: {
+						action: 'backupease_save_settings',
+						security: BackupEaseAjaxObj.security.saveSettings,
+						data: 'backupease[google_drive_token]=&backupease[google_drive_refresh]=&backupease[google_drive_account]='
+					},
+					success: function( response ) {
+						if ( response.success ) {
+							if ( revokeHint ) {
+								BackupEase.showNotice( 'warning', revokeHint );
+							}
+							else {
+								BackupEase.showNotice( 'success', BackupEase.t( 'disconnectedGd', 'Disconnected from Google Drive successfully' ) );
+							}
+							setTimeout( function() {
+								location.reload();
+							}, revokeHint ? 5000 : 1500 );
+						}
+						else {
+							const message = response.data && response.data.message ? response.data.message : BackupEaseAjaxObj.i18n.unknownError;
+							BackupEase.showNotice( 'error', message );
+						}
+					},
+					error: function() {
+						BackupEase.showNotice( 'error', BackupEaseAjaxObj.i18n.unknownError );
+					},
+					complete: function() {
+						$button.prop( 'disabled', false ).html( originalText );
+					}
+				} );
+			}
 		},
 		
 		/**

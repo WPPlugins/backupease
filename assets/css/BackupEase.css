@@ -532,6 +532,21 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     line-height: 14px;
 }
 
+/* Inline error under the row actions: icon and text share one centre line (LTR and RTL). */
+.backupease-admin-page .backupease-inline-error {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.backupease-admin-page .backupease-inline-error .dashicons {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    font-size: 16px;
+    line-height: 16px;
+}
+
 
 /* ─────────────────────────────────────────────────────
    Dashicons fallback (any remaining dashicons inside the
@@ -1550,6 +1565,14 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 
 .backupease-admin-page .backupease-storage-badge {
     padding-right: 4px;
+}
+
+.backupease-admin-page .backupease-upload-error {
+    flex-basis: 100%;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--pwp-warning);
+    overflow-wrap: anywhere;
 }
 
 .backupease-admin-page .backupease-storage-remove {

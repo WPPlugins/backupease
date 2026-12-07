@@ -509,7 +509,7 @@ final class EmergencySite {
 
 		ob_end_clean();
 
-		ini_set( 'display_errors', '0' ); // phpcs:ignore WordPress.PHP.IniSet.display_errors_Disallowed -- Keeps errors off the page after the config ran.
+		ini_set( 'display_errors', '0' ); // phpcs:ignore WordPress.PHP.IniSet.display_errors_Disallowed, PluginCheck.CodeAnalysis.PHPErrorReporting.IniDirectiveDisplay_errors, Squiz.PHP.DiscouragedFunctions.Discouraged -- Keeps errors off the page after the config ran.
 
 		if ( ! is_string( $table_prefix ) ) {
 			return null;

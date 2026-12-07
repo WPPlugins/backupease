@@ -14,9 +14,9 @@
  * @package BackupEase
  */
 
-// phpcs:disable WordPress.PHP.IniSet.display_errors_Disallowed -- Errors must never be shown to a visitor of this page.
+// phpcs:disable WordPress.PHP.IniSet.display_errors_Disallowed, PluginCheck.CodeAnalysis.PHPErrorReporting.IniDirectiveDisplay_errors, Squiz.PHP.DiscouragedFunctions.Discouraged -- Errors must never be shown to a visitor of this page.
 ini_set( 'display_errors', '0' );
-// phpcs:enable WordPress.PHP.IniSet.display_errors_Disallowed
+// phpcs:enable WordPress.PHP.IniSet.display_errors_Disallowed, PluginCheck.CodeAnalysis.PHPErrorReporting.IniDirectiveDisplay_errors, Squiz.PHP.DiscouragedFunctions.Discouraged
 
 // Opened directly there is no ABSPATH yet: run the page. Loaded from inside WordPress ABSPATH is set, so nothing runs.
 if ( ! defined( 'ABSPATH' ) ) {

@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase - Scheduled Backup, Restore & Site Migration
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.6.0
+ * Version: 2.7.0
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.6.0' );
+define( 'BACKUPEASE_VERSION', '2.7.0' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -73,6 +73,7 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 	// than whenever the language pack turns up. On init rather than plugins_loaded,
 	// because WordPress 6.7 and later warn about a text domain loaded any earlier.
 	add_action( 'init', function() {
+		// phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound -- Loads the translations bundled in /languages, which WordPress does not look for on its own.
 		load_plugin_textdomain( 'backupease', false, dirname( BACKUPEASE_BASENAME ) . '/languages' );
 	} );
 
@@ -87,6 +88,8 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 			new BackupEase\Features\ReviewRequest();
 
 			new BackupEase\PrivacyPolicy();
+
+			add_action( 'wp_ajax_backupease_revoke_google_drive', [ BackupEase\StorageProviders\GoogleDrive::class, 'ajax_revoke' ] );
 		}
 	} );
 	

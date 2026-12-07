@@ -328,7 +328,9 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 								<?php } ?>
                             </div>
 							<?php if ( $backupease_last_backup ) { ?>
-								<?php if ( 'complete' === $backupease_last_backup['status'] ) { ?>
+								<?php if ( 'complete' === $backupease_last_backup['status'] && ! empty( $backupease_last_backup['failed_destinations'] ) ) { ?>
+                                    <div class="card-status-err"><?php esc_html_e( 'Completed with upload errors', 'backupease' ); ?></div>
+								<?php } elseif ( 'complete' === $backupease_last_backup['status'] ) { ?>
                                     <div class="card-status-ok"><?php esc_html_e( 'Completed successfully', 'backupease' ); ?></div>
 								<?php } else { ?>
                                     <div class="card-status-err"><?php esc_html_e( 'Failed', 'backupease' ); ?></div>
@@ -564,6 +566,21 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 															echo '</span>';
 															?>
 														<?php } ?>
+														<?php
+														// Same as partials/recent-backups-table.php: a failed destination and why.
+														$backupease_failed_reasons = \BackupEase\Features\Scheduler::get_failure_reasons( (int) $backupease_backup['id'] );
+														foreach ( array_diff( (array) ( $backupease_backup['failed_destinations'] ?? [] ), $backupease_storage_locations ) as $backupease_failed_location ) {
+															$backupease_failed_label = $backupease_storage_labels[ $backupease_failed_location ] ?? ucfirst( (string) $backupease_failed_location );
+															echo '<span class="pwp-pill pwp-pill-warn backupease-storage-badge backupease-storage-failed">';
+															UiIcons::render( 'x' );
+															/* translators: %s: storage location label (e.g. "FTP") */
+															echo esc_html( sprintf( __( '%s: upload failed', 'backupease' ), $backupease_failed_label ) );
+															echo '</span>';
+															if ( ! empty( $backupease_failed_reasons[ $backupease_failed_location ] ) ) {
+																echo '<div class="backupease-upload-error">' . esc_html( $backupease_failed_reasons[ $backupease_failed_location ] ) . '</div>';
+															}
+														}
+														?>
                                                     </div>
                                                 </td>
                                                 <td class="backupease-backup-actions">
@@ -1154,6 +1171,12 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 				?>
 
                 <div class="backupease-section">
+
+					<?php if ( \BackupEase\SiteHealth::schedules_wait_for_server_cron() ) { ?>
+                        <div class="notice notice-warning inline is-dismissible backupease-server-cron-notice">
+                            <p><?php echo esc_html( \BackupEase\SiteHealth::server_cron_fix() ); ?></p>
+                        </div>
+					<?php } ?>
 
 					<?php if ( ! $backupease_can_create && ! $backupease_is_pro_active ) { ?>
                         <div class="be-pro-upsell" id="backupease-schedule-upsell">
@@ -2217,7 +2240,13 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 									// states are reachable here: Google Drive proves itself with a live
 									// OAuth token, so "saved" (complete but unverified credentials) - the
 									// state that exists for FTP/SFTP/S3 - can never apply.
-									if ( $backupease_gd_connected ) {
+									if ( ! empty( \BackupEase\Plugin::get_unreadable_secret_fields() ) ) {
+										$backupease_gd_status = [
+											'state'       => 'error',
+											'title'       => __( 'Google Drive is not working', 'backupease' ),
+											'description' => __( 'Your Google Drive connection could not be read, probably because the site security keys changed. Enter your Client Secret again below if it is empty, then reconnect.', 'backupease' ),
+										];
+									} elseif ( $backupease_gd_connected ) {
 										// Naming the account is the whole point of the connected banner
 										// on a site whose owner has more than one Google login: without
 										// it the only way to find out which one is holding the backups

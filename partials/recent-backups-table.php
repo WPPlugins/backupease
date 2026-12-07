@@ -140,6 +140,21 @@ use BackupEase\UiIcons;
 							echo '</span>';
 							?>
 						<?php } ?>
+						<?php
+						// A destination that failed in this run is shown with why, so the owner can fix it.
+						$failed_reasons = \BackupEase\Features\Scheduler::get_failure_reasons( (int) $backup['id'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+						foreach ( array_diff( (array) ( $backup['failed_destinations'] ?? [] ), $storage_locations ) as $failed_location ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+							$failed_label = $storage_labels[ $failed_location ] ?? ucfirst( (string) $failed_location ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
+							echo '<span class="pwp-pill pwp-pill-warn backupease-storage-badge backupease-storage-failed">';
+							UiIcons::render( 'x' );
+							/* translators: %s: storage location label (e.g. "FTP") */
+							echo esc_html( sprintf( __( '%s: upload failed', 'backupease' ), $failed_label ) );
+							echo '</span>';
+							if ( ! empty( $failed_reasons[ $failed_location ] ) ) {
+								echo '<div class="backupease-upload-error">' . esc_html( $failed_reasons[ $failed_location ] ) . '</div>';
+							}
+						}
+						?>
 					</div>
 				</td>
 				<td class="backupease-backup-actions">

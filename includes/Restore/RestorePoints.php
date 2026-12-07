@@ -31,34 +31,76 @@ final class RestorePoints {
 	 * @return array[] Restore points, newest first.
 	 */
 	public static function get_all( int $limit = 30 ): array {
-		$points = [];
+		$points      = [];
+		$labels      = Plugin::get_storage_labels();
+		$date_format = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
+		$per_page    = max( $limit, 30 );
 
-		foreach ( BackupHistory::get_recent_backups( $limit ) as $backup ) {
-			if ( 'complete' !== $backup['status'] && '' !== $backup['status'] ) {
-				continue;
+		for ( $page = 1; $page <= 20 && count( $points ) < $limit; $page++ ) {
+			$backups = BackupHistory::get_recent_backups( $per_page, $page );
+
+			foreach ( $backups as $backup ) {
+				if ( 'complete' !== $backup['status'] && '' !== $backup['status'] ) {
+					continue;
+				}
+
+				$has_db  = self::has_copy( $backup, 'db' );
+				$has_zip = self::has_copy( $backup, 'zip' );
+
+				if ( ! $has_db && ! $has_zip ) {
+					continue;
+				}
+
+				$points[] = [
+					'id'         => (int) $backup['id'],
+					'label'      => $backup['label'],
+					'date'       => self::format_date( (string) $backup['completed_at'], $date_format ),
+					'has_db'     => $has_db,
+					'has_zip'    => $has_zip,
+					'is_local'   => $backup['db_exists'] || $backup['zip_exists'],
+					'db_size'    => BackupHistory::format_size( (int) $backup['db_size'] ),
+					'zip_size'   => BackupHistory::format_size( (int) $backup['zip_size'] ),
+					'locations'  => array_map(
+						static function ( $slug ) use ( $labels ): string {
+							return (string) ( $labels[ $slug ] ?? $slug );
+						},
+						$backup['storage_locations']
+					),
+				];
+
+				if ( count( $points ) >= $limit ) {
+					break 2;
+				}
 			}
 
-			$has_db  = self::has_copy( $backup, 'db' );
-			$has_zip = self::has_copy( $backup, 'zip' );
-
-			if ( ! $has_db && ! $has_zip ) {
-				continue;
+			if ( count( $backups ) < $per_page ) {
+				break;
 			}
-
-			$points[] = [
-				'id'         => (int) $backup['id'],
-				'label'      => $backup['label'],
-				'date'       => $backup['completed_at'],
-				'has_db'     => $has_db,
-				'has_zip'    => $has_zip,
-				'is_local'   => $backup['db_exists'] || $backup['zip_exists'],
-				'db_size'    => BackupHistory::format_size( (int) $backup['db_size'] ),
-				'zip_size'   => BackupHistory::format_size( (int) $backup['zip_size'] ),
-				'locations'  => $backup['storage_locations'],
-			];
 		}
 
 		return $points;
+	}
+
+	/**
+	 * Show a stored site-time date in the site's date and time format.
+	 *
+	 * @param string $raw    Stored date such as "2026-11-25 02:03:11".
+	 * @param string $format Date format.
+	 *
+	 * @return string Formatted date, or the raw value when it cannot be read.
+	 */
+	private static function format_date( string $raw, string $format ): string {
+		if ( '' === $raw ) {
+			return $raw;
+		}
+
+		try {
+			$date = new \DateTimeImmutable( $raw, wp_timezone() );
+		} catch ( \Exception $e ) {
+			return $raw;
+		}
+
+		return wp_date( $format, $date->getTimestamp() );
 	}
 
 	/**

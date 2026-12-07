@@ -39,6 +39,60 @@ class GoogleDrive implements StorageInterface {
 	}
 
 	/**
+	 * Take the folder ID out of what was typed in the Folder ID box.
+	 *
+	 * A folder's web address (".../folders/<id>?usp=sharing" or "...open?id=<id>") gives
+	 * the ID in it. Anything else is returned trimmed, so folder_id_error() can judge it.
+	 *
+	 * @param string $value Saved Folder ID setting.
+	 *
+	 * @return string Folder ID, or the trimmed text when it holds no address.
+	 */
+	public static function clean_folder_id( string $value ): string {
+		$value = trim( $value );
+
+		if ( 1 === preg_match( '#(?:/folders/|[?&]id=)([a-zA-Z0-9_-]+)#', $value, $match ) ) {
+			return $match[1];
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Say why a Folder ID setting cannot be used, if it cannot.
+	 *
+	 * Empty means the Drive root and is fine. Before this check an unusable value was
+	 * dropped at upload time and the backup went to the root without a word.
+	 *
+	 * @param string $value Saved Folder ID setting.
+	 *
+	 * @return WP_Error|null WP_Error naming the value when it is not a folder ID, null otherwise.
+	 */
+	public static function folder_id_error( string $value ): ?WP_Error {
+		$folder_id = self::clean_folder_id( $value );
+
+		if ( '' === $folder_id || 1 === preg_match( '/^[a-zA-Z0-9_-]{20,}$/', $folder_id ) ) {
+			return null;
+		}
+
+		if ( 1 === preg_match( '/^0A[a-zA-Z0-9_-]{17}$/', $folder_id ) ) {
+			return new WP_Error(
+				'invalid_folder_id',
+				__( 'The Google Drive Folder ID is a shared drive. BackupEase saves to folders in My Drive: choose a folder there, or leave the Folder ID empty to use the Drive root.', 'backupease' )
+			);
+		}
+
+		return new WP_Error(
+			'invalid_folder_id',
+			sprintf(
+				/* translators: %s: the text saved in the Google Drive Folder ID setting. */
+				__( 'The Google Drive Folder ID %s is not a valid folder ID. In Settings → Storage, paste the folder web address or the last part of it, or leave the Folder ID empty to use the Drive root.', 'backupease' ),
+				$folder_id
+			)
+		);
+	}
+
+	/**
 	 * Authenticate with Google Drive
 	 *
 	 * @param array $credentials Authentication credentials
@@ -60,7 +114,7 @@ class GoogleDrive implements StorageInterface {
 			'refresh_token' => $credentials['refresh_token'] ?? '',
 		] );
 
-		$this->folder_id = $credentials['folder_id'] ?? '';
+		$this->folder_id = self::clean_folder_id( (string) ( $credentials['folder_id'] ?? '' ) );
 
 		$stored_expiry = (int) ( Plugin::get_settings()['google_drive_expires'] ?? 0 );
 
@@ -293,7 +347,16 @@ class GoogleDrive implements StorageInterface {
 
 		for ( $i = 0; $i < 20; $i++ ) {
 			$quota = $this->get_storage_quota();
-			if ( is_wp_error( $quota ) || empty( $quota['total'] ) ) {
+			if ( is_wp_error( $quota ) ) {
+				if ( $i > 0 ) {
+					\BackupEase\Logger::warning( 'GoogleDrive: could not read the free space again while making room, giving up: ' . $quota->get_error_message() );
+				}
+				return;
+			}
+			if ( empty( $quota['total'] ) ) {
+				if ( $i > 0 ) {
+					\BackupEase\Logger::warning( 'GoogleDrive: Google reported no storage limit while making room, giving up' );
+				}
 				return;
 			}
 
@@ -312,8 +375,35 @@ class GoogleDrive implements StorageInterface {
 				);
 			}
 
-			if ( ! \BackupEase\BackupHistory::delete_oldest_for_room( 'googledrive' ) && ! $this->delete_oldest_unrecorded_file() ) {
+			if ( ! \BackupEase\BackupHistory::delete_oldest_for_room( 'googledrive' ) && ! $this->delete_oldest_unrecorded_file( $free, $needed_bytes ) ) {
 				\BackupEase\Logger::warning( 'GoogleDrive: not enough free space and no older backup can be removed' );
+				$this->log_cleanup_failure_details( $quota );
+				return;
+			}
+
+			$this->wait_for_free_space_to_rise( $free );
+		}
+
+		\BackupEase\Logger::warning( 'GoogleDrive: still not enough free space after removing 20 old files, giving up' );
+	}
+
+	/**
+	 * Wait until Google reports more free space than before a delete.
+	 *
+	 * Google's free space number can lag behind a delete. Re-reads up to three times,
+	 * pausing between reads (seconds set by the backupease_googledrive_quota_wait filter).
+	 *
+	 * @param int $previous_free Free bytes before the delete.
+	 */
+	private function wait_for_free_space_to_rise( int $previous_free ): void {
+		$seconds = max( 0, (int) apply_filters( 'backupease_googledrive_quota_wait', 2 ) );
+
+		for ( $attempt = 0; $attempt < 3; $attempt++ ) {
+			if ( $seconds > 0 ) {
+				sleep( $seconds );
+			}
+			$quota = $this->get_storage_quota();
+			if ( ! is_wp_error( $quota ) && (int) $quota['free'] > $previous_free ) {
 				return;
 			}
 		}
@@ -328,15 +418,21 @@ class GoogleDrive implements StorageInterface {
 	 * - only inside the chosen backup folder, and only names this site creates
 	 *   (database-/files- plus this site's domain slug), so other sites sharing the
 	 *   folder are never touched,
-	 * - only files older than the oldest backup record that points at Drive, and
-	 *   nothing at all when no record does (after a restore, a migration or a
-	 *   reinstall the records are gone and those files may be the only copies),
+	 * - nothing at all when no backup record points at Drive (after a restore, a
+	 *   migration or a reinstall the records are gone and those files may be the
+	 *   only copies),
 	 * - for a days rule, only files older than that many days,
 	 * - never a file younger than a day.
 	 *
+	 * - when the bytes needed are given, nothing unless the free space plus all removable
+	 *   files would make enough room.
+	 *
+	 * @param int $free_bytes   Free bytes on Drive now.
+	 * @param int $needed_bytes Bytes the upload needs, 0 to skip the room check.
+	 *
 	 * @return bool True if a file was deleted.
 	 */
-	private function delete_oldest_unrecorded_file(): bool {
+	private function delete_oldest_unrecorded_file( int $free_bytes = 0, int $needed_bytes = 0 ): bool {
 		$config = \BackupEase\BackupHistory::get_remote_retention_config( 'googledrive' );
 		if ( empty( $config['enabled'] ) || empty( $this->folder_id ) ) {
 			return false;
@@ -347,53 +443,40 @@ class GoogleDrive implements StorageInterface {
 			return false;
 		}
 
-		$oldest_record = \BackupEase\BackupHistory::get_oldest_recorded_remote_time( 'googledrive' );
-		if ( $oldest_record <= 0 ) {
+		if ( \BackupEase\BackupHistory::get_oldest_recorded_remote_time( 'googledrive' ) <= 0 ) {
 			return false;
 		}
 
-		$cutoff = min( $oldest_record, time() - DAY_IN_SECONDS );
+		$cutoff = time() - DAY_IN_SECONDS;
 		if ( in_array( $policy, [ 'days', 'both' ], true ) ) {
 			$cutoff = min( $cutoff, time() - max( 1, intval( $config['days'] ?? 30 ) ) * DAY_IN_SECONDS );
 		}
 
-		$files      = [];
-		$page_token = '';
-		for ( $page = 0; $page < 10; $page++ ) {
-			$args = [
-				'q'        => "'" . $this->escape_query_value( $this->folder_id ) . "' in parents and trashed=false and (name contains 'database-' or name contains 'files-')",
-				'pageSize' => 100,
-				'fields'   => 'nextPageToken,files(id,name,createdTime)',
-				'orderBy'  => 'createdTime',
-			];
-			if ( '' !== $page_token ) {
-				$args['pageToken'] = $page_token;
+		$files = $this->get_unrecorded_backup_files();
+
+		if ( $needed_bytes > 0 ) {
+			$removable = max( 0, $free_bytes );
+			foreach ( $files as $file ) {
+				$created = strtotime( (string) ( $file['createdTime'] ?? '' ) );
+				if ( $created && $created < $cutoff ) {
+					$removable += (int) ( $file['size'] ?? 0 );
+				}
 			}
-			$result = $this->api->list_files( $args );
-			if ( is_wp_error( $result ) ) {
+			if ( $removable < $needed_bytes ) {
+				\BackupEase\Logger::warning(
+					sprintf(
+						'GoogleDrive: old backup files with no backup record would free only %s, %s needed; not deleting them',
+						size_format( $removable ),
+						size_format( $needed_bytes )
+					)
+				);
 				return false;
 			}
-			$files      = array_merge( $files, $result['files'] ?? [] );
-			$page_token = (string) ( $result['nextPageToken'] ?? '' );
-			if ( '' === $page_token ) {
-				break;
-			}
 		}
-
-		if ( empty( $files ) ) {
-			return false;
-		}
-
-		$recorded = \BackupEase\BackupHistory::get_recorded_remote_file_ids( 'googledrive' );
-		$pattern  = '/^(database|files)-' . preg_quote( \BackupEase\Paths::get_domain_slug(), '/' ) . '-\d{4}(-\d{2}){5}(-[a-z0-9]+)?\.(sql|zip|tar\.gz|tgz|tar\.zst)$/i';
 
 		foreach ( $files as $file ) {
 			$name = (string) ( $file['name'] ?? '' );
 			$id   = (string) ( $file['id'] ?? '' );
-
-			if ( '' === $id || ! preg_match( $pattern, $name ) || in_array( $id, $recorded, true ) ) {
-				continue;
-			}
 
 			$created = strtotime( (string) ( $file['createdTime'] ?? '' ) );
 			if ( ! $created || $created >= $cutoff ) {
@@ -409,6 +492,94 @@ class GoogleDrive implements StorageInterface {
 		}
 
 		return false;
+	}
+
+	/**
+	 * This site's database and files backups in the backup folder, oldest first.
+	 *
+	 * @param bool $unrecorded_only Leave out the files a backup record points at.
+	 *
+	 * @return array[] File arrays (id, name, size, createdTime), empty on error.
+	 */
+	private function get_backup_folder_files( bool $unrecorded_only ): array {
+		$files      = [];
+		$page_token = '';
+		for ( $page = 0; $page < 10; $page++ ) {
+			$args = [
+				'q'        => "'" . $this->escape_query_value( $this->folder_id ) . "' in parents and trashed=false and (name contains 'database-' or name contains 'files-')",
+				'pageSize' => 100,
+				'fields'   => 'nextPageToken,files(id,name,size,createdTime)',
+				'orderBy'  => 'createdTime',
+			];
+			if ( '' !== $page_token ) {
+				$args['pageToken'] = $page_token;
+			}
+			$result = $this->api->list_files( $args );
+			if ( is_wp_error( $result ) ) {
+				return [];
+			}
+			$files      = array_merge( $files, $result['files'] ?? [] );
+			$page_token = (string) ( $result['nextPageToken'] ?? '' );
+			if ( '' === $page_token ) {
+				break;
+			}
+		}
+
+		$recorded = \BackupEase\BackupHistory::get_recorded_remote_file_ids( 'googledrive' );
+		$pattern  = '/^(database|files)-' . preg_quote( \BackupEase\Paths::get_domain_slug(), '/' ) . '-\d{4}(-\d{2}){5}(-[a-z0-9]+)?\.(sql|zip|tar\.gz|tgz|tar\.zst)$/i';
+
+		$matching = [];
+		foreach ( $files as $file ) {
+			$id = (string) ( $file['id'] ?? '' );
+			if ( '' === $id || ! preg_match( $pattern, (string) ( $file['name'] ?? '' ) ) ) {
+				continue;
+			}
+			if ( $unrecorded_only && in_array( $id, $recorded, true ) ) {
+				continue;
+			}
+			$file['recorded'] = in_array( $id, $recorded, true );
+			$matching[]       = $file;
+		}
+
+		return $matching;
+	}
+
+	/**
+	 * This site's backup files in the backup folder that no backup record knows.
+	 *
+	 * @return array[] File arrays, oldest first.
+	 */
+	private function get_unrecorded_backup_files(): array {
+		return $this->get_backup_folder_files( true );
+	}
+
+	/**
+	 * Log the quota and this site's backup files in the folder, after a failed cleanup.
+	 *
+	 * @param array $quota Quota from get_storage_quota().
+	 *
+	 * @return void
+	 */
+	private function log_cleanup_failure_details( array $quota ): void {
+		\BackupEase\Logger::warning(
+			sprintf(
+				'GoogleDrive: quota %s free of %s',
+				size_format( max( 0, (int) ( $quota['free'] ?? 0 ) ) ),
+				size_format( (int) ( $quota['total'] ?? 0 ) )
+			)
+		);
+
+		foreach ( $this->get_backup_folder_files( false ) as $file ) {
+			\BackupEase\Logger::warning(
+				sprintf(
+					'GoogleDrive: folder holds %s, %s, created %s, %s',
+					(string) ( $file['name'] ?? '' ),
+					size_format( (int) ( $file['size'] ?? 0 ) ),
+					(string) ( $file['createdTime'] ?? '' ),
+					! empty( $file['recorded'] ) ? 'recorded' : 'not recorded'
+				)
+			);
+		}
 	}
 
 	/**
@@ -467,6 +638,12 @@ class GoogleDrive implements StorageInterface {
 			}
 
 			if ( $result['complete'] ) {
+				$size_error = $this->check_uploaded_size( $result['file'] ?? null, $local_file_path );
+
+				if ( null !== $size_error ) {
+					return $size_error;
+				}
+
 				return [
 					'id'         => $result['file']['id'],
 					'name'       => $result['file']['name'],
@@ -496,6 +673,64 @@ class GoogleDrive implements StorageInterface {
 		return new WP_Error(
 			'upload_incomplete',
 			Msg::t( static fn() => __( 'Upload did not complete', 'backupease' ) )
+		);
+	}
+
+	/**
+	 * Compare the size Drive stored with the local file once an upload is complete.
+	 *
+	 * On a mismatch the cut-short file is deleted from Drive, so it is never taken for a good backup.
+	 *
+	 * @param mixed  $file            File resource Drive returned for the finished upload.
+	 * @param string $local_file_path Local file path.
+	 *
+	 * @return WP_Error|null WP_Error when the sizes differ, null when they match or a size is unknown.
+	 */
+	private function check_uploaded_size( $file, string $local_file_path ): ?WP_Error {
+		if ( ! is_array( $file ) || ! isset( $file['size'] ) || ! is_numeric( $file['size'] ) ) {
+			return null;
+		}
+
+		clearstatcache( true, $local_file_path );
+		$local_size = filesize( $local_file_path );
+
+		if ( false === $local_size ) {
+			return null;
+		}
+
+		$remote_size = (int) $file['size'];
+
+		if ( (int) $local_size === $remote_size ) {
+			return null;
+		}
+
+		\BackupEase\Logger::error( sprintf( 'GoogleDrive: %s stored with %d bytes, local file has %d; deleting the incomplete copy', basename( $local_file_path ), $remote_size, $local_size ) );
+
+		$deleted = empty( $file['id'] ) ? true : $this->api->delete_file( (string) $file['id'] );
+
+		if ( is_wp_error( $deleted ) && 'not_found' !== $deleted->get_error_code() ) {
+			\BackupEase\Logger::error( 'GoogleDrive: could not delete the incomplete copy: ' . $deleted->get_error_message() );
+
+			return new WP_Error(
+				'upload_size_mismatch',
+				Msg::t(
+					/* translators: 1: bytes stored on Google Drive, 2: bytes in the backup file, 3: file name. */
+					static fn() => __( 'Google Drive stored %1$s bytes but the backup file has %2$s bytes. The incomplete copy could not be removed: delete %3$s from Google Drive before you retry.', 'backupease' ),
+					$remote_size,
+					(int) $local_size,
+					(string) ( $file['name'] ?? basename( $local_file_path ) )
+				)
+			);
+		}
+
+		return new WP_Error(
+			'upload_size_mismatch',
+			Msg::t(
+				/* translators: 1: bytes stored on Google Drive, 2: bytes in the backup file. */
+				static fn() => __( 'Google Drive stored %1$s bytes but the backup file has %2$s bytes. The upload was incomplete, so it was removed from Google Drive.', 'backupease' ),
+				$remote_size,
+				(int) $local_size
+			)
 		);
 	}
 
@@ -577,6 +812,12 @@ class GoogleDrive implements StorageInterface {
 
 		if ( $result['complete'] ) {
 			$this->delete_upload_session( $session_id );
+
+			$size_error = $this->check_uploaded_size( $result['file'] ?? null, $session['local_file_path'] );
+
+			if ( null !== $size_error ) {
+				return $size_error;
+			}
 
 			return [
 				'complete'   => true,
@@ -766,11 +1007,12 @@ class GoogleDrive implements StorageInterface {
 	 * Used to avoid re-uploading a backup file that already exists on Drive
 	 * when the local in-progress state has been lost (cron retry, manual rerun).
 	 *
-	 * @param string $name Exact remote file name (basename of the local backup file).
+	 * @param string   $name          Exact remote file name (basename of the local backup file).
+	 * @param int|null $expected_size Local file size in bytes. When given, a copy of a different size is deleted and not reused.
 	 *
-	 * @return string|null File ID if a match is found, null otherwise (also null on API error).
+	 * @return string|null File ID if a match is found, null otherwise (also null on API error or a size mismatch).
 	 */
-	public function find_file_by_name( string $name ): ?string {
+	public function find_file_by_name( string $name, ?int $expected_size = null ): ?string {
 		if ( ! $this->is_authenticated() || '' === $name ) {
 			return null;
 		}
@@ -784,7 +1026,7 @@ class GoogleDrive implements StorageInterface {
 		$result = $this->api->list_files( [
 			'q'        => $query,
 			'pageSize' => 1,
-			'fields'   => 'files(id,name)',
+			'fields'   => 'files(id,name,size)',
 			'orderBy'  => 'createdTime desc',
 		] );
 
@@ -792,7 +1034,19 @@ class GoogleDrive implements StorageInterface {
 			return null;
 		}
 
-		return $result['files'][0]['id'] ?? null;
+		$file = $result['files'][0];
+
+		if ( null !== $expected_size && isset( $file['size'] ) && is_numeric( $file['size'] ) && (int) $file['size'] !== $expected_size ) {
+			\BackupEase\Logger::error( sprintf( 'GoogleDrive: existing %s has %d bytes, local file has %d; not reusing it', $name, (int) $file['size'], $expected_size ) );
+
+			if ( ! empty( $file['id'] ) ) {
+				$this->api->delete_file( (string) $file['id'] );
+			}
+
+			return null;
+		}
+
+		return $file['id'] ?? null;
 	}
 
 	/**
@@ -1072,6 +1326,55 @@ class GoogleDrive implements StorageInterface {
 	 */
 	private function delete_upload_session( string $session_id ): void {
 		delete_transient( 'backupease_upload_session_' . $session_id );
+	}
+
+	/**
+	 * AJAX handler: tell Google to drop the saved token before Disconnect clears it.
+	 *
+	 * Called by the Disconnect button just before it blanks the tokens through the
+	 * normal settings save. It never blocks the disconnect: when Google cannot be
+	 * reached it logs a warning and answers revoked = false with a hint, and the
+	 * button carries on.
+	 *
+	 * Google drops the whole grant for this client ID and Google account, so
+	 * another site that reuses the same OAuth client and account loses its
+	 * Drive connection too.
+	 *
+	 * @return void
+	 */
+	public static function ajax_revoke(): void {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['security'] ) ), 'save_settings' ) ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'Error occurred. Refresh the page and try again.', 'backupease' ) ] );
+		}
+
+		if ( ! Plugin::can_manage_backups() ) {
+			wp_send_json_error( [ 'message' => esc_html__( 'You do not have sufficient permissions to perform this action', 'backupease' ) ] );
+		}
+
+		$settings = Plugin::get_settings();
+		$token    = (string) ( $settings['google_drive_refresh'] ?? '' );
+		if ( '' === $token ) {
+			$token = (string) ( $settings['google_drive_token'] ?? '' );
+		}
+
+		if ( '' === $token ) {
+			wp_send_json_success( [ 'revoked' => true ] );
+		}
+
+		$result = ( new GoogleDriveAPI() )->revoke_token( $token );
+
+		if ( is_wp_error( $result ) ) {
+			\BackupEase\Logger::warning( 'Google Drive disconnect: could not revoke access at Google (' . $result->get_error_message() . '). The user can remove it in their Google account.' );
+			wp_send_json_success(
+				[
+					'revoked' => false,
+					'message' => __( 'Disconnected here, but could not tell Google. You can remove access in your Google account.', 'backupease' ),
+				]
+			);
+		}
+
+		\BackupEase\Logger::info( 'Google Drive access revoked at Google' );
+		wp_send_json_success( [ 'revoked' => true ] );
 	}
 
 	/**

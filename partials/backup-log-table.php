@@ -46,8 +46,8 @@ if ( empty( $backups ) ) {
 } else {
 	foreach ( $backups as $backupease_backup ) {
 		$backupease_ts       = ! empty( $backupease_backup['started_at'] ) ? strtotime( $backupease_backup['started_at'] ) : 0;
-		$backupease_date_str = $backupease_ts ? date_i18n( 'M j, Y', $backupease_ts ) : '-';
-		$backupease_time_str = $backupease_ts ? date_i18n( 'g:i a', $backupease_ts ) : '';
+		$backupease_date_str = $backupease_ts ? date_i18n( get_option( 'date_format' ), $backupease_ts ) : '-';
+		$backupease_time_str = $backupease_ts ? date_i18n( get_option( 'time_format' ), $backupease_ts ) : '';
 
 		$backupease_type_label   = $backupease_type_labels[ $backupease_backup['type'] ] ?? esc_html__( 'Full', 'backupease' );
 		$backupease_method_label = ( 'wpcli' === $backupease_backup['method'] ) ? 'WP-CLI' : 'PHP';

@@ -49,6 +49,22 @@ final class Scheduler {
 	private const CONNECTION_ALERTS_OPTION = 'backupease_connection_alerts';
 
 	/**
+	 * Single cron event (arg: schedule id) that tries a failed scheduled run once more.
+	 */
+	public const FAILED_RETRY_HOOK = 'backupease_retry_failed_backup';
+
+	/**
+	 * Wait before the one retry of a failed scheduled run.
+	 */
+	private const FAILED_RETRY_DELAY = 30 * MINUTE_IN_SECONDS;
+
+	/**
+	 * Option holding the id of the schedule whose retry run is going and when it started
+	 * (`[ 'id' => string, 'at' => int ]`), so that run is never retried.
+	 */
+	private const RETRY_RUN_OPTION = 'backupease_schedule_retry';
+
+	/**
 	 * Allowed storage destination slugs in the Free plugin.
 	 *
 	 * @var string[]
@@ -108,14 +124,25 @@ final class Scheduler {
 
 		$this->register_cron_callbacks();
 
+		add_action( 'admin_init', [ $this, 'queue_missing_events' ] );
+
+		if ( wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			add_action( 'init', [ $this, 'queue_missing_events' ] );
+		}
+
 		add_action( 'update_option_timezone_string', [ $this, 'reschedule_enabled' ] );
 		add_action( 'update_option_gmt_offset', [ $this, 'reschedule_enabled' ] );
 
 		add_action( 'backupease_scheduled_backup', [ $this, 'handle_legacy_scheduled_backup' ] );
 
+		add_action( 'backupease_after_backup_complete', [ $this, 'save_failure_reasons' ], 5, 2 );
+		add_action( 'backupease_backup_failed', [ $this, 'save_failure_reasons_on_fail' ], 5, 2 );
+
 		add_action( 'backupease_after_backup_complete', [ $this, 'handle_backup_complete_notification' ], 20, 2 );
 
 		add_action( 'backupease_backup_failed', [ $this, 'handle_backup_failed_notification' ], 20, 2 );
+
+		add_action( self::FAILED_RETRY_HOOK, [ $this, 'run_retry' ] );
 
 		add_action( 'backupease_cleanup_downloads', [ \BackupEase\FileHandler::get_instance(), 'cleanup_download_links' ] );
 
@@ -231,12 +258,7 @@ final class Scheduler {
 			$this->resolve_notification_theme( $admin_email )
 		);
 
-		wp_mail(
-			$admin_email,
-			$subject,
-			$html_body,
-			[ 'Content-Type: text/html; charset=UTF-8' ]
-		);
+		$this->send_html_mail( $admin_email, $subject, $html_body );
 	}
 
 	/**
@@ -454,6 +476,7 @@ final class Scheduler {
 		}
 
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		wp_clear_scheduled_hook( self::FAILED_RETRY_HOOK, [ $id ] );
 
 		unset( $schedules[ $id ] );
 		update_option( self::OPTION_KEY, $schedules );
@@ -908,6 +931,123 @@ final class Scheduler {
 	}
 
 	/**
+	 * Cron callback: run a schedule once more after its run failed.
+	 *
+	 * The schedule id is stored first, so a failure of this run is not retried again.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return void
+	 */
+	public function run_retry( string $id ): void {
+		\BackupEase\Logger::info( sprintf( 'Retrying failed scheduled backup (id %s)', $id ) );
+
+		update_option(
+			self::RETRY_RUN_OPTION,
+			[
+				'id' => $id,
+				'at' => time(),
+			],
+			false
+		);
+
+		if ( is_wp_error( $this->run_schedule( $id ) ) ) {
+			delete_option( self::RETRY_RUN_OPTION );
+		}
+	}
+
+	/**
+	 * Id of the schedule whose retry run is going, or '' when none is.
+	 *
+	 * A mark older than a day is ignored, so a run that died before it could clear the
+	 * mark does not cost the schedule its next retry.
+	 *
+	 * @return string
+	 */
+	private function get_retry_run_id(): string {
+		$mark = get_option( self::RETRY_RUN_OPTION, [] );
+
+		if ( ! is_array( $mark ) || (int) ( $mark['at'] ?? 0 ) < time() - DAY_IN_SECONDS ) {
+			return '';
+		}
+
+		return (string) ( $mark['id'] ?? '' );
+	}
+
+	/**
+	 * Queue one more try of a scheduled run that failed.
+	 *
+	 * Skipped for a retry run, a run settled long after it went quiet (a newer run may be
+	 * going), a schedule that was deleted or paused, and a schedule whose next run comes
+	 * less than one retry delay after the retry would.
+	 *
+	 * @param string $id    Schedule id.
+	 * @param array  $state The failed run's state.
+	 *
+	 * @return bool True when a retry was queued.
+	 */
+	private function queue_retry( string $id, array $state ): bool {
+		if ( $id === $this->get_retry_run_id() ) {
+			delete_option( self::RETRY_RUN_OPTION );
+
+			return false;
+		}
+
+		$quiet = ! empty( $state['last_updated_at'] ) && time() - (int) $state['last_updated_at'] > self::FAILED_RETRY_DELAY;
+
+		$schedule = $this->get_schedule( $id );
+		$at       = time() + self::FAILED_RETRY_DELAY;
+		$next     = wp_next_scheduled( self::HOOK_PREFIX . $id );
+
+		if ( $quiet || null === $schedule || empty( $schedule['enabled'] ) || ( false !== $next && $next <= $at + self::FAILED_RETRY_DELAY ) ) {
+			return false;
+		}
+
+		if ( false === wp_next_scheduled( self::FAILED_RETRY_HOOK, [ $id ] ) && false === wp_schedule_single_event( $at, self::FAILED_RETRY_HOOK, [ $id ] ) ) {
+			return false;
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Scheduled backup %s failed, trying once more in %d minutes', $id, self::FAILED_RETRY_DELAY / MINUTE_IN_SECONDS ) );
+
+		return true;
+	}
+
+	/**
+	 * Record a `wp backupease run --schedule=<id>` that the destination pre-flight blocked.
+	 *
+	 * Gives a schedule started from system cron the same Backup Log row and failure email
+	 * a blocked WP-Cron run gets in run_schedule().
+	 *
+	 * @param string $id                   Schedule id.
+	 * @param array  $storage_destinations Destination slugs the run would have used.
+	 * @param array  $blocked              Blocked slugs mapped to their reason.
+	 *
+	 * @return void
+	 */
+	public function record_blocked_cli_run( string $id, array $storage_destinations, array $blocked ): void {
+		$schedule = $this->get_schedule( $id );
+
+		if ( null === $schedule ) {
+			return;
+		}
+
+		$blocked_message = Msg::join( $blocked );
+
+		\BackupEase\Logger::error(
+			sprintf(
+				'SCHEDULED [%s] backup from WP-CLI FAILED during destination pre-flight: %s | Destinations: %s | Nothing was dumped, archived or uploaded.',
+				$id,
+				$blocked_message,
+				implode( ', ', $storage_destinations )
+			)
+		);
+
+		$this->record_blocked_run( $schedule, $id, $storage_destinations, ! empty( $schedule['include_db'] ), ! empty( $schedule['include_files'] ), $blocked_message );
+
+		$this->send_failure_notification( $blocked_message, 'scheduled', $id );
+	}
+
+	/**
 	 * Record a scheduled run that was blocked before the engine started.
 	 *
 	 * A pre-flight failure happens before BackupEngine writes any state, so the normal
@@ -1218,6 +1358,28 @@ final class Scheduler {
 	}
 
 	/**
+	 * Queue every enabled schedule that has no cron event, for example after the plugin
+	 * was deactivated and activated again. A queued schedule is never moved.
+	 *
+	 * @return void
+	 */
+	public function queue_missing_events(): void {
+		$cron = wp_get_schedules();
+
+		foreach ( $this->get_all_schedules() as $id => $entry ) {
+			if ( empty( $entry['enabled'] ) || false !== wp_next_scheduled( self::HOOK_PREFIX . $id ) ) {
+				continue;
+			}
+
+			if ( null === $this->get_day_of_month( $entry ) && ! isset( $cron[ (string) ( $entry['frequency'] ?? '' ) ] ) ) {
+				continue;
+			}
+
+			$this->schedule_cron_event( (string) $id, $entry );
+		}
+	}
+
+	/**
 	 * Generate a unique schedule id (collision-resistant for plausible schedule counts).
 	 *
 	 * @param array<string,mixed> $existing Currently saved schedules.
@@ -1230,6 +1392,61 @@ final class Scheduler {
 		} while ( isset( $existing[ $id ] ) );
 
 		return $id;
+	}
+
+	/**
+	 * Store why each failed destination failed on the backup record.
+	 *
+	 * The run keeps the reason under "{slug}_error" in its state only, so without this
+	 * Recent Backups and the email could name the destination but not say why.
+	 *
+	 * @param int|false $backup_id The backup history post ID.
+	 * @param array     $state     The final backup state array.
+	 *
+	 * @return void
+	 */
+	public function save_failure_reasons( $backup_id, array $state ): void {
+		if ( empty( $backup_id ) || empty( $state['failed_destinations'] ) ) {
+			return;
+		}
+
+		$reasons = [];
+		foreach ( (array) $state['failed_destinations'] as $slug ) {
+			$slug   = sanitize_key( (string) $slug );
+			$reason = sanitize_text_field( wp_specialchars_decode( (string) ( $state[ $slug . '_error' ] ?? '' ), ENT_QUOTES ) );
+			if ( '' !== $slug && '' !== $reason ) {
+				$reasons[ $slug ] = mb_substr( $reason, 0, 500 );
+			}
+		}
+
+		if ( ! empty( $reasons ) ) {
+			update_post_meta( (int) $backup_id, '_backupease_failed_reasons', $reasons );
+		}
+	}
+
+	/**
+	 * Store the reasons too when every destination failed and the backup was recorded as failed.
+	 *
+	 * @param string $error_message Error message text (unused).
+	 * @param array  $state         The final backup state array.
+	 *
+	 * @return void
+	 */
+	public function save_failure_reasons_on_fail( string $error_message, array $state ): void {
+		$this->save_failure_reasons( (int) ( $state['backup_history_id'] ?? 0 ), $state );
+	}
+
+	/**
+	 * Why each destination of a backup failed, as stored by save_failure_reasons().
+	 *
+	 * @param int $backup_id The backup history post ID.
+	 *
+	 * @return array<string,string> Reason per destination slug, empty when none was stored.
+	 */
+	public static function get_failure_reasons( int $backup_id ): array {
+		$reasons = $backup_id ? get_post_meta( $backup_id, '_backupease_failed_reasons', true ) : [];
+
+		return is_array( $reasons ) ? array_filter( $reasons, 'is_string' ) : [];
 	}
 
 	/**
@@ -1251,6 +1468,16 @@ final class Scheduler {
 			]
 		);
 
+		$done_id = (string) ( $state['schedule_id'] ?? '' );
+
+		if ( '' !== $done_id ) {
+			wp_clear_scheduled_hook( self::FAILED_RETRY_HOOK, [ $done_id ] );
+
+			if ( $done_id === $this->get_retry_run_id() ) {
+				delete_option( self::RETRY_RUN_OPTION );
+			}
+		}
+
 		if ( UpdatePrompt::TRIGGER === ( $state['trigger'] ?? '' ) ) {
 			return;
 		}
@@ -1266,7 +1493,13 @@ final class Scheduler {
 			];
 		}
 
-		$this->send_notification( $result, $cleanup_result, $backup_id );
+		$this->send_notification(
+			$result,
+			$cleanup_result,
+			$backup_id,
+			(string) ( $state['trigger'] ?? 'manual' ),
+			(string) ( $state['schedule_id'] ?? '' )
+		);
 	}
 
 	/**
@@ -1344,11 +1577,20 @@ final class Scheduler {
 			return;
 		}
 
-		$this->send_failure_notification(
-			$error_message,
-			(string) ( $state['trigger'] ?? 'manual' ),
-			(string) ( $state['schedule_id'] ?? '' )
-		);
+		$plain_error = sanitize_text_field( wp_specialchars_decode( $error_message, ENT_QUOTES ) );
+		foreach ( (array) ( $state['failed_destinations'] ?? [] ) as $slug ) {
+			$reason = sanitize_text_field( wp_specialchars_decode( (string) ( $state[ $slug . '_error' ] ?? '' ), ENT_QUOTES ) );
+			if ( '' !== $reason && false === strpos( $plain_error, $reason ) ) {
+				$error_message .= ' ' . $this->get_storage_label( (string) $slug ) . ': ' . mb_substr( $reason, 0, 200 );
+			}
+		}
+
+		$trigger     = (string) ( $state['trigger'] ?? 'manual' );
+		$schedule_id = (string) ( $state['schedule_id'] ?? '' );
+
+		$retry_planned = 'scheduled' === $trigger && '' !== $schedule_id && empty( $state['cancelled'] ) && $this->queue_retry( $schedule_id, $state );
+
+		$this->send_failure_notification( $error_message, $trigger, $schedule_id, $retry_planned );
 	}
 
 	/**
@@ -1360,10 +1602,11 @@ final class Scheduler {
 	 * @param string $error_message Error message text.
 	 * @param string $trigger       'manual' or 'scheduled'.
 	 * @param string $schedule_id   Schedule id when $trigger is 'scheduled'.
+	 * @param bool   $retry_planned Whether the run will be tried once more.
 	 *
 	 * @return void
 	 */
-	private function send_failure_notification( string $error_message, string $trigger, string $schedule_id = '' ): void {
+	private function send_failure_notification( string $error_message, string $trigger, string $schedule_id = '', bool $retry_planned = false ): void {
 		$settings = Plugin::get_settings();
 
 		if ( empty( $settings['schedule_notifications'] ) ) {
@@ -1388,14 +1631,40 @@ final class Scheduler {
 
 		$theme = $this->resolve_notification_theme( $admin_email );
 
-		$html_body = $this->build_failure_email_html( $site_name, $domain, $error_message, $when, $trigger_label, $theme );
+		$html_body = $this->build_failure_email_html( $site_name, $domain, $error_message, $when, $trigger_label, $theme, $retry_planned );
 
-		wp_mail(
-			$admin_email,
-			$subject,
-			$html_body,
-			[ 'Content-Type: text/html; charset=UTF-8' ]
-		);
+		$this->send_html_mail( $admin_email, $subject, $html_body );
+	}
+
+	/**
+	 * Send a notification email and log a warning when it does not go out.
+	 *
+	 * The failed-backup email is often the only alert, so a mail server that
+	 * rejects it must leave a trace in the activity log (Backup Log tab). The reason comes from the
+	 * wp_mail_failed action (the PHPMailer error); a plugin that blocks mail
+	 * through pre_wp_mail fires no action, so that case gets a generic reason.
+	 *
+	 * @param string $to        Recipient list.
+	 * @param string $subject   Subject line.
+	 * @param string $html_body HTML body.
+	 *
+	 * @return void
+	 */
+	private function send_html_mail( string $to, string $subject, string $html_body ): void {
+		$reason  = '';
+		$catcher = static function ( $error ) use ( &$reason ): void {
+			if ( is_wp_error( $error ) ) {
+				$reason = trim( (string) preg_replace( '/\s*[\r\n]+\s*/', ' ', $error->get_error_message() ) );
+			}
+		};
+
+		add_action( 'wp_mail_failed', $catcher );
+		$sent = wp_mail( $to, $subject, $html_body, [ 'Content-Type: text/html; charset=UTF-8' ] );
+		remove_action( 'wp_mail_failed', $catcher );
+
+		if ( ! $sent ) {
+			\BackupEase\Logger::warning( sprintf( 'Notification email to %s not sent: %s', $to, '' !== $reason ? $reason : 'wp_mail() returned false' ) );
+		}
 	}
 
 	/**
@@ -1512,10 +1781,12 @@ final class Scheduler {
 	 * @param mixed      $result         Backup result (WP_Error or success array)
 	 * @param array|null $cleanup_result Optional cleanup stats
 	 * @param int|null   $backup_id      Optional backup post ID for detailed meta
+	 * @param string     $trigger        'manual' or 'scheduled'.
+	 * @param string     $schedule_id    Schedule id when the trigger is 'scheduled'.
 	 *
 	 * @return void
 	 */
-	private function send_notification( $result, $cleanup_result = null, $backup_id = null ): void {
+	private function send_notification( $result, $cleanup_result = null, $backup_id = null, string $trigger = 'manual', string $schedule_id = '' ): void {
 		$settings = Plugin::get_settings();
 
 		if ( empty( $settings['schedule_notifications'] ) ) {
@@ -1539,6 +1810,7 @@ final class Scheduler {
 			$details = [
 				'error'   => $result->get_error_message(),
 				'success' => false,
+				'trigger_label' => $this->get_trigger_label( $trigger, $schedule_id ),
 			];
 		} else {
 			$has_failures = ! empty( $result['has_failures'] );
@@ -1555,9 +1827,14 @@ final class Scheduler {
 					wp_specialchars_decode( $site_name, ENT_QUOTES )
 				);
 
-			$details = [ 'success' => true ];
+			$details = [
+				'success'       => true,
+				'trigger_label' => $this->get_trigger_label( $trigger, $schedule_id ),
+			];
 
 			if ( $backup_id ) {
+				$details['label']    = (string) get_post_meta( $backup_id, '_backupease_label', true );
+				$details['zip_file'] = (string) get_post_meta( $backup_id, '_backupease_zip_file', true );
 				$storage_locations   = get_post_meta( $backup_id, '_backupease_storage_locations', true );
 				$failed_destinations = get_post_meta( $backup_id, '_backupease_failed_destinations', true );
 
@@ -1568,17 +1845,13 @@ final class Scheduler {
 				$details['zip_size']            = (int) get_post_meta( $backup_id, '_backupease_zip_size', true );
 				$details['storage_locations']   = is_array( $storage_locations ) ? $storage_locations : [];
 				$details['failed_destinations'] = is_array( $failed_destinations ) ? $failed_destinations : [];
+				$details['failed_reasons']      = self::get_failure_reasons( (int) $backup_id );
 			}
 		}
 
 		$html_body = $this->build_html_email( $site_name, $details, is_array( $cleanup_result ) ? $cleanup_result : [] );
 
-		wp_mail(
-			$admin_email,
-			$subject,
-			$html_body,
-			[ 'Content-Type: text/html; charset=UTF-8' ]
-		);
+		$this->send_html_mail( $admin_email, $subject, $html_body );
 	}
 
 	/**
@@ -1625,6 +1898,20 @@ final class Scheduler {
 
 		$rows = '';
 
+		if ( ! empty( $details['trigger_label'] ) ) {
+			$rows .= $this->email_row(
+				esc_html__( 'Trigger', 'backupease' ),
+				$details['trigger_label']
+			);
+		}
+
+		if ( ! empty( $details['label'] ) ) {
+			$rows .= $this->email_row(
+				esc_html__( 'Label', 'backupease' ),
+				esc_html( $details['label'] )
+			);
+		}
+
 		if ( $started_at ) {
 			$rows .= $this->email_row(
 				esc_html__( 'Started', 'backupease' ),
@@ -1656,7 +1943,11 @@ final class Scheduler {
 
 		if ( $zip_size > 0 ) {
 			$rows .= $this->email_row(
-				esc_html__( 'Files ZIP', 'backupease' ),
+				sprintf(
+					/* translators: %s: archive format, e.g. ZIP, TAR.GZ or TAR.ZST */
+					esc_html__( 'Files %s', 'backupease' ),
+					esc_html( \BackupEase\BackupHistory::archive_format_label( (string) ( $details['zip_file'] ?? '' ) ) )
+				),
 				esc_html( \BackupEase\BackupHistory::format_size( $zip_size ) )
 			);
 		}
@@ -1672,9 +1963,15 @@ final class Scheduler {
 		$failure_block = '';
 		if ( $has_failures ) {
 			$failed_labels  = array_map( [ $this, 'get_storage_label' ], $failed_dests );
+			$failed_reasons = $details['failed_reasons'] ?? [];
 			$failure_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#fff7ed;border-left:4px solid #f59e0b;border-radius:4px;font-size:14px;color:#92400e;">';
 			$failure_block .= '<strong>&#9888; ' . esc_html__( 'Upload failed:', 'backupease' ) . '</strong> ';
 			$failure_block .= esc_html( implode( ', ', $failed_labels ) );
+			foreach ( $failed_dests as $slug ) {
+				if ( ! empty( $failed_reasons[ $slug ] ) ) {
+					$failure_block .= '<br />' . esc_html( $this->get_storage_label( (string) $slug ) . ': ' . $failed_reasons[ $slug ] );
+				}
+			}
 			$failure_block .= '</div>';
 		}
 
@@ -1762,11 +2059,12 @@ final class Scheduler {
 	 * @param string $when          Pre-built "When" label, already HTML-safe.
 	 * @param string $trigger_label Pre-built "Trigger" label, already HTML-safe.
 	 * @param string $theme         'light', 'dark', or 'auto' (client `prefers-color-scheme` decides).
+	 * @param bool   $retry_planned Whether the run will be tried once more.
 	 *
 	 * @return string
 	 */
-	private function build_failure_email_html( string $site_name, string $domain, string $error_message, string $when, string $trigger_label, string $theme = 'auto' ): string {
-		$admin_url = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) . '#backup-log' );
+	private function build_failure_email_html( string $site_name, string $domain, string $error_message, string $when, string $trigger_label, string $theme = 'auto', bool $retry_planned = false ): string {
+		$admin_url = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) . '#settings:notifications' );
 
 		$colors = $this->get_failure_email_palette( 'dark' === $theme ? 'dark' : 'light' );
 
@@ -1854,7 +2152,7 @@ final class Scheduler {
 		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( self::shorten_error( $error_message ) ) . '</td></tr>';
 		$html .= '</table>';
 		$html .= '<div style="line-height:22px;font-size:22px;">&nbsp;</div>';
-		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) . '</p>';
+		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . ( $retry_planned ? esc_html__( 'No data was affected. BackupEase will try this backup once more in about 30 minutes.', 'backupease' ) : esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) ) . '</p>';
 		$html .= '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
 
 		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
@@ -2054,6 +2352,11 @@ final class Scheduler {
 
 		$schedule  = '' !== $schedule_id ? $this->get_schedule( $schedule_id ) : null;
 		$frequency = null !== $schedule ? (string) ( $schedule['frequency'] ?? '' ) : '';
+		$name      = null !== $schedule ? trim( (string) ( $schedule['name'] ?? '' ) ) : '';
+
+		if ( '' !== $name ) {
+			return esc_html__( 'Scheduled', 'backupease' ) . ' &#183; ' . esc_html( $name );
+		}
 
 		$frequency_labels = [
 			'daily'   => esc_html__( 'Daily', 'backupease' ),

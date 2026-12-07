@@ -1357,7 +1357,7 @@ final class BackupEngine {
 		
 		$settings = Plugin::get_settings();
 		
-		$folder_id = $settings['google_drive_folder_id'] ?? '';
+		$folder_id = StorageProviders\GoogleDrive::clean_folder_id( (string) ( $settings['google_drive_folder_id'] ?? '' ) );
 		if ( ! empty( $folder_id ) && ! preg_match( '/^[a-zA-Z0-9_-]{20,}$/', $folder_id ) ) {
 			Logger::warning( 'Invalid Google Drive folder ID configured; falling back to root folder' );
 			$folder_id = '';
@@ -1390,7 +1390,7 @@ final class BackupEngine {
 		if ( ! empty( $state['db_file'] ) && empty( $state['db_uploaded'] ) ) {
 			$db_remote_name = basename( $state['db_file'] );
 
-			$existing_db_id = $drive->find_file_by_name( $db_remote_name );
+			$existing_db_id = $drive->find_file_by_name( $db_remote_name, $this->local_file_size( $state['db_file'] ) );
 			if ( null !== $existing_db_id ) {
 				Logger::info( 'Google Drive: reusing existing database file (already present): ' . $db_remote_name );
 				$state['googledrive_db_file_id'] = $existing_db_id;
@@ -1437,7 +1437,7 @@ final class BackupEngine {
 		if ( ! empty( $state['zip_file'] ) && empty( $state['zip_uploaded'] ) ) {
 			$zip_remote_name = basename( $state['zip_file'] );
 
-			$existing_zip_id = $drive->find_file_by_name( $zip_remote_name );
+			$existing_zip_id = $drive->find_file_by_name( $zip_remote_name, $this->local_file_size( $state['zip_file'] ) );
 			if ( null !== $existing_zip_id ) {
 				Logger::info( 'Google Drive: reusing existing files archive (already present): ' . $zip_remote_name );
 				$state['googledrive_zip_file_id'] = $existing_zip_id;
@@ -2651,6 +2651,20 @@ final class BackupEngine {
 		return $config;
 	}
 	
+	/**
+	 * Size of a local file in bytes, or null when it cannot be read.
+	 *
+	 * @param string $path Local file path.
+	 *
+	 * @return int|null Size in bytes or null.
+	 */
+	private function local_file_size( string $path ): ?int {
+		clearstatcache( true, $path );
+		$size = filesize( $path );
+
+		return false === $size ? null : (int) $size;
+	}
+
 	/**
 	 * Smooth progress to prevent large jumps and backwards movement
 	 *

@@ -272,6 +272,19 @@ class BackupHistory {
 	 * @return array Stats about cleanup operation
 	 */
 	public static function cleanup_old_backups( array $context = [] ): array {
+		if ( Restore\RestoreEngine::is_restore_running() ) {
+			Logger::info( 'Cleanup skipped: a restore is running' );
+
+			return [
+				'deleted'        => 0,
+				'kept'           => 0,
+				'orphaned_count' => 0,
+				'orphaned_size'  => 0,
+				'failed_deleted' => 0,
+				'message'        => __( 'A restore is running. Cleanup was skipped.', 'backupease' ),
+			];
+		}
+
 		/**
 		 * Storage providers whose retention policy runs during cleanup.
 		 *
@@ -374,6 +387,19 @@ class BackupHistory {
 			$too_many = $index >= $keep;
 			$too_old  = (int) get_post_time( 'U', true, $post_id ) < $cutoff;
 
+			$locations = get_post_meta( $post_id, '_backupease_storage_locations', true );
+			if ( $index > 0 && empty( $locations ) && ! self::has_pending_upload( $post_id ) ) {
+				$file_handler = \BackupEase\FileHandler::get_instance();
+
+				foreach ( [ '_backupease_db_file', '_backupease_zip_file' ] as $meta_key ) {
+					$file = Paths::resolve_backup_file_path( get_post_meta( $post_id, $meta_key, true ) );
+
+					if ( $file && file_exists( $file ) ) {
+						$file_handler->delete_file( $file );
+					}
+				}
+			}
+
 			if ( ! $too_many && ! $too_old ) {
 				continue;
 			}
@@ -387,6 +413,30 @@ class BackupHistory {
 		}
 
 		return $deleted;
+	}
+
+	/**
+	 * Whether a retry upload for this backup is running or waiting in the queue.
+	 *
+	 * @param int $post_id Backup post ID.
+	 * @return bool
+	 */
+	private static function has_pending_upload( int $post_id ): bool {
+		$active = get_option( 'backupease_active_uploads', [] );
+		foreach ( is_array( $active ) ? array_keys( $active ) : [] as $slot ) {
+			if ( (int) $slot === $post_id ) {
+				return true;
+			}
+		}
+
+		$queue = get_option( 'backupease_upload_queue', [] );
+		foreach ( is_array( $queue ) ? $queue : [] as $item ) {
+			if ( is_array( $item ) && isset( $item['backup_id'] ) && (int) $item['backup_id'] === $post_id ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -717,7 +767,7 @@ class BackupHistory {
 
 		$deleted_ids = [];
 		foreach ( $backups_to_delete as $backup_id => $backup ) {
-			if ( self::delete_backup_from_provider( $backup_id, $provider ) ) {
+			if ( true === self::delete_backup_from_provider( $backup_id, $provider ) ) {
 				$deleted_ids[] = $backup_id;
 			}
 		}
@@ -1015,9 +1065,13 @@ class BackupHistory {
 	 * @param int    $post_id  Post ID
 	 * @param string $provider Storage provider
 	 *
-	 * @return bool True on success, false on failure
+	 * @return bool|\WP_Error True on success, false on failure, WP_Error when a restore is running
 	 */
 	public static function delete_backup_from_provider( int $post_id, string $provider ) {
+		if ( Restore\RestoreEngine::is_restore_running() ) {
+			return new \WP_Error( 'restore_running', __( 'A restore is running. Try again when it has finished.', 'backupease' ) );
+		}
+
 		$post = get_post( $post_id );
 
 		if ( ! $post || $post->post_type !== self::POST_TYPE ) {

@@ -1382,18 +1382,19 @@ final class RestoreEngine {
 	 * a restore from WordPress has.
 	 *
 	 * The emergency page cannot schedule anything, so the first admin page load after
-	 * it finishes does. Runs on admin_init.
+	 * it finishes does. Runs on admin_init. It also puts the job back for any finished
+	 * restore after the plugin was deactivated and reactivated, which clears it.
 	 *
 	 * @return void
 	 */
 	public function adopt_emergency_restore(): void {
 		$state = $this->get_state();
 
-		if ( ! is_array( $state ) || self::STATE_COMPLETE !== $state['status'] || ! self::is_emergency_run( $state ) || wp_next_scheduled( self::CLEANUP_HOOK ) ) {
+		if ( ! is_array( $state ) || self::STATE_COMPLETE !== $state['status'] || self::MODE_RESTORE !== ( $state['mode'] ?? '' ) || wp_next_scheduled( self::CLEANUP_HOOK ) ) {
 			return;
 		}
 
-		$completed = (int) ( $state['completed_at'] ?? time() );
+		$completed = max( (int) ( $state['completed_at'] ?? time() ), (int) ( $state['last_updated_at'] ?? 0 ) );
 
 		wp_schedule_single_event( max( time() + MINUTE_IN_SECONDS, $completed + ( self::UNDO_LIFETIME_HOURS * HOUR_IN_SECONDS ) ), self::CLEANUP_HOOK );
 	}

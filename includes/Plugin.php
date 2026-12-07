@@ -108,6 +108,13 @@ final class Plugin {
 	public static ?Features $features = null;
 
 	/**
+	 * Encrypted settings fields whose saved value could not be decrypted on the last load, mapped to that stored value.
+	 *
+	 * @var array<string, string>
+	 */
+	private static array $unreadable_fields = [];
+
+	/**
 	 * Prevents cloning of the singleton instance
 	 *
 	 * @return void
@@ -348,6 +355,7 @@ final class Plugin {
 		wp_clear_scheduled_hook( 'backupease_cleanup_downloads' );
 		wp_unschedule_hook( FileHandler::EXPIRE_LINK_HOOK );
 		wp_clear_scheduled_hook( Features\Scheduler::CONNECTION_CHECK_HOOK );
+		wp_unschedule_hook( Features\Scheduler::FAILED_RETRY_HOOK );
 		wp_clear_scheduled_hook( BackupEngine::DRIVER_HOOK );
 		wp_clear_scheduled_hook( Restore\RestoreEngine::DRIVER_HOOK );
 		wp_clear_scheduled_hook( Restore\RestorePointIndex::HASH_HOOK );
@@ -484,8 +492,10 @@ final class Plugin {
 			return '';
 		}
 
+		$null_device = ( 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) ) ) ? 'nul' : '/dev/null';
+
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
-		$out = trim( (string) @shell_exec( escapeshellarg( $php_cli ) . ' -n -r "echo PHP_MAJOR_VERSION . \'.\' . PHP_MINOR_VERSION;" 2>/dev/null' ) );
+		$out = trim( (string) @shell_exec( escapeshellarg( $php_cli ) . ' -n -r "echo PHP_MAJOR_VERSION . \'.\' . PHP_MINOR_VERSION;" 2>' . $null_device ) );
 
 		return 1 === preg_match( '/^\d+\.\d+\z/', $out ) ? $out : '';
 	}
@@ -1527,7 +1537,7 @@ final class Plugin {
 	 * @return array{database_size: string, files_size: string}|null
 	 */
 	private function get_cached_dashboard_sizes(): ?array {
-		$db_cached     = get_transient( 'backupease_db_size' );
+		$db_cached     = get_transient( FileHandler::get_instance()->get_database_size_cache_key() );
 		$exclusions    = self::$features->get_exclusions()->get_exclusions();
 		$dir_cache_key = 'backupease_dir_size_' . md5( ABSPATH . wp_json_encode( $exclusions ) );
 		$dir_cached    = get_transient( $dir_cache_key );
@@ -1581,6 +1591,10 @@ final class Plugin {
 			unset( $sanitized_settings['google_drive_client_secret'] );
 		}
 		
+		if ( isset( $sanitized_settings['google_drive_token'] ) && '' === $sanitized_settings['google_drive_token'] ) {
+			self::forget_unreadable_secret_fields();
+		}
+
 		$existing_settings = self::get_settings();
 		$merged_settings   = array_merge( $existing_settings, $sanitized_settings );
 		
@@ -1943,6 +1957,17 @@ final class Plugin {
 				wp_send_json_error( [ 'code' => 'not_connected', 'message' => esc_html__( 'Google Drive is not connected. Please authorize access in Settings first.', 'backupease' ) ] );
 			}
 			
+			$folder_error = StorageProviders\GoogleDrive::folder_id_error( (string) ( $settings['google_drive_folder_id'] ?? '' ) );
+
+			if ( null !== $folder_error ) {
+				wp_send_json_error(
+					[
+						'code'    => $folder_error->get_error_code(),
+						'message' => esc_html( $folder_error->get_error_message() ),
+					]
+				);
+			}
+
 			$drive = new StorageProviders\GoogleDrive();
 			$auth  = $drive->authenticate( [
 				'access_token'  => $settings['google_drive_token'] ?? '',
@@ -1964,7 +1989,15 @@ final class Plugin {
 			
 			wp_send_json_success( [ 'message' => esc_html__( 'Google Drive connection is working correctly.', 'backupease' ) ] );
 		} else {
-			$handled = apply_filters( 'backupease_handle_test_storage', false, $provider );
+			try {
+				$handled = apply_filters( 'backupease_handle_test_storage', false, $provider );
+			} catch ( \Throwable $e ) {
+				Logger::error( sprintf( 'Storage test for %s failed: %s', $provider, $e->getMessage() ) );
+				wp_send_json_error( [ 'code' => 'test_failed', 'message' => esc_html( $e->getMessage() ) ] );
+			}
+			if ( $handled ) {
+				wp_send_json_error( [ 'code' => 'no_result', 'message' => esc_html__( 'Connection test did not return a result.', 'backupease' ) ] );
+			}
 			if ( ! $handled ) {
 				wp_send_json_error( [ 'code' => 'unknown_provider', 'message' => esc_html__( 'Unknown storage provider.', 'backupease' ) ] );
 			}
@@ -2134,9 +2167,13 @@ final class Plugin {
 		
 		$path = untrailingslashit( $path );
 		
+		if ( false !== strpos( $path, "\0" ) ) {
+			wp_send_json_error( [ 'code' => 'invalid_path', 'message' => esc_html__( 'Invalid path', 'backupease' ) ] );
+		}
+		
 		$real_path = realpath( $path );
 		if ( false === $real_path ) {
-			if ( is_dir( $path ) ) {
+			if ( 1 !== preg_match( '#(^|/)\.[. ]*(/|$)#', wp_normalize_path( $path ) ) && is_dir( $path ) ) {
 				$real_path = $path;
 			} else {
 				wp_send_json_error( [ 'code' => 'invalid_path', 'message' => esc_html__( 'Invalid path', 'backupease' ) ] );
@@ -2656,9 +2693,16 @@ final class Plugin {
 	 * @return array Settings array with sensitive fields decrypted
 	 */
 	private static function decrypt_sensitive_settings( array $settings ): array {
+		self::$unreadable_fields = [];
+
 		foreach ( self::ENCRYPTED_FIELDS as $field ) {
 			if ( ! empty( $settings[ $field ] ) ) {
-				$settings[ $field ] = self::decrypt_value( $settings[ $field ] );
+				$stored             = (string) $settings[ $field ];
+				$settings[ $field ] = self::decrypt_value( $stored );
+
+				if ( '' === $settings[ $field ] && 0 === strpos( $stored, 'backupease_enc:' ) ) {
+					self::$unreadable_fields[ $field ] = $stored;
+				}
 			}
 		}
 		
@@ -2676,7 +2720,17 @@ final class Plugin {
 	 * @return void
 	 */
 	public static function save_settings( array $settings ): void {
-		update_option( 'backupease_settings', self::encrypt_sensitive_settings( $settings ) );
+		$to_store = self::encrypt_sensitive_settings( $settings );
+
+		foreach ( self::$unreadable_fields as $field => $stored ) {
+			if ( '' === (string) ( $settings[ $field ] ?? '' ) ) {
+				$to_store[ $field ] = $stored;
+			} else {
+				unset( self::$unreadable_fields[ $field ] );
+			}
+		}
+
+		update_option( 'backupease_settings', $to_store );
 		self::$settings = $settings;
 	}
 
@@ -2704,6 +2758,29 @@ final class Plugin {
 		}
 
 		self::$settings = self::decrypt_sensitive_settings( self::$settings );
+
+		if ( ! empty( self::$unreadable_fields ) && ! get_transient( 'backupease_unreadable_keys_logged' ) ) {
+			set_transient( 'backupease_unreadable_keys_logged', 1, DAY_IN_SECONDS );
+			Logger::warning( sprintf( 'Saved Google Drive keys could not be decrypted (%s), probably because the site security keys changed. Reconnect Google Drive.', implode( ', ', array_keys( self::$unreadable_fields ) ) ) );
+		}
+	}
+
+	/**
+	 * Encrypted settings fields whose saved value could not be decrypted, for example after the site's security keys changed.
+	 *
+	 * @return string[]
+	 */
+	public static function get_unreadable_secret_fields(): array {
+		return array_keys( self::$unreadable_fields );
+	}
+
+	/**
+	 * Let the next save blank the keys that could not be decrypted, as Disconnect expects.
+	 *
+	 * @return void
+	 */
+	public static function forget_unreadable_secret_fields(): void {
+		self::$unreadable_fields = [];
 	}
 	
 	/**
@@ -3152,6 +3229,13 @@ final class Plugin {
 
 				if ( empty( $settings['google_drive_refresh'] ) ) {
 					$blocked[ $destination ] = esc_html__( 'Google Drive is not connected. Go to Settings → Storage and click Connect Google Drive.', 'backupease' );
+					continue;
+				}
+
+				$folder_error = StorageProviders\GoogleDrive::folder_id_error( (string) ( $settings['google_drive_folder_id'] ?? '' ) );
+
+				if ( null !== $folder_error ) {
+					$blocked[ $destination ] = esc_html( $folder_error->get_error_message() );
 					continue;
 				}
 
@@ -3632,7 +3716,7 @@ final class Plugin {
 	public function ajax_create_emergency_link(): void {
 		$this->verify_restore_request( 'create_emergency_link' );
 
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- A password is compared as typed, never stored or shown; sanitizing would change it. Nonce checked in verify_restore_request().
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- A password is compared as typed, never stored or shown; sanitizing would change it. Nonce checked in verify_restore_request().
 		$password = isset( $_POST['password'] ) && is_string( $_POST['password'] ) ? wp_unslash( $_POST['password'] ) : '';
 		$user     = wp_get_current_user();
 
@@ -3656,7 +3740,8 @@ final class Plugin {
 	}
 
 	/**
-	 * Give a restore finished from the emergency page its one day undo window.
+	 * Give a finished restore its one day undo window when it has no cleanup job: one
+	 * finished from the emergency page, or any after the plugin was reactivated.
 	 *
 	 * @return void
 	 */
@@ -3782,6 +3867,7 @@ final class Plugin {
 				exit;
 			}
 		}
+
 
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
@@ -4035,6 +4121,10 @@ final class Plugin {
 		$provider = isset( $_POST['provider'] ) ? sanitize_text_field( wp_unslash( $_POST['provider'] ) ) : 'all';
 		
 		if ( 'all' === $provider ) {
+			if ( Restore\RestoreEngine::is_restore_running() ) {
+				wp_send_json_error( [ 'code' => 'restore_running', 'message' => esc_html__( 'A restore is running. Try again when it has finished.', 'backupease' ) ] );
+			}
+
 			$result = BackupHistory::delete_backup( $backup_id );
 			
 			if ( ! $result ) {
@@ -4095,6 +4185,10 @@ final class Plugin {
 
 		if ( empty( $ids ) ) {
 			wp_send_json_error( [ 'code' => 'invalid_id', 'message' => esc_html__( 'No backups selected', 'backupease' ) ] );
+		}
+
+		if ( Restore\RestoreEngine::is_restore_running() ) {
+			wp_send_json_error( [ 'code' => 'restore_running', 'message' => esc_html__( 'A restore is running. Try again when it has finished.', 'backupease' ) ] );
 		}
 
 		$deleted = 0;
@@ -5781,11 +5875,14 @@ final class Plugin {
 		$settings = self::get_settings();
 		$drive    = new StorageProviders\GoogleDrive();
 		
-		$folder_id = $settings['google_drive_folder_id'] ?? '';
-		if ( ! empty( $folder_id ) && !preg_match( '/^[a-zA-Z0-9_-]{20,}$/', $folder_id ) ) {
-			Logger::warning( 'Invalid Google Drive folder ID configured; falling back to root folder' );
-			$folder_id = '';
+		$folder_error = StorageProviders\GoogleDrive::folder_id_error( (string) ( $settings['google_drive_folder_id'] ?? '' ) );
+		if ( null !== $folder_error ) {
+			$error_message = $folder_error->get_error_message();
+			Logger::error( $error_message );
+
+			return false;
 		}
+		$folder_id = $settings['google_drive_folder_id'] ?? '';
 		
 		$credentials = [
 			'access_token'  => $settings['google_drive_token'] ?? '',
@@ -5974,9 +6071,9 @@ final class Plugin {
 				'storage_locations'  => $storage_locations,
 				'status_key'         => $status_key,
 				'error'              => $error,
-				'can_download_zip'   => $has_zip && file_exists( $zip_file ),
+				'zip_file'           => $zip_file,
 				'zip_format'         => BackupHistory::archive_format_label( (string) $zip_file ),
-				'can_download_db'    => $has_db && file_exists( $db_file ),
+				'db_file'            => $db_file,
 			];
 		}
 
@@ -6022,6 +6119,11 @@ final class Plugin {
 		$total_pages    = max( 1, (int) ceil( $total_filtered / $per_page ) );
 		$page           = min( $page, $total_pages );
 		$backups        = array_slice( $filtered, ( $page - 1 ) * $per_page, $per_page );
+
+		foreach ( $backups as $i => $b ) {
+			$backups[ $i ]['can_download_zip'] = '' !== $b['zip_file'] && file_exists( $b['zip_file'] );
+			$backups[ $i ]['can_download_db']  = '' !== $b['db_file'] && file_exists( $b['db_file'] );
+		}
 
 		ob_start();
 		$current_page = $page; // phpcs:ignore VariableAnalysis.CodeAnalysis.VariableAnalysis.UnusedVariable

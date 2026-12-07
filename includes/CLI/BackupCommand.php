@@ -33,7 +33,7 @@ class BackupCommand {
 	 * : Only backup the database
 	 *
 	 * [--files-only]
-	 * : Only backup files
+	 * : Only backup files. Cannot be combined with --database-only.
 	 *
 	 * [--storage=<provider>]
 	 * : Storage provider (local, googledrive)
@@ -49,6 +49,11 @@ class BackupCommand {
 	 * [--detach]
 	 * : Start the backup and return at once instead of waiting. Check it later
 	 * with `wp backupease status`.
+	 *
+	 * Before anything is backed up, each storage destination is checked the same way
+	 * the dashboard and the schedules check it. When none can be used the command
+	 * stops at once; a dead one among working ones is named, skipped and recorded as
+	 * a failed upload.
 	 *
 	 * The command exits with status 1 when the backup was made but an upload to a
 	 * storage destination failed, after printing the failed destinations.
@@ -133,6 +138,10 @@ class BackupCommand {
 			$files_only    = isset( $assoc_args['files-only'] );
 			$storage       = $assoc_args['storage'] ?? 'local';
 
+			if ( $database_only && $files_only ) {
+				WP_CLI::error( __( 'Use either --database-only or --files-only, not both.', 'backupease' ) );
+			}
+
 			WP_CLI::log( __( 'BackupEase: Starting backup process...', 'backupease' ) );
 
 			$include_db    = ! $files_only;
@@ -148,6 +157,34 @@ class BackupCommand {
 			if ( empty( $storage_destinations ) ) {
 				$storage_destinations = [ 'local' ];
 			}
+		}
+
+		$preflight = \BackupEase\Plugin::preflight_destinations( $storage_destinations );
+
+		if ( empty( $preflight['usable'] ) ) {
+			if ( '' !== $schedule_id ) {
+				Scheduler::get_instance()->record_blocked_cli_run( $schedule_id, $storage_destinations, $preflight['blocked'] );
+			}
+
+			WP_CLI::error( wp_specialchars_decode( implode( ' ', $preflight['blocked'] ), ENT_QUOTES ) );
+		}
+
+		if ( ! empty( $preflight['blocked'] ) ) {
+			foreach ( $preflight['blocked'] as $reason ) {
+				WP_CLI::warning( wp_specialchars_decode( $reason, ENT_QUOTES ) );
+			}
+
+			\BackupEase\Logger::warning(
+				sprintf(
+					'CLI backup continuing without %s: %s | Still using: %s',
+					implode( ', ', array_keys( $preflight['blocked'] ) ),
+					implode( ' ', $preflight['blocked'] ),
+					implode( ', ', $preflight['usable'] )
+				)
+			);
+
+			$storage_destinations            = $preflight['usable'];
+			$options['skipped_destinations'] = $preflight['blocked'];
 		}
 
 		$result = $engine->start_backup( $storage_destinations, $include_db, $include_files, $trigger, '', $options );
@@ -576,7 +613,7 @@ class BackupCommand {
 					$drive_settings = \BackupEase\Plugin::get_settings();
 					$drive = new \BackupEase\StorageProviders\GoogleDrive();
 
-					$folder_id = $drive_settings['google_drive_folder_id'] ?? '';
+					$folder_id = \BackupEase\StorageProviders\GoogleDrive::clean_folder_id( (string) ( $drive_settings['google_drive_folder_id'] ?? '' ) );
 					if ( ! empty( $folder_id ) && ! preg_match( '/^[a-zA-Z0-9_-]{20,}$/', $folder_id ) ) {
 						\BackupEase\Logger::warning( 'Invalid Google Drive folder ID configured; falling back to root folder' );
 						$folder_id = '';
@@ -1397,6 +1434,320 @@ class BackupCommand {
 
 		/* translators: 1: backup ID, 2: what was checked */
 		WP_CLI::success( sprintf( __( 'Backup #%1$d can be restored. %2$s', 'backupease' ), $backup_id, $detail ) );
+	}
+
+	/**
+	 * Restore a backup over this site
+	 *
+	 * Runs the same restore as the Restore tab, and prints each phase. The site's
+	 * database and files are replaced, so the command asks first. A finished
+	 * restore can be kept with --keep or undone with --undo, for up to 24 hours.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<id>]
+	 * : ID of the backup to restore. See the IDs with `wp backupease list`.
+	 *
+	 * [--latest]
+	 * : Restore the newest backup instead of giving an ID.
+	 *
+	 * [--database-only]
+	 * : Restore only the database.
+	 *
+	 * [--files-only]
+	 * : Restore only the files.
+	 *
+	 * [--keep]
+	 * : Keep the last finished restore and remove its undo copy.
+	 *
+	 * [--undo]
+	 * : Put the site back the way it was before the last finished restore.
+	 *
+	 * [--yes]
+	 * : Do not ask for confirmation.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease restore 123
+	 *     wp backupease restore --latest --database-only --yes
+	 *     wp backupease restore --keep
+	 *     wp backupease restore --undo
+	 *
+	 * @when after_wp_load
+	 */
+	public function restore( $args, $assoc_args ) {
+		$engine = RestoreEngine::get_instance();
+
+		if ( ! empty( $assoc_args['keep'] ) && ! empty( $assoc_args['undo'] ) ) {
+			WP_CLI::error( __( 'Use --keep or --undo, not both.', 'backupease' ) );
+		}
+
+		if ( ! empty( $assoc_args['keep'] ) ) {
+			if ( empty( $engine->get_status()['can_undo'] ) ) {
+				WP_CLI::error( __( 'There is no finished restore to keep.', 'backupease' ) );
+			}
+
+			$result = $engine->confirm();
+			WP_CLI::success( $result['message'] );
+
+			return;
+		}
+
+		if ( ! empty( $assoc_args['undo'] ) ) {
+			if ( empty( $engine->get_status()['can_undo'] ) ) {
+				WP_CLI::error( __( 'There is no finished restore to undo.', 'backupease' ) );
+			}
+
+			WP_CLI::confirm( __( 'Put this site back the way it was before the last restore?', 'backupease' ), $assoc_args );
+
+			$result = $engine->undo();
+
+			if ( is_wp_error( $result ) ) {
+				WP_CLI::error( $result->get_error_message() );
+			}
+
+			WP_CLI::log( $result['message'] );
+
+			$result = $this->drive_restore_run( $engine );
+
+			foreach ( (array) $result['warnings'] as $warning ) {
+				WP_CLI::warning( (string) $warning );
+			}
+
+			if ( RestoreEngine::STATE_IDLE !== $result['status'] ) {
+				$error = '' !== (string) $result['undo_error'] ? (string) $result['undo_error'] : (string) $result['error'];
+
+				if ( '' === $error ) {
+					$error = __( 'The undo ended without a result.', 'backupease' );
+				}
+
+				WP_CLI::error( $error );
+			}
+
+			WP_CLI::success( __( 'The site is back the way it was before the restore.', 'backupease' ) );
+
+			return;
+		}
+
+		if ( ! empty( $assoc_args['database-only'] ) && ! empty( $assoc_args['files-only'] ) ) {
+			WP_CLI::error( __( 'Use --database-only or --files-only, not both. Leave both out to restore the database and the files.', 'backupease' ) );
+		}
+
+		if ( isset( $args[0] ) && ( ! ctype_digit( (string) $args[0] ) || 0 === (int) $args[0] ) ) {
+			WP_CLI::error(
+				sprintf(
+					/* translators: %s: the value that was given */
+					__( '"%s" is not a backup ID. Use the IDs shown by wp backupease list.', 'backupease' ),
+					(string) $args[0]
+				)
+			);
+		}
+
+		$backup_id = isset( $args[0] ) ? (int) $args[0] : 0;
+
+		if ( $backup_id && ! empty( $assoc_args['latest'] ) ) {
+			WP_CLI::error( __( 'Use either a backup ID or --latest, not both.', 'backupease' ) );
+		}
+
+		if ( ! $backup_id && ! empty( $assoc_args['latest'] ) ) {
+			$newest = \BackupEase\BackupHistory::get_recent_backups( 1 );
+
+			if ( empty( $newest ) ) {
+				WP_CLI::error( __( 'No backups found', 'backupease' ) );
+			}
+
+			$backup_id = (int) $newest[0]['id'];
+			$points    = RestorePoints::get_all( 1 );
+
+			if ( empty( $points ) || (int) $points[0]['id'] !== $backup_id ) {
+				/* translators: %d: backup ID */
+				WP_CLI::error( sprintf( __( 'The newest backup, #%d, failed or has no files left to restore. Give the ID of the backup to restore instead.', 'backupease' ), $backup_id ) );
+			}
+		}
+
+		if ( ! $backup_id ) {
+			WP_CLI::error( __( 'Give a backup ID, or --latest for the newest backup. See the IDs with: wp backupease list', 'backupease' ) );
+		}
+
+		$last  = $engine->get_status();
+		$ended = [ RestoreEngine::STATE_COMPLETE, RestoreEngine::STATE_ERROR, RestoreEngine::STATE_IDLE ];
+
+		if ( ! empty( $last['can_undo'] ) ) {
+			WP_CLI::error( __( 'The last restore is still waiting to be kept or undone. Run wp backupease restore --keep or --undo first.', 'backupease' ) );
+		}
+
+		if ( '' !== (string) ( $last['undo_error'] ?? '' ) ) {
+			/* translators: %s: why the site could not be put back */
+			WP_CLI::error( sprintf( __( 'The last restore failed and could not put everything back: %s Open the Restore tab before starting another restore.', 'backupease' ), (string) $last['undo_error'] ) );
+		}
+
+		if ( ! in_array( $last['status'], $ended, true ) ) {
+			WP_CLI::error( __( 'A restore is already running. Wait for it to finish before starting another.', 'backupease' ) );
+		}
+
+		$backup = RestorePoints::get( $backup_id );
+
+		if ( null === $backup ) {
+			WP_CLI::error( __( 'That backup could not be found.', 'backupease' ) );
+		}
+
+		if ( 'complete' !== $backup['status'] && '' !== $backup['status'] ) {
+			/* translators: %d: backup ID */
+			WP_CLI::error( sprintf( __( 'Backup #%d did not finish, so it cannot be restored.', 'backupease' ), $backup_id ) );
+		}
+
+		if ( ! RestorePoints::has_copy( $backup, 'db' ) && ! RestorePoints::has_copy( $backup, 'zip' ) ) {
+			/* translators: %d: backup ID */
+			WP_CLI::error( sprintf( __( 'Backup #%d has nothing left to restore.', 'backupease' ), $backup_id ) );
+		}
+
+		$include_db    = empty( $assoc_args['files-only'] ) && RestorePoints::has_copy( $backup, 'db' );
+		$include_files = empty( $assoc_args['database-only'] ) && RestorePoints::has_copy( $backup, 'zip' );
+
+		if ( ! empty( $assoc_args['database-only'] ) && ! $include_db ) {
+			/* translators: %d: backup ID */
+			WP_CLI::error( sprintf( __( 'Backup #%d has no database to restore.', 'backupease' ), $backup_id ) );
+		}
+
+		if ( ! empty( $assoc_args['files-only'] ) && ! $include_files ) {
+			/* translators: %d: backup ID */
+			WP_CLI::error( sprintf( __( 'Backup #%d has no files to restore.', 'backupease' ), $backup_id ) );
+		}
+
+		if ( $include_db && $include_files ) {
+			$what = __( 'the database and the files', 'backupease' );
+		} elseif ( $include_db ) {
+			$what = __( 'the database', 'backupease' );
+		} else {
+			$what = __( 'the files', 'backupease' );
+		}
+
+		WP_CLI::confirm(
+			sprintf(
+				/* translators: 1: what is replaced, 2: backup ID, 3: backup date */
+				__( 'Replace %1$s of this site with backup #%2$d from %3$s?', 'backupease' ),
+				$what,
+				$backup_id,
+				(string) $backup['completed_at']
+			),
+			$assoc_args
+		);
+
+		$result = $engine->start( $backup_id, RestoreEngine::MODE_RESTORE, $include_db, $include_files );
+
+		if ( is_wp_error( $result ) ) {
+			WP_CLI::error( $result->get_error_message() );
+		}
+
+		/* translators: %d: backup ID */
+		WP_CLI::log( sprintf( __( 'Restoring backup #%d', 'backupease' ), $backup_id ) );
+
+		$result = $this->drive_restore_run( $engine );
+
+		foreach ( (array) ( $result['warnings'] ?? [] ) as $warning ) {
+			WP_CLI::warning( (string) $warning );
+		}
+
+		if ( RestoreEngine::STATE_COMPLETE !== $result['status'] ) {
+			$error = (string) ( $result['error'] ?? '' );
+
+			if ( '' !== (string) ( $result['undo_error'] ?? '' ) ) {
+				/* translators: %s: why the site could not be put back */
+				WP_CLI::warning( sprintf( __( 'The site could not be put back the way it was: %s Open the Restore tab.', 'backupease' ), (string) $result['undo_error'] ) );
+			}
+
+			if ( '' === $error ) {
+				$error = __( 'The restore ended without a result.', 'backupease' );
+			}
+
+			/* translators: 1: backup ID, 2: why the restore failed */
+			WP_CLI::error( sprintf( __( 'The restore of backup #%1$d failed: %2$s', 'backupease' ), $backup_id, $error ) );
+		}
+
+		/* translators: %d: backup ID */
+		WP_CLI::success( sprintf( __( 'Backup #%d restored.', 'backupease' ), $backup_id ) );
+
+		$this->log_database_restore_notice( $backup_id, $include_db );
+
+		if ( ! empty( $result['can_undo'] ) ) {
+			WP_CLI::log( __( 'Check the site, then keep the restore with: wp backupease restore --keep', 'backupease' ) );
+			/* translators: %d: number of hours */
+			WP_CLI::log( sprintf( __( 'Or put the site back the way it was with: wp backupease restore --undo (possible for %d hours)', 'backupease' ), RestoreEngine::UNDO_LIFETIME_HOURS ) );
+		}
+	}
+
+	/**
+	 * Says why newer backups drop out of the list after a database restore.
+	 *
+	 * Backup records live in the database, so the restored one holds only those finished before this backup.
+	 *
+	 * @param int  $backup_id  Backup that was restored.
+	 * @param bool $include_db Whether the database was part of the restore.
+	 *
+	 * @return void
+	 */
+	private function log_database_restore_notice( int $backup_id, bool $include_db ): void {
+		if ( ! $include_db ) {
+			return;
+		}
+
+		/* translators: %d: backup ID */
+		WP_CLI::log( sprintf( __( 'The database now matches backup #%d, so this backup and any newer ones no longer show in Recent Backups or wp backupease list. Their files are still on disk.', 'backupease' ), $backup_id ) );
+	}
+
+	/**
+	 * Step a restore or an undo until it ends, printing each phase.
+	 *
+	 * @param RestoreEngine $engine Restore engine.
+	 *
+	 * @return array Public state the run ended with.
+	 */
+	private function drive_restore_run( RestoreEngine $engine ): array {
+		$ended    = [ RestoreEngine::STATE_COMPLETE, RestoreEngine::STATE_ERROR, RestoreEngine::STATE_IDLE ];
+		$phase    = '';
+		$updated  = 0;
+		$previous = [];
+
+		while ( true ) {
+			$result = $engine->process_step();
+
+			if ( is_wp_error( $result ) && 'no_restore' === $result->get_error_code() ) {
+				return [
+					'status'     => RestoreEngine::STATE_IDLE,
+					'error'      => '',
+					'undo_error' => '',
+					'warnings'   => [],
+					'can_undo'   => false,
+				];
+			}
+
+			if ( is_wp_error( $result ) ) {
+				WP_CLI::error( $result->get_error_message() );
+			}
+
+			if ( in_array( $result['status'], $ended, true ) ) {
+				return $result;
+			}
+
+			if ( $phase !== $result['phase'] ) {
+				$phase = (string) $result['phase'];
+				WP_CLI::log( $phase );
+			}
+
+			$state = $engine->get_state();
+			$stamp = (int) ( $state['last_updated_at'] ?? time() );
+
+			if ( ( time() - $stamp ) > 10 * MINUTE_IN_SECONDS ) {
+				WP_CLI::error( __( 'The run has made no progress for 10 minutes. Open the Restore tab to see where it stopped.', 'backupease' ) );
+			}
+
+			if ( $stamp === $updated && $result === $previous ) {
+				usleep( 250000 );
+			}
+
+			$updated  = $stamp;
+			$previous = $result;
+		}
 	}
 
 	/**

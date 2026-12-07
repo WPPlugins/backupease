@@ -123,6 +123,9 @@ final class FileHandler {
 	 * and defers: logging its failure would claim the backups are exposed when
 	 * they were in fact just moved to safety.
 	 *
+	 * A site with no usable secret but a randomized directory on disk keeps that
+	 * directory (see find_randomized_dir()) instead of being given a new name.
+	 *
 	 * @return bool True when the site is on a randomized directory, false when
 	 *              the move was deferred or failed and should be retried.
 	 */
@@ -145,6 +148,13 @@ final class FileHandler {
 		$target_dir  = $uploads_dir . '/' . Paths::LEGACY_DIR_NAME . '-' . $secret;
 
 		if ( ! is_dir( $legacy_dir ) ) {
+			$existing = self::find_randomized_dir( $uploads_dir );
+
+			if ( '' !== $existing ) {
+				$secret     = $existing;
+				$target_dir = $uploads_dir . '/' . Paths::LEGACY_DIR_NAME . '-' . $secret;
+			}
+
 			update_option( Paths::DIR_SECRET_OPTION, $secret );
 			self::remap_base_dir_exclusions( $legacy_dir, $target_dir );
 
@@ -175,6 +185,44 @@ final class FileHandler {
 		Logger::info( 'Moved the backup directory to a private name.' );
 
 		return true;
+	}
+
+	/**
+	 * Secret of a private working directory already on disk.
+	 *
+	 * Every dump holds the secret blanked, so for a moment after a database restore
+	 * the option is unusable while the directory is still there. Any request that
+	 * starts in that moment would otherwise store a new secret, and every later
+	 * request would look for the restore state, the undo copy and the backups in an
+	 * empty directory. When there are several, the most recently changed one wins.
+	 *
+	 * @param string $uploads_dir Absolute uploads path, forward slashes, no trailing slash.
+	 *
+	 * @return string The 32-character secret, or '' when there is no such directory.
+	 */
+	private static function find_randomized_dir( string $uploads_dir ): string {
+		$found  = '';
+		$newest = -1;
+		$dirs   = glob( $uploads_dir . '/' . Paths::LEGACY_DIR_NAME . '-*', GLOB_ONLYDIR );
+
+		if ( ! is_array( $dirs ) ) {
+			return '';
+		}
+
+		foreach ( $dirs as $dir ) {
+			if ( 1 !== preg_match( '/^' . Paths::LEGACY_DIR_NAME . '-([A-Za-z0-9]{32})$/', wp_basename( $dir ), $match ) ) {
+				continue;
+			}
+
+			$changed = (int) filemtime( $dir );
+
+			if ( $changed > $newest ) {
+				$found  = $match[1];
+				$newest = $changed;
+			}
+		}
+
+		return $found;
 	}
 
 	/**
@@ -772,7 +820,7 @@ final class FileHandler {
 		foreach ( $exclusions as $exclusion ) {
 			$pattern = Exclusions::get_name_pattern( (string) $exclusion );
 			if ( '' !== $pattern ) {
-				if ( '' !== $name && fnmatch( $pattern, $name ) ) {
+				if ( '' !== $name && fnmatch( strtolower( $pattern ), strtolower( $name ) ) ) {
 					return true;
 				}
 				continue;
@@ -793,6 +841,16 @@ final class FileHandler {
 	}
 	
 	/**
+	 * Cache key for the database size. It holds a hash of the excluded tables, as the
+	 * folder size key holds the exclusions, so changing them never reads an old size.
+	 *
+	 * @return string Transient name.
+	 */
+	public function get_database_size_cache_key(): string {
+		return 'backupease_db_size_' . md5( (string) wp_json_encode( (array) Plugin::get_settings( 'excluded_tables' ) ) );
+	}
+
+	/**
 	 * Get database size
 	 *
 	 * @param bool $force Force recalculation (bypass cache)
@@ -800,7 +858,7 @@ final class FileHandler {
 	 * @return int|WP_Error Database size in bytes or error
 	 */
 	public function get_database_size( bool $force = false ) {
-		$cache_key = 'backupease_db_size';
+		$cache_key = $this->get_database_size_cache_key();
 		
 		if ( ! $force ) {
 			$cached_size = get_transient( $cache_key );
@@ -1127,8 +1185,10 @@ final class FileHandler {
 		$units      = [ 'B', 'KB', 'MB', 'GB', 'TB' ];
 		$unit_count = count( $units );
 		
-		for ( $i = 0; $bytes > 1024 && $i < $unit_count - 1; $i++ ) {
+		$i = 0;
+		while ( $i < $unit_count - 1 && round( $bytes, $precision ) >= 1024 ) {
 			$bytes /= 1024;
+			++$i;
 		}
 		
 		return round( $bytes, $precision ) . ' ' . $units[ $i ];
@@ -1199,7 +1259,7 @@ final class FileHandler {
 
 			$pattern = Exclusions::get_name_pattern( $exclusion );
 			if ( '' !== $pattern ) {
-				$name_patterns[] = $pattern;
+				$name_patterns[] = strtolower( $pattern );
 				continue;
 			}
 
@@ -1227,8 +1287,9 @@ final class FileHandler {
 						}
 					}
 
+					$file_name = strtolower( $current->getFilename() );
 					foreach ( $name_patterns as $pattern ) {
-						if ( fnmatch( $pattern, $current->getFilename() ) ) {
+						if ( fnmatch( $pattern, $file_name ) ) {
 							return false;
 						}
 					}
@@ -1276,8 +1337,8 @@ final class FileHandler {
 			"DELETE FROM {$wpdb->options}
 			WHERE option_name LIKE '_transient_backupease_dir_size_%'
 			OR option_name LIKE '_transient_timeout_backupease_dir_size_%'
-			OR option_name = '_transient_backupease_db_size'
-			OR option_name = '_transient_timeout_backupease_db_size'"
+			OR option_name LIKE '_transient_backupease_db_size%'
+			OR option_name LIKE '_transient_timeout_backupease_db_size%'"
 		);
 	}
 }

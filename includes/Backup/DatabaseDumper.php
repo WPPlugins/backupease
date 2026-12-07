@@ -14,6 +14,39 @@ defined( 'ABSPATH' ) || exit;
  * Handles MySQL database export with WP-CLI and PHP fallback methods
  */
 class DatabaseDumper {
+	/**
+	 * Size in bytes after which the PHP dump starts a new INSERT, like mysqldump does.
+	 *
+	 * Keeps every statement well under the server's max_allowed_packet (4 to 64 MB).
+	 * A single row bigger than this still gets a statement of its own.
+	 *
+	 * @var int
+	 */
+	private const MAX_INSERT_BYTES = 1048576;
+
+	/**
+	 * Backslash escapes for a binary value inside _binary'...', the same set
+	 * mysqldump uses. Works byte by byte, so any bytes come back unchanged.
+	 *
+	 * @var array<string,string>
+	 */
+	private const BINARY_ESCAPES = [
+		'\\'   => '\\\\',
+		"'"    => "\\'",
+		'"'    => '\\"',
+		"\0"   => '\\0',
+		"\n"   => '\\n',
+		"\r"   => '\\r',
+		"\x1a" => '\\Z',
+	];
+
+	/**
+	 * Flag added to the WP-CLI dump command for a consistent, non-locking InnoDB dump.
+	 *
+	 * @var string
+	 */
+	private const SNAPSHOT_FLAG = ' --single-transaction';
+
 	private FileHandler $file_handler;
 	private string $output_file;
 	private array $config;
@@ -30,6 +63,13 @@ class DatabaseDumper {
 	 * whether they need to loop through process_chunk() calls.
 	 */
 	private bool $used_php_fallback = false;
+
+	/**
+	 * Everything the last WP-CLI dump attempt printed, for run_dump_command().
+	 *
+	 * @var string
+	 */
+	private string $last_dump_output = '';
 
 	/**
 	 * Table the row order below was worked out for.
@@ -59,6 +99,29 @@ class DatabaseDumper {
 	 * @var string|null
 	 */
 	private ?string $last_key = null;
+
+	/**
+	 * Table whose columns $select_columns describes.
+	 *
+	 * @var string
+	 */
+	private string $columns_table = '';
+
+	/**
+	 * Columns to read from $columns_table, empty to read every column. Only set when the table
+	 * has generated columns, which MySQL computes itself and refuses a value for on restore.
+	 *
+	 * @var string[]
+	 */
+	private array $select_columns = [];
+
+	/**
+	 * Binary, blob and bit columns of $columns_table, as column name => 'bit' or 'binary'.
+	 * Their values are written as _binary escaped bytes, numbers or hex, never as plain quoted text.
+	 *
+	 * @var array<string,string>
+	 */
+	private array $binary_columns = [];
 
 	/**
 	 * Included tables (post-exclusion) for the current run, sorted alphabetically
@@ -308,14 +371,14 @@ class DatabaseDumper {
 
 		if ( $can_proc_open ) {
 			\BackupEase\Logger::info( '[WP-CLI] Using proc_open (async mode with progress tracking)' );
-			$result = $this->dump_with_wpcli_async( $command );
+			$result = $this->run_dump_command( $command, true );
 			self::cleanup_temp_bin_dir( $temp_bin_dir );
 			return $result;
 		}
 
 		if ( $can_shell_exec ) {
 			\BackupEase\Logger::info( '[WP-CLI] Using shell_exec (sync mode, no progress tracking)' );
-			$result = $this->dump_with_wpcli_sync( $command );
+			$result = $this->run_dump_command( $command, false );
 			self::cleanup_temp_bin_dir( $temp_bin_dir );
 			return $result;
 		}
@@ -325,6 +388,54 @@ class DatabaseDumper {
 			'no_exec_available',
 			__( 'No execution method available for WP-CLI.', 'backupease' )
 		);
+	}
+
+	/**
+	 * Run the dump as one snapshot, and once more the old way when the snapshot is refused.
+	 *
+	 * The snapshot (SNAPSHOT_FLAG) reads InnoDB tables from one consistent view instead
+	 * of locking every table it reads, so a busy shop can still take orders during the
+	 * dump. mysqldump drops its --lock-tables default by itself when it is given.
+	 *
+	 * @param string $command WP-CLI command, without SNAPSHOT_FLAG.
+	 * @param bool   $async   True for proc_open() with progress, false for shell_exec().
+	 *
+	 * @return bool|WP_Error True on success, WP_Error on failure
+	 */
+	private function run_dump_command( string $command, bool $async ) {
+		\BackupEase\Logger::info( '[WP-CLI] Dumping with single-transaction' );
+
+		$this->last_dump_output = '';
+
+		$result = $async ? $this->dump_with_wpcli_async( $command . self::SNAPSHOT_FLAG ) : $this->dump_with_wpcli_sync( $command . self::SNAPSHOT_FLAG );
+
+		if ( ! is_wp_error( $result ) || 'wpcli_cancelled' === $result->get_error_code() || ! self::snapshot_refused( $this->last_dump_output ) ) {
+			return $result;
+		}
+
+		\BackupEase\Logger::warning( '[WP-CLI] The snapshot dump was refused or failed (see output above), dumping again without --single-transaction' );
+
+		return $async ? $this->dump_with_wpcli_async( $command ) : $this->dump_with_wpcli_sync( $command );
+	}
+
+	/**
+	 * Whether dump output says the snapshot flag itself was refused.
+	 *
+	 * Three causes: a dump binary that does not know the option ("unknown option
+	 * '--single-transaction'", or "unknown variable" from an option file parser),
+	 * another plugin rebuilding or emptying a table mid-dump, which the snapshot
+	 * cannot survive ("Got error: 1412: Table definition has changed"; without the
+	 * flag the dump waits for the table instead), and MySQL 8.0.32 and later with GTID on, where the snapshot also runs
+	 * FLUSH TABLES WITH READ LOCK and a database user without the RELOAD or
+	 * FLUSH_TABLES privilege gets "Access denied". Without the flag mysqldump only
+	 * needs LOCK TABLES, as before.
+	 *
+	 * @param string $output Everything the dump attempt printed.
+	 *
+	 * @return bool
+	 */
+	private static function snapshot_refused( string $output ): bool {
+		return 1 === preg_match( '/unknown (?:option|variable)\W+(?:--)?single[-_]transaction|RELOAD or FLUSH_TABLES privilege|FLUSH TABLES WITH READ LOCK|Got error: 1412|Table definition has changed/i', $output );
 	}
 
 	/**
@@ -340,6 +451,8 @@ class DatabaseDumper {
 		$command = 'cd ' . escapeshellarg( untrailingslashit( ABSPATH ) ) . ' && ' . $command;
 
 		$output = (string) shell_exec( $command . ' 2>&1' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
+
+		$this->last_dump_output = $output;
 
 		\BackupEase\Logger::info( '[WP-CLI] shell_exec completed' );
 
@@ -441,6 +554,7 @@ class DatabaseDumper {
 		$error_output = '';
 		$last_update = 0;
 		$loop_count = 0;
+		$exit_code  = -1;
 		$last_size = 0;
 
 		while ( true ) {
@@ -513,6 +627,7 @@ class DatabaseDumper {
 			$error_output .= (string) stream_get_contents( $pipes[2] );
 
 			if ( ! $status['running'] ) {
+				$exit_code = isset( $status['exitcode'] ) ? (int) $status['exitcode'] : -1;
 				\BackupEase\Logger::info(
 					sprintf(
 						'[WP-CLI] Process finished after %d loop iterations, exit code: %s',
@@ -545,7 +660,7 @@ class DatabaseDumper {
 		fclose( $pipes[1] );
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		fclose( $pipes[2] );
-		$exit_code = proc_close( $proc );
+		$exit_code = self::resolve_exit_code( $exit_code, proc_close( $proc ) );
 		$engine->clear_process_pid( 'db' );
 
 		$state = $engine->get_state();
@@ -559,6 +674,8 @@ class DatabaseDumper {
 		}
 
 		$full_output = $output . $error_output;
+
+		$this->last_dump_output = $full_output;
 
 		\BackupEase\Logger::info(
 			sprintf(
@@ -607,7 +724,7 @@ class DatabaseDumper {
 		}
 
 		\BackupEase\Logger::info( '[WP-CLI] Validating dump file' );
-		return $this->validate_dump_file( $full_output );
+		return $this->validate_dump_file( $full_output, $exit_code );
 	}
 
 	/**
@@ -667,13 +784,39 @@ class DatabaseDumper {
 	}
 
 	/**
+	 * Pick the exit code to trust for a finished process.
+	 *
+	 * @param int $seen   Exit code from the proc_get_status() call that saw the process stop, -1 if none.
+	 * @param int $closed Return value of proc_close(), which is -1 on PHP < 8.3 once the status was read.
+	 *
+	 * @return int The exit code, or -1 when it is not known.
+	 */
+	private static function resolve_exit_code( int $seen, int $closed ): int {
+		return -1 !== $seen ? $seen : $closed;
+	}
+
+	/**
 	 * Validate dump file size
 	 *
-	 * @param string $output Command output for logging
+	 * @param string $output    Command output for logging
+	 * @param int    $exit_code Exit code of the dump process, 0 when it is not known (shell_exec). -1 also means unknown.
 	 *
 	 * @return bool|WP_Error True on success, WP_Error on failure
 	 */
-	private function validate_dump_file( string $output ) {
+	private function validate_dump_file( string $output, int $exit_code = 0 ) {
+		if ( 0 !== $exit_code && -1 !== $exit_code ) {
+			\BackupEase\Logger::error( sprintf( '[WP-CLI] Dump failed - exit code %d', $exit_code ) );
+
+			return new WP_Error(
+				'wpcli_dump_failed',
+				sprintf(
+					/* translators: %s: command output */
+					__( 'WP-CLI database dump failed: %s', 'backupease' ),
+					$output
+				)
+			);
+		}
+
 		$file_size     = filesize( $this->output_file );
 		$expected_size = $this->file_handler->get_database_size();
 
@@ -706,10 +849,49 @@ class DatabaseDumper {
 			);
 		}
 
+		if ( ! self::dump_is_complete( $this->output_file ) ) {
+			\BackupEase\Logger::warning(
+				sprintf(
+					'[WP-CLI] Database dump file (%s) does not end with the "Dump completed" line. WP-CLI output: %s',
+					size_format( $file_size ),
+					$output
+				)
+			);
+
+			return new WP_Error(
+				'wpcli_dump_incomplete',
+				__( 'WP-CLI database dump was cut short: the file does not end with the normal "Dump completed" line.', 'backupease' )
+			);
+		}
+
 		$this->scrub_dump_file();
 
 		\BackupEase\Logger::info( '[WP-CLI] Dump file validation passed successfully' );
 		return true;
+	}
+
+	/**
+	 * Whether a dump file ends with the "-- Dump completed" line mysqldump writes last.
+	 *
+	 * Only the last 512 bytes are read. The match ignores case and trailing whitespace.
+	 *
+	 * @param string $file Dump file path.
+	 *
+	 * @return bool
+	 */
+	private static function dump_is_complete( string $file ): bool {
+		$size   = is_file( $file ) ? (int) filesize( $file ) : 0;
+		$handle = $size > 0 ? fopen( $file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+
+		if ( false === $handle ) {
+			return false;
+		}
+
+		fseek( $handle, max( 0, $size - 512 ) );
+		$tail = (string) fread( $handle, 512 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		return 1 === preg_match( '/^-- Dump completed/mi', rtrim( $tail ) );
 	}
 
 	/**
@@ -741,7 +923,15 @@ class DatabaseDumper {
 
 		$sql = preg_replace_callback( '/(backupease-)([A-Za-z0-9]{32})(?![A-Za-z0-9])/', $blank, $sql );
 
-		return preg_replace_callback( '/((?:google_drive_token|google_drive_refresh|google_drive_client_secret)\\\\?";s:\d+:\\\\?")([^"\\\\]+)/', $blank, $sql );
+		return preg_replace_callback(
+			'/((?:google_drive_token|google_drive_refresh|google_drive_client_secret)\\\\?";s:(\d+):\\\\?")([^"\\\\\',]+)/',
+			static function ( array $match ): string {
+				$length = min( (int) $match[2], strlen( $match[3] ) );
+
+				return $match[1] . str_repeat( '-', $length ) . substr( $match[3], $length );
+			},
+			$sql
+		);
 	}
 
 	/**
@@ -1646,7 +1836,8 @@ class DatabaseDumper {
 	 * slices and make a row go missing or be written twice. With any other primary key the
 	 * slice still counts rows from the top: the order is fixed, but a row added or deleted
 	 * before the place reached can still shift the rest. A table without a primary key is
-	 * read as before.
+	 * read as before. Rows are read with the session time zone set to UTC, as the file header
+	 * says, and the earlier time zone is put back afterwards.
 	 *
 	 * @param string $table      Table name.
 	 * @param int    $batch_size Number of rows to read.
@@ -1660,8 +1851,13 @@ class DatabaseDumper {
 			$this->load_table_order( $table );
 		}
 
-		$from  = 'SELECT * FROM `' . esc_sql( $table ) . '`';
-		$order = '';
+		if ( $this->columns_table !== $table ) {
+			$this->load_select_columns( $table );
+		}
+
+		$select = empty( $this->select_columns ) ? '*' : implode( ', ', array_map( [ $this, 'quote_column' ], $this->select_columns ) );
+		$from   = 'SELECT ' . $select . ' FROM `' . esc_sql( $table ) . '`';
+		$order  = '';
 
 		if ( ! empty( $this->order_columns ) ) {
 			$order = ' ORDER BY ' . implode( ', ', array_map( [ $this, 'quote_column' ], $this->order_columns ) );
@@ -1679,8 +1875,24 @@ class DatabaseDumper {
 			}
 		}
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$time_zone = (string) $wpdb->get_var( 'SELECT @@SESSION.time_zone' );
+		$switch    = '' !== $time_zone && '+00:00' !== $time_zone;
+
+		if ( $switch ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->query( "SET time_zone = '+00:00'" );
+		}
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table and column names are quoted, the key is digits only, the numbers go through prepare().
 		$rows = $wpdb->get_results( $wpdb->prepare( $from . $order . $limit, $args ), ARRAY_A );
+
+		if ( $switch ) {
+			$last_error = $wpdb->last_error;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->query( $wpdb->prepare( 'SET time_zone = %s', $time_zone ) );
+			$wpdb->last_error = $last_error;
+		}
 
 		return is_array( $rows ) ? $rows : [];
 	}
@@ -1733,6 +1945,61 @@ class DatabaseDumper {
 		if ( 1 === preg_match( '/^(tiny|small|medium|big)?int/i', (string) $type ) ) {
 			$this->seek_column = $this->order_columns[0];
 		}
+	}
+
+	/**
+	 * Work out which columns to read from a table: every column except generated ones.
+	 * A generated column is computed by MySQL, which refuses a value for it on restore,
+	 * so it is left out of the INSERTs and rebuilt from the table structure instead.
+	 *
+	 * @param string $table Table name.
+	 *
+	 * @return void
+	 */
+	private function load_select_columns( string $table ): void {
+		global $wpdb;
+
+		$this->columns_table  = $table;
+		$this->select_columns = [];
+		$this->binary_columns = [];
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Table name sanitized via esc_sql()
+		$columns = $wpdb->get_results( 'SHOW COLUMNS FROM `' . esc_sql( $table ) . '`', ARRAY_A );
+
+		if ( empty( $columns ) ) {
+			return;
+		}
+
+		$keep      = [];
+		$generated = [];
+		foreach ( $columns as $column ) {
+			if ( 1 === preg_match( '/^(bit|binary|varbinary|tinyblob|blob|mediumblob|longblob)\b/i', (string) ( $column['Type'] ?? '' ), $type ) ) {
+				$this->binary_columns[ (string) $column['Field'] ] = 'bit' === strtolower( $type[1] ) ? 'bit' : 'binary';
+			}
+
+			if ( 1 === preg_match( '/(^|\s)(VIRTUAL|STORED|PERSISTENT) GENERATED/i', (string) ( $column['Extra'] ?? '' ) ) ) {
+				$generated[] = (string) $column['Field'];
+			} else {
+				$keep[] = (string) $column['Field'];
+			}
+		}
+
+		if ( empty( $generated ) || empty( $keep ) ) {
+			return;
+		}
+
+		$this->select_columns = $keep;
+
+		if ( in_array( $this->seek_column, $generated, true ) ) {
+			$this->seek_column = '';
+			$this->last_key    = null;
+		}
+
+		if ( 0 !== $this->current_offset ) {
+			return;
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Database dump: generated column(s) %s in %s are not written; MySQL rebuilds them on restore.', implode( ', ', $generated ), $table ) );
 	}
 
 	/**
@@ -1847,21 +2114,50 @@ class DatabaseDumper {
 		$columns_sql = '`' . implode( '`, `', $columns ) . '`';
 
 		$values_array = [];
+		$insert_sql   = "INSERT INTO `{$table}` ({$columns_sql}) VALUES\n";
+		$bytes        = 0;
+
+		$binary_columns = $this->columns_table === $table ? $this->binary_columns : [];
+		$bit_as_number = extension_loaded( 'mysqlnd' );
+		$binary_as_text = in_array( self::resolve_dump_charset(), [ '', 'utf8', 'utf8mb3', 'utf8mb4', 'latin1', 'ascii', 'binary' ], true );
 
 		foreach ( $rows as $row ) {
 			$values = [];
-			foreach ( $row as $value ) {
+			foreach ( $row as $column => $value ) {
 				if ( null === $value ) {
 					$values[] = 'NULL';
+				} elseif ( isset( $binary_columns[ $column ] ) && '' !== $value ) {
+					if ( 'bit' === $binary_columns[ $column ] ) {
+						$values[] = $bit_as_number && ctype_digit( $value ) ? $value : '0x' . bin2hex( $value );
+					} elseif ( $binary_as_text ) {
+						$values[] = "_binary'" . strtr( $value, self::BINARY_ESCAPES ) . "'";
+					} else {
+						$values[] = '0x' . bin2hex( $value );
+					}
 				} else {
 					$values[] = "'" . $wpdb->remove_placeholder_escape( $wpdb->_real_escape( $value ) ) . "'";
 				}
 			}
-			$values_array[] = '(' . implode( ', ', $values ) . ')';
+			$row_sql   = '(' . implode( ', ', $values ) . ')';
+			$row_bytes = strlen( $row_sql ) + 2;
+
+			if ( ! empty( $values_array ) && $bytes + $row_bytes > self::MAX_INSERT_BYTES ) {
+				$sql         .= $insert_sql . implode( ",\n", $values_array ) . ";\n";
+				$values_array = [];
+				$bytes        = 0;
+			}
+
+			$values_array[] = $row_sql;
+			$bytes         += $row_bytes;
 		}
 
-		$sql .= "INSERT INTO `{$table}` ({$columns_sql}) VALUES\n";
-		$sql .= implode( ",\n", $values_array ) . ";\n";
+		if ( ! empty( $values_array ) ) {
+			$sql .= $insert_sql . implode( ",\n", $values_array ) . ";\n";
+		}
+
+		if ( '_options' !== substr( $table, -8 ) && '_postmeta' !== substr( $table, -9 ) ) {
+			return $sql;
+		}
 
 		return self::scrub_secrets( $sql );
 	}
