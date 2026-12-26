@@ -16,6 +16,7 @@ defined( 'ABSPATH' ) || exit;
 
 use BackupEase\Icons;
 use BackupEase\Msg;
+use BackupEase\Restore\BackupVerifier;
 use BackupEase\UiIcons;
 
 // ── Static SVG icons ─────────────────────────────────────────────────────────
@@ -64,6 +65,37 @@ if ( empty( $backups ) ) {
 		} elseif ( 'failed' === $backupease_backup['status_key'] ) {
 			$backupease_status_class = 'pwp-pill-fail';
 			$backupease_status_label = '&#10007; ' . __( 'Failed', 'backupease' );
+		}
+
+		// Checksums recorded when the backup finished, and the last Verify result.
+		$backupease_is_complete = in_array( $backupease_backup['status_key'], [ 'success', 'warning' ], true );
+		$backupease_checksums   = [];
+		foreach ( [ 'db', 'zip' ] as $backupease_part ) {
+			$backupease_hash = (string) get_post_meta( (int) $backupease_backup['id'], '_backupease_' . $backupease_part . '_sha256', true );
+			if ( '' !== $backupease_hash ) {
+				$backupease_checksums[ $backupease_part ] = $backupease_hash;
+			}
+		}
+
+		$backupease_verify       = get_post_meta( (int) $backupease_backup['id'], BackupVerifier::RESULT_META, true );
+		$backupease_verify_label = '';
+		$backupease_verify_class = 'pwp-pill-muted';
+		$backupease_verify_when  = '';
+		if ( is_array( $backupease_verify ) && ! empty( $backupease_verify['status'] ) ) {
+			$backupease_verify_when = sprintf(
+				/* translators: %s: date and time of the last check */
+				__( 'Last checked: %s', 'backupease' ),
+				wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) ( $backupease_verify['time'] ?? 0 ) )
+			);
+			if ( 'passed' === $backupease_verify['status'] ) {
+				$backupease_verify_class = 'pwp-pill-success';
+				$backupease_verify_label = '&#10003; ' . __( 'Verified', 'backupease' );
+			} elseif ( 'failed' === $backupease_verify['status'] ) {
+				$backupease_verify_class = 'pwp-pill-fail';
+				$backupease_verify_label = '&#10007; ' . __( 'Verification failed', 'backupease' );
+			} elseif ( 'unchecked' === $backupease_verify['status'] ) {
+				$backupease_verify_label = __( 'Not checked', 'backupease' );
+			}
 		}
 
 		// Build separate download URLs for DB and ZIP files.
@@ -126,6 +158,28 @@ if ( empty( $backups ) ) {
 				<?php if ( ! empty( $backupease_backup['error'] ) ) { ?>
 					<div class="be-log-error-hint"><?php echo esc_html( Msg::render_stored( (string) $backupease_backup['error'], $backupease_backup['error_msg'] ?? null ) ); ?></div>
 				<?php } ?>
+				<?php if ( $backupease_is_complete ) { ?>
+					<div class="be-log-checksums">
+						<?php if ( empty( $backupease_checksums ) ) { ?>
+							<span class="be-log-checksum-none"><?php esc_html_e( 'No checksum recorded', 'backupease' ); ?></span>
+						<?php } ?>
+						<?php foreach ( $backupease_checksums as $backupease_part => $backupease_hash ) { ?>
+							<div class="be-log-checksum">
+								<span>
+									<?php
+									/* translators: %s: Database or Files */
+									echo esc_html( sprintf( __( '%s SHA-256:', 'backupease' ), 'db' === $backupease_part ? __( 'Database', 'backupease' ) : __( 'Files', 'backupease' ) ) );
+									?>
+								</span>
+								<code title="<?php echo esc_attr( $backupease_hash ); ?>"><?php echo esc_html( substr( $backupease_hash, 0, 12 ) . '…' ); ?></code>
+								<button type="button" class="pwp-act-btn backupease-copy-value be-log-checksum-copy" data-copy="<?php echo esc_attr( $backupease_hash ); ?>" aria-label="<?php esc_attr_e( 'Copy the full checksum', 'backupease' ); ?>"><?php esc_html_e( 'Copy', 'backupease' ); ?></button>
+							</div>
+						<?php } ?>
+						<?php if ( $backupease_verify_label ) { ?>
+							<span class="pwp-pill <?php echo esc_attr( $backupease_verify_class ); ?>" title="<?php echo esc_attr( $backupease_verify_when ); ?>"><?php echo esc_html( $backupease_verify_label ); ?></span>
+						<?php } ?>
+					</div>
+				<?php } ?>
 			</td>
 			<td>
 				<div class="pwp-action-group">
@@ -151,6 +205,17 @@ if ( empty( $backups ) ) {
 								<?php } ?>
 							</div>
 						</div>
+					<?php } ?>
+					<?php if ( $backupease_is_complete && ! empty( $backupease_checksums ) ) { ?>
+						<button
+							type="button"
+							class="pwp-act-btn backupease-log-verify"
+							data-backup-id="<?php echo esc_attr( (string) $backupease_backup['id'] ); ?>"
+							data-nonce="<?php echo esc_attr( wp_create_nonce( BackupVerifier::ACTION ) ); ?>"
+							data-busy="<?php esc_attr_e( 'Verifying…', 'backupease' ); ?>"
+							data-timeout="<?php esc_attr_e( 'The check could not finish. The file may be too large to check in one go. This does not mean the backup is damaged.', 'backupease' ); ?>"
+							title="<?php esc_attr_e( 'Check the stored copies against their checksums', 'backupease' ); ?>"
+						><?php esc_html_e( 'Verify', 'backupease' ); ?></button>
 					<?php } ?>
 					<button
 						type="button"

@@ -1,9 +1,9 @@
-=== BackupEase - Scheduled Backup, Restore & Site Migration ===
+=== BackupEase - Scheduled Backup, One-Click Restore & Google Drive ===
 Contributors: precisionwp
 Tags: google drive, shared hosting, wp-cli cloud backup, backup
 Requires at least: 5.3
-Tested up to: 7.1
-Stable tag: 2.7.0
+Tested up to: 7.2
+Stable tag: 2.8.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -25,21 +25,21 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 = Key Benefits =
 
 - **Intelligent Backup System**: Uses WP-CLI when available for the fastest backups, otherwise runs in pure PHP on any host
-- **Flexible Scheduling**: Daily, weekly, or monthly automated backups at your preferred time
-- **Multiple Storage Options**: Local storage and Google Drive built in; unlock FTP, SFTP, OneDrive, Dropbox and S3-compatible storage with [BackupEase Pro](https://precisionwp.net/product/backupease/)
+- **Flexible Scheduling**: Every 12 hours, daily, weekly, every two weeks, or monthly automated backups at your preferred time
+- **Multiple Storage Options**: Local storage, Google Drive and S3-compatible storage (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, DigitalOcean Spaces and more) built in; unlock FTP, SFTP, OneDrive and Dropbox with [BackupEase Pro](https://precisionwp.net/product/backupease/)
 - **Smart Exclusions**: Exclude unnecessary files and folders to save time and space
 - **Real-Time Progress**: Monitor backup progress with detailed status updates
 - **WP-CLI Integration**: Background processing for large sites without timeout issues
 - **Google Drive Backup**: Upload backups to Google Drive with OAuth integration. Each finished upload is checked against the size of the backup file
 - **Backup Retention**: Auto-delete old backups by count, age, or both - per storage provider
-- **Encrypted Credentials**: Your Google Drive login details are encrypted, never stored in plain text
+- **Encrypted Credentials**: Your Google Drive login details and S3 secret key are encrypted, never stored in plain text
 - **Works on Any Host**: No shell access, no configuration - it just works
 
 == Features ==
 
 = Backup Methods =
 - **Manual Backup**: Create a backup anytime with a single click.
-- **Scheduled Backup**: Set it and forget it - daily, weekly, or monthly.
+- **Scheduled Backup**: Set it and forget it - every 12 hours, daily, weekly, every two weeks, or monthly.
 - **Works on Any Host**: Automatically uses WP-CLI when available for speed, or pure PHP when it isn't - no shell access needed, no timeouts.
 - **Full Site Backup**: Complete database and file backups, so nothing gets left behind.
 
@@ -48,12 +48,13 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Safe by Default**: Your old database is set aside instead of deleted, and replaced files are kept, so a restore that fails partway through undoes itself.
 - **Undo**: Changed your mind after a restore finished? One click gives you your site back exactly as it was, for up to 24 hours.
 - **Test a Backup**: Check that a backup is complete and readable without touching your live site.
+- **Import from UpdraftPlus**: Switching plugins? Copy your UpdraftPlus backup files into wp-content/updraft/ and BackupEase imports the database and uploads so you can restore them, with the same undo. Plugins, themes and BackWPup archives are not imported yet.
 
 = Easy to Manage =
 - **Backup History**: See every backup, with status, size, and method, from one dashboard.
 - **One-Click Downloads**: Download your database or files anytime.
 - **Live Progress**: Watch your backup happen in real time and cancel it if you need to.
-- **Backup Log**: A clear, timestamped record of everything BackupEase has done.
+- **Backup Log**: A clear, timestamped record of everything BackupEase has done, with a SHA-256 checksum for each backup file and a Verify button that checks your stored copies have not changed.
 - **Retry Failed Uploads**: If an upload fails, retry it with one click instead of running the whole backup again.
 - **Preview Before Cleanup**: See exactly which old backups will be removed before it happens.
 - **Delete Several at Once**: Tick backups in Recent Backups and delete them together, from every storage location.
@@ -62,7 +63,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 - **Quick Menu**: Each BackupEase tab has its own link in the admin menu.
 
 = Reliable Scheduling =
-- **Flexible Schedules**: Daily, weekly, or monthly, at whatever time works for you.
+- **Flexible Schedules**: Every 12 hours, daily, weekly, every two weeks, or monthly, at whatever time works for you.
 - **Monthly on a Set Date**: Pick the day of the month a monthly backup runs, or the last day.
 - **Last Run at a Glance**: Each schedule shows whether its last run succeeded, finished with a warning, or failed.
 - **Timezone-Aware**: Backups run on your site's actual time, not a server default.
@@ -85,7 +86,7 @@ Tired of WordPress backups that time out or fail on shared hosting? BackupEase i
 = For Developers =
 - **WP-CLI Commands**: [Run and manage backups from the command line](https://precisionwp.net/docs/backupease/hooks-filters-in-backupease/#elementor-toc__heading-anchor-7) with `wp backupease`.
 - **Hooks & Filters**: Extend BackupEase with your own storage providers and custom logic.
-- **More WP-CLI Commands**: List, verify, restore and delete backups, and create or change schedules, with `wp backupease list`, `verify`, `restore`, `delete` and `schedule`.
+- **More WP-CLI Commands**: List, verify, restore and delete backups, and create or change schedules, with `wp backupease list`, `verify`, `restore`, `delete` and `schedule`. `wp backupease drive` shows your Google Drive free space and the backup files in the folder.
 
 == Installation ==
 
@@ -138,14 +139,15 @@ If you experience any issues, please check with your hosting provider about serv
 
 == External services ==
 
-This plugin connects to Google Drive (an external service) only when you explicitly enable and configure Google Drive as a storage provider in the plugin settings. No data is sent externally for core backup functionality (local backups).
+This plugin connects to Google Drive or to an S3-compatible storage service (external services) only when you explicitly enable and configure them as a storage provider in the plugin settings. No data is sent externally for core backup functionality (local backups).
 
 = Google Drive API =
 
 * What the service is: Google's cloud storage API, used to upload backup archives to your own Google Drive account.
 * What it is used for: Off-site storage and retrieval of your backup .zip / .sql files, plus listing and deleting previously uploaded backups for retention cleanup.
 * What data is sent:
-  - The backup archive file contents, uploaded to a folder named "BackupEase" created by this plugin in your own Drive.
+  - The backup archive file contents, uploaded to your own Drive: to the folder you set in Settings (you can pick or create it from the plugin), or to the Drive root.
+  - The name of a folder you create with "Choose folder", and a request for the list of folders this plugin created.
   - The OAuth client ID and client secret you supply in Settings, used solely to exchange the authorization code for access / refresh tokens.
   - Minimal metadata required by the Drive API (file name, MIME type, parent folder ID).
 * When it is sent:
@@ -162,6 +164,18 @@ This plugin connects to Google Drive (an external service) only when you explici
 * Google's Privacy Policy: https://policies.google.com/privacy
 * Google API Services User Data Policy: https://developers.google.com/terms/api-services-user-data-policy
 
+= S3-compatible storage =
+
+* What the service is: the object storage service you choose, such as Amazon S3, Backblaze B2, Wasabi, Cloudflare R2 or DigitalOcean Spaces.
+* What it is used for: Off-site storage and retrieval of your backup .zip / .sql files, and deleting old backups for retention cleanup.
+* What data is sent:
+  - The backup archive file contents, uploaded to the bucket and folder you enter in Settings.
+  - Your access key ID and a signature made with your secret key (the secret key itself is never sent).
+  - A small test file when you click "Test connection" (deleted right after).
+* When it is sent: when you click "Test connection", before and after each backup that has S3 selected as a target, when you upload or restore a backup from the Backup Log, and during retention cleanup.
+* Endpoints contacted: only the endpoint you enter in Settings, or https://s3.<region>.amazonaws.com when you leave it empty.
+* Amazon S3: Terms https://aws.amazon.com/service-terms/ and Privacy https://aws.amazon.com/privacy/ . Other providers: see the terms and privacy policy of the provider you choose.
+
 == Frequently Asked Questions ==
 
 = Do I need WP-CLI to use BackupEase? =
@@ -171,7 +185,7 @@ No, WP-CLI is optional. BackupEase automatically detects if WP-CLI is available 
 Yes, BackupEase is built to finish backups on shared hosting. Without WP-CLI, it runs in pure PHP and processes large sites in chunks, so backups do not time out. No shell access is needed. You can also lower the aggressiveness setting to match your hosting plan's limits.
 
 = How do I set up scheduled backups to Google Drive? =
-Connect Google Drive in Settings, then create a schedule with Google Drive as the storage target. You need your own Google Cloud project with a Client ID and Client Secret. Enter them in Settings and click "Connect to Google Drive". Then open the Scheduled Backups tab and choose daily, weekly or monthly, and the time you want.
+Connect Google Drive in Settings, then create a schedule with Google Drive as the storage target. You need your own Google Cloud project with a Client ID and Client Secret. Enter them in Settings and click "Connect to Google Drive". Then open the Scheduled Backups tab and choose every 12 hours, daily, weekly, every two weeks or monthly, and the time you want.
 
 = How long does a backup take? =
 Backup time depends on your site size and server resources. Small sites (< 1GB) typically complete in minutes. Large sites may take longer. The aggressiveness setting controls how intensive the backup process is.
@@ -232,7 +246,7 @@ BackupEase requires PHP's exec() function to be enabled in addition to WP-CLI be
 Yes. BackupEase supports per-provider retention settings. You can keep more local backups (e.g., 10) while keeping fewer on Google Drive (e.g., 3), or configure different age-based policies for each location. Configure these in Settings → Backup Retention.
 
 = Does this plugin contact external services? =
-Only if you enable Google Drive as a storage target. In that case the plugin communicates with the Google Drive API to upload, list, and delete your backup files in your own Drive account, and with Google's OAuth 2.0 endpoints to authenticate. Nothing is sent externally for local-storage backups. See the "External services" section above for full details, including what data is sent and links to Google's Terms of Service and Privacy Policy.
+Only if you enable Google Drive or S3-compatible storage as a storage target. With Google Drive the plugin communicates with the Google Drive API to upload, list, and delete your backup files in your own Drive account, and with Google's OAuth 2.0 endpoints to authenticate. With S3-compatible storage it talks only to the endpoint you enter. Nothing is sent externally for local-storage backups. See the "External services" section above for full details, including what data is sent and links to Google's Terms of Service and Privacy Policy.
 
 = Is there a Pro version? =
 
@@ -244,7 +258,6 @@ Yes. [BackupEase Pro](https://precisionwp.net/product/backupease/) is an add-on 
 - SFTP
 - Microsoft OneDrive
 - Dropbox
-- S3-compatible (Amazon S3, DigitalOcean Spaces, Backblaze B2, or Wasabi)
 
 **Advanced scheduling**:
 Create as many named schedules as you need, each with its own frequency (from hourly up to monthly), time of day, scope of a database, files or both, storage destinations, and notification address.
@@ -283,6 +296,30 @@ Please report security bugs found in the source code of the BackupEase plugin th
 
 == Changelog ==
 
+= 2.8.0 =
+
+- Added: Import from another plugin. The Restore tab finds UpdraftPlus backups on your site and imports their database and uploads, ready to test, restore and undo
+- Added: S3-compatible storage (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2 and others) in the free plugin
+- Added: Backup integrity report. The Backup Log shows the SHA-256 checksum of every backup file, and a Verify button checks the copies on the server and on Google Drive
+- Added: Schedules can also run every 12 hours or every two weeks
+- Added: Pick or create the Google Drive folder from the plugin with the "Choose folder" button
+- Added: WP-CLI command for Google Drive: wp backupease drive
+- Added: Restores the changed-files (incremental) backups made by BackupEase Pro 2.6.0
+- Improved: The Backup Completed email matches the design of the Backup Failed email
+- Improved: Confirmations open inside the page, and a restore warns you before the page stops responding
+- Improved: The Backup Log shows what the automatic cleanup removed
+- Improved: The Google Drive "Test connection" button sits right under the connection status
+- Fixed: After a large WP-CLI backup, old local backups were not deleted and the disk could fill up
+- Fixed: Two sites on the same domain could delete each other's backups on Google Drive
+- Fixed: A Google Drive upload failed with "quota exceeded" even when removing old backups would have made room
+- Fixed: A scheduled backup was lost when another backup was already running
+- Fixed: A restore now brings back the links between tables (foreign keys)
+- Fixed: The emergency restore page refused a correct password that contains a quote
+- Fixed: Site Health said backups were running when the newest one had failed
+- Fixed: Backups kept only on Google Drive showed a size of 0 bytes
+- Fixed: Scheduled backups now skip the folders of other backup plugins
+- Fixed: Deleting BackupEase could leave its restore guard file behind
+
 = 2.7.0 =
 
 - Added: Recent Backups list checks every backup file on disk, not only the 20 shown (performance)
@@ -298,7 +335,7 @@ Please report security bugs found in the source code of the BackupEase plugin th
 - Fixed: Undo data cleanup is scheduled again after the plugin is deactivated and reactivated
 - Fixed: Say so when saved Google Drive keys cannot be unlocked after a move or key change
 - Fixed: Backup emails say which schedule made the backup, or that it was manual, and show its label
-- Fixed: Seen on nt.third-ear.com with BackupEase 2.6.0 (the release that fixed the earlier "Quo...
+- Fixed: Google Drive cleanup before an upload now also removes old backup files the site no longer has on record, so an upload no longer fails with a full Drive
 - Fixed: Test sFTP connection button is not working, showing "Network error. Please try again." ...
 - Fixed: Built-in database backup writes binary columns as raw text, so they come back damaged
 - Fixed: Wp backupease restore  from the command line, with --keep and --undo
@@ -492,70 +529,7 @@ Please report security bugs found in the source code of the BackupEase plugin th
 - Improved: Backups now check their storage destinations before they start - Google Drive, and with BackupEase Pro also FTP, SFTP, OneDrive, Dropbox and S3-compatible storage. If a connection has expired or was never finished, you're told straight away instead of waiting for the whole backup to be built and only then failing at the upload step. This applies to both "Run Now" and backups that run automatically on their schedule.
 - Improved: Background backups no longer load your theme. They don't need it, and it's one less thing that can interrupt a backup.
 
-= 2.2.1 =
-
-- Fixed: Some scheduled backups completed successfully but didn't show up in Recent Backups. Backups are now reliably recorded every time, and a clear error is logged in the rare case a backup record still can't be saved.
-- Fixed: A "file not within allowed path" warning could appear on the Recent Backups and Backup Log screens after moving or cloning a site (for example, promoting a staging site to production).
-- Fixed: Fatal error on PHP 7.4 ("must be an instance of BackupEase\mixed") caused by a PHP 8.0-only `mixed` type declaration on `Plugin::get_settings()` and `Plugin::wp_recursive_sanitize()`. The plugin now loads correctly on PHP 7.4 as documented.
-- Fixed: Backups could fail to start if the path to WP-CLI contained a space.
-- Fixed: Some UI issues.
-- Fixed: A scheduled backup started via `wp backupease run --schedule=<id>` would run even if the schedule was disabled/paused in the UI; WP-CLI now checks the schedule's enabled state just like WP-Cron does.
-- Fixed: The cleanup summary counted a backup once for every destination it was stored to, so "Deleted X old backup(s), kept Y backup(s)" reported a backup saved to three places three times. Each backup is now counted once.
-- Improved: WP-CLI is now detected on more hosts, including many shared hosting setups.
-- Improved: Clearer message when WP-CLI is installed, but your host blocks it.
-- Improved: In Settings → Retention, each storage provider's retention options (Google Drive, Local Server) now only show up when that provider is selected as a storage destination.
-- Improved: Consolidated design guide to PrecisionWP.css
-- Security: The WP-CLI Path setting is now checked before it is saved.
-- Added: New filter for developers to set a custom WP-CLI location.
-- Added: New filters for developers to add their own storage providers to the retention cleanup run and supply each one's keep-count/keep-days policy.
-- Added: New settings field for email notifications theme (light or dark).
-- Updated: Translations template.
-
-= 2.2.0 =
-
-- Fixed: Issue with download ZIP file in some cases.
-- Fixed: Backup Summary destinations text.
-- Fixed: UI fixes.
-- Fixed: A folder could be left out of a backup by mistake when its name simply started with the name of an excluded folder (for example, "cacheplus" being treated like the excluded "cache"). Exclusions now match the intended folder only.
-- Fixed: Manual backups now always skip the cache, staging, and backup-storage folders automatically - just like scheduled backups do - so an in-progress backup can never accidentally be packed into itself.
-- Fixed: Exclusion paths typed with a leading or trailing slash (e.g. "/wp-content/cache/") are now saved in a consistent form so they reliably exclude the right folder.
-- Fixed: Live backup log shows more accurate information.
-- Added: Google Drive connection wizard.
-- Improved: Added domain name to the backup files.
-- Improved: Faster admin pages. The automatic check for leftover folders from other backup/migration plugins now runs at most once per hour instead of on every admin page load.
-- Improved: Faster backups on sites with large excluded folders. Excluded folders are now skipped entirely instead of being scanned file by file.
-- Updated: Translations template.
-
-= 2.1.0 =
-
-- Added: Every scheduled backup now shows a ready-to-paste cron line. If you have SSH access to your server, you can run any backup schedule straight from your server's crontab - no PHP timeouts to worry about.
-- Added: A new WP-CLI flag, `wp backupease run --schedule=<id>`, runs any saved schedule from the command line.
-- Improved: Smarter auto-detection of leftover folders from other backup and migration plugins (UpdraftPlus, Duplicator, BlogVault, WP Time Capsule, WPvivid, All-in-One WP Migration). They show up pre-excluded in your exclusion list, so they don't bloat your backups - uncheck any of them if you want a fully comprehensive backup.
-- Improved: Friendlier wording when WP-CLI isn't installed. Backups still run reliably in pure PHP - that's a normal, supported setup, not a fallback.
-- Improved: The "How to enable WP-CLI" guide is tucked into an "Advanced" section, so it stays out of the way until you need it.
-- Updated: Translations template.
-
-= 2.0.0 =
-
-- Redesign release: Brand-new dark-theme admin UI with the "moss" accent palette across the Dashboard, Manual Backup, Scheduled Backups, Backup Log, License, and Settings tabs.
-- Fixed: A backup that failed to upload to every configured storage destination was incorrectly reported as "complete". Such a backup is now correctly marked as failed, so failure notifications fire, and the local copy is kept for a retry.
-- Fixed: A corrupted or zero backup-retention value (by count or by age) could cause a cleanup to delete every backup for that storage provider. Retention now falls back to safe defaults instead of removing everything.
-- Fixed: Resuming an interrupted Google Drive upload could miscalculate the resume position when Google did not return a progress header, stalling the upload. The resume offset is now tracked reliably.
-- Fixed: Database dump chunks are now verified to be fully written to disk. A partial writing (for example, when the server runs out of disk space) is treated as an error instead of silently producing a truncated .sql file.
-- Improved: Backup progress is now read using a blocking lock and re-read once on a partial read, so the live progress display no longer briefly resets while a backup is updating its status.
-- Fixed: Exclusions not showing on Scheduled Backups.
-- Fixed: Google Drive integration using saved settings value instead of current input.
-- Added: Dedicated Backup Log screen separated from the dashboard, with its own paginated table view.
-- Added: New License tab introducing the BackupEase Pro upgrade path.
-- Improved: More accurate server-capability detection: `ServerCapabilities` now explicitly checks PHP `exec()` availability and reports whether WP-CLI `wp db export` can run, falling back to PHP chunked mode automatically when it cannot.
-- Improved: More reliable WP-CLI detection using a recheck transient so capability changes on the host are picked up without manual reactivation.
-- Improved: Hardened settings persistence.
-- Improved: Better Pro plugin support.
-- Updated: Translations template.
-
-= 1.0.0 =
-
-- Initial release of BackupEase
+Older versions: https://plugins.svn.wordpress.org/backupease/tags/2.7.0/README.txt
 
 == Upgrade Notice ==
 

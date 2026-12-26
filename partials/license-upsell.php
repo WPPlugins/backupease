@@ -46,7 +46,7 @@ $backupease_purchase_url = apply_filters( 'backupease_pro_upsell_url', 'https://
 						<strong style="font-size: 13px; color: var(--be-ink); font-weight: 600;"><?php esc_html_e( 'Extra Cloud Storage', 'backupease' ); ?></strong>
 					</div>
 					<p style="margin: 0; font-size: 12px; color: var(--be-muted); line-height: 1.5;">
-						<?php esc_html_e( 'Send backups to Amazon S3, Dropbox, OneDrive, SFTP, and FTP in addition to the built-in providers.', 'backupease' ); ?>
+						<?php esc_html_e( 'Send backups to Dropbox, OneDrive, SFTP, and FTP in addition to the built-in providers.', 'backupease' ); ?>
 					</p>
 				</div>
 

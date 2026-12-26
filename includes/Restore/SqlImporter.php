@@ -54,6 +54,18 @@ final class SqlImporter {
 	private const FOREIGN_KEY_CLAUSE = '/,\s*(?:CONSTRAINT\s+(?:`[^`]+`|[A-Za-z0-9_$]+)\s+)?FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s+(?:`[^`]+`\s*\.\s*)?(?:`[^`]+`|[A-Za-z0-9_$]+)\s*\([^)]*\)(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:RESTRICT|CASCADE|SET\s+NULL|NO\s+ACTION|SET\s+DEFAULT))*/i';
 
 	/**
+	 * Foreign key clauses taken out of this batch's CREATE TABLE statements, by source table.
+	 *
+	 * @var array<string, string[]>
+	 */
+	private $foreign_keys = [];
+
+	/**
+	 * One foreign key clause, in parts: 1/2 name, 3 the key and REFERENCES, 4/5 the parent table, 6 its columns and actions.
+	 */
+	private const FOREIGN_KEY_PARTS = '/^(?:CONSTRAINT\s+(?:`([^`]+)`|([A-Za-z0-9_$]+))\s+)?(FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s+)(?:`[^`]+`\s*\.\s*)?(?:`([^`]+)`|([A-Za-z0-9_$]+))(\s*\([^)]*\)(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:RESTRICT|CASCADE|SET\s+NULL|NO\s+ACTION|SET\s+DEFAULT))*)$/i';
+
+	/**
 	 * Absolute path to the .sql dump being imported.
 	 *
 	 * @var string
@@ -150,6 +162,7 @@ final class SqlImporter {
 	 *     @type int      $statements Statements executed in this batch.
 	 *     @type string[] $tables     Source table names created in this batch.
 	 *     @type string[] $warnings   Human-readable notes about skipped statements.
+	 *     @type array    $foreign_keys Foreign key clauses taken out of the CREATE TABLEs, by source table, for swap_tables().
 	 * }
 	 */
 	public function import_batch( int $offset, int $deadline ) {
@@ -271,11 +284,12 @@ final class SqlImporter {
 						fclose( $handle );
 
 						return [
-							'offset'     => $stop_at,
-							'done'       => false,
-							'statements' => $executed,
-							'tables'     => $tables,
-							'warnings'   => $warnings,
+							'offset'       => $stop_at,
+							'done'         => false,
+							'statements'   => $executed,
+							'tables'       => $tables,
+							'warnings'     => $warnings,
+							'foreign_keys' => $this->foreign_keys,
 						];
 					}
 
@@ -308,11 +322,12 @@ final class SqlImporter {
 		}
 
 		return [
-			'offset'     => $position,
-			'done'       => $done,
-			'statements' => $executed,
-			'tables'     => $tables,
-			'warnings'   => $warnings,
+			'offset'       => $position,
+			'done'         => $done,
+			'statements'   => $executed,
+			'tables'       => $tables,
+			'warnings'     => $warnings,
+			'foreign_keys' => $this->foreign_keys,
 		];
 	}
 
@@ -499,8 +514,8 @@ final class SqlImporter {
 	 * The clause is dropped rather than renamed because a renamed constraint would
 	 * survive the swap and collide with itself on the next restore.
 	 *
-	 * Columns, indexes and data are unaffected. Only the enforcement of the link
-	 * between the tables is lost, which is why it is logged.
+	 * The clauses are kept, and swap_tables() adds them back on the live tables once
+	 * every table and row is in place, so the order of the tables does not matter.
 	 *
 	 * @param string $statement    CREATE TABLE already rewritten onto the temp prefix.
 	 * @param string $source_table Table name as it appears in the dump.
@@ -508,13 +523,22 @@ final class SqlImporter {
 	 * @return string Statement with any foreign key clauses removed.
 	 */
 	private function strip_foreign_keys( string $statement, string $source_table ): string {
-		$stripped = preg_replace( self::FOREIGN_KEY_CLAUSE, '', $statement );
-
-		if ( null === $stripped || $stripped === $statement ) {
+		if ( ! preg_match_all( self::FOREIGN_KEY_CLAUSE, $statement, $found ) ) {
 			return $statement;
 		}
 
-		Logger::warning( sprintf( 'Restore: the foreign keys on %s were not recreated. The table, its indexes and its rows were restored in full.', $source_table ) );
+		$stripped = preg_replace( self::FOREIGN_KEY_CLAUSE, '', $statement );
+
+		if ( null === $stripped ) {
+			return $statement;
+		}
+
+		$this->foreign_keys[ $source_table ] = array_map(
+			static function ( $clause ) {
+				return ltrim( $clause, ", \t\r\n" );
+			},
+			$found[0]
+		);
 
 		return $stripped;
 	}
@@ -926,6 +950,123 @@ final class SqlImporter {
 			'old'      => $old,
 			'added'    => $added,
 		];
+	}
+
+	/**
+	 * Add the foreign keys taken out on import back onto the restored live tables.
+	 *
+	 * The runners call this after the swap is saved in their state, so a request
+	 * that dies here still leaves a restore that can be undone. Checks are off, as
+	 * mysqldump has them, so the rows are not read again, and a lock is waited for
+	 * 10 seconds at most. When the parked copy of the replaced table still holds
+	 * the constraint's name, that copy's key is given a name the database picks
+	 * (an Undo brings the old table back with that name), so the restored table
+	 * keeps the original one. A key that cannot be added is logged and the restore
+	 * goes on: the table and its rows are already in place.
+	 *
+	 * @param array    $foreign_keys  Foreign key clauses from import_batch(), by source table.
+	 * @param string   $source_prefix Prefix the dump was written with.
+	 * @param string[] $restored      Live table names now holding restored data.
+	 *
+	 * @return void
+	 */
+	public static function add_foreign_keys( array $foreign_keys, string $source_prefix, array $restored ): void {
+		$wpdb = self::db();
+
+		if ( empty( $foreign_keys ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$lock_wait = (int) $wpdb->get_var( 'SELECT @@SESSION.lock_wait_timeout' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( 'SET SESSION lock_wait_timeout = 10' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( 'SET FOREIGN_KEY_CHECKS = 0' );
+
+		foreach ( $foreign_keys as $source_table => $clauses ) {
+			$table = self::map_table_name( (string) $source_table, $source_prefix, $wpdb->prefix );
+
+			if ( ! in_array( $table, $restored, true ) ) {
+				continue;
+			}
+
+			foreach ( (array) $clauses as $clause ) {
+				if ( 1 !== preg_match( self::FOREIGN_KEY_PARTS, (string) $clause, $part ) ) {
+					Logger::warning( sprintf( 'Restore: a foreign key on %s could not be read, so it was not recreated.', $table ) );
+					continue;
+				}
+
+				$name   = '' !== $part[2] ? $part[2] : $part[1];
+				$parent = '' !== $part[5] ? $part[5] : $part[4];
+				$body  = $part[3] . '`' . self::map_table_name( $parent, $source_prefix, $wpdb->prefix ) . '`' . $part[6];
+				$alter = 'ALTER TABLE `' . esc_sql( $table ) . '` ADD ';
+
+				if ( '' !== $name ) {
+					self::free_parked_name( $name );
+				}
+
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Rebuilt from the parts FOREIGN_KEY_PARTS matched.
+				$added = '' !== $name && false !== $wpdb->query( $alter . 'CONSTRAINT `' . esc_sql( $name ) . '` ' . $body );
+
+				if ( ! $added ) {
+					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The same key under a name the database picks.
+					$added = false !== $wpdb->query( $alter . $body );
+				}
+
+				if ( ! $added ) {
+					Logger::warning( sprintf( 'Restore: a foreign key on %1$s could not be recreated (%2$s). The table, its indexes and its rows were restored in full.', $table, $wpdb->last_error ) );
+				}
+			}
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( 'SET FOREIGN_KEY_CHECKS = 1' );
+
+		if ( $lock_wait > 0 ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->query( $wpdb->prepare( 'SET SESSION lock_wait_timeout = %d', $lock_wait ) );
+		}
+	}
+
+	/**
+	 * Move a constraint name off the parked copy of a replaced table.
+	 *
+	 * The parked copy keeps the same key under a name the database picks, so an
+	 * Undo still brings it back with its key.
+	 *
+	 * @param string $name Constraint name.
+	 *
+	 * @return void
+	 */
+	private static function free_parked_name( string $name ): void {
+		$wpdb = self::db();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$holder = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT TABLE_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = %s', $name ) );
+
+		if ( 0 !== strpos( $holder, self::OLD_PREFIX ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SHOW CREATE TABLE only reads.
+		$rows   = $wpdb->get_results( 'SHOW CREATE TABLE `' . esc_sql( $holder ) . '`', 'ARRAY_A' );
+		$create = (string) ( $rows[0]['Create Table'] ?? '' );
+
+		if ( ! preg_match_all( self::FOREIGN_KEY_CLAUSE, $create, $found ) ) {
+			return;
+		}
+
+		foreach ( $found[0] as $clause ) {
+			if ( 1 !== preg_match( self::FOREIGN_KEY_PARTS, ltrim( $clause, ", \t\r\n" ), $part ) || ( '' !== $part[2] ? $part[2] : $part[1] ) !== $name ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The parked copy's own key, read from SHOW CREATE TABLE.
+			$wpdb->query( 'ALTER TABLE `' . esc_sql( $holder ) . '` DROP FOREIGN KEY `' . esc_sql( $name ) . '`, ADD ' . $part[3] . '`' . ( '' !== $part[5] ? $part[5] : $part[4] ) . '`' . $part[6] );
+
+			return;
+		}
 	}
 
 	/**

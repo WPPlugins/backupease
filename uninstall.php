@@ -257,6 +257,35 @@ function backupease_uninstall_site() {
 	return true;
 }
 
+/**
+ * Remove a Restore Guard left behind by a restore that stopped badly.
+ *
+ * It is code, not user data, so it goes whatever the "delete data" setting says. The
+ * must-use folder is shared by a network, so this runs once. Only a regular file whose
+ * header names the guard is removed.
+ *
+ * @return void
+ */
+function backupease_uninstall_remove_restore_guard() {
+	if ( ! defined( 'WPMU_PLUGIN_DIR' ) ) {
+		return;
+	}
+
+	$path = wp_normalize_path( WPMU_PLUGIN_DIR ) . '/backupease-restore-guard.php';
+
+	if ( is_link( $path ) || ! is_file( $path ) ) {
+		return;
+	}
+
+	$head = file_get_contents( $path, false, null, 0, 1024 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+
+	if ( ! is_string( $head ) || false === strpos( $head, 'Plugin Name: BackupEase Restore Guard' ) ) {
+		return;
+	}
+
+	unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+}
+
 $backupease_removed = false;
 
 if ( is_multisite() ) {
@@ -286,6 +315,8 @@ if ( is_multisite() ) {
 } elseif ( backupease_uninstall_site() ) {
 	$backupease_removed = true;
 }
+
+backupease_uninstall_remove_restore_guard();
 
 // Per-user preferences are shared across a network, so they go once, and only when
 // some site asked for its data to be removed.

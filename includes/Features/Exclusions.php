@@ -40,6 +40,33 @@ final class Exclusions {
 	private const AUTO_EXCLUDED_DIRS_OPTION = 'backupease_auto_excluded_dirs';
 
 	/**
+	 * Adds the detected backup-plugin folders to a schedule's own exclusions.
+	 *
+	 * Only folders that were auto-detected and are still in the global exclusions are added,
+	 * so a folder the user removed from the global list stays in the backup.
+	 *
+	 * @param array $schedule_exclusions The schedule's own excluded paths.
+	 *
+	 * @return array Excluded paths, without repeats.
+	 */
+	public static function with_detected_backup_dirs( array $schedule_exclusions ): array {
+		$tracked = get_option( self::AUTO_EXCLUDED_DIRS_OPTION, [] );
+		if ( ! is_array( $tracked ) ) {
+			$tracked = [];
+		}
+
+		$settings = Plugin::get_settings();
+		$global   = $settings['exclusions'] ?? [];
+		if ( ! is_array( $global ) ) {
+			$global = [];
+		}
+
+		$kept = array_intersect( $tracked, $global );
+
+		return array_values( array_unique( array_merge( $schedule_exclusions, $kept ) ) );
+	}
+
+	/**
 	 * The content folder as the exclusion lists name it: relative to the site root.
 	 *
 	 * "wp-content" on a normal site, the real name (for example "app") where the folder

@@ -85,7 +85,7 @@ class ScheduleCommand {
 	 * : Name shown on the Schedules screen.
 	 *
 	 * [--frequency=<frequency>]
-	 * : How often it runs: daily, weekly or monthly.
+	 * : How often it runs: twicedaily (every 12 hours), daily, weekly, fortnightly or monthly.
 	 * ---
 	 * default: daily
 	 * ---
@@ -97,7 +97,7 @@ class ScheduleCommand {
 	 * ---
 	 *
 	 * [--day-of-week=<day>]
-	 * : For weekly schedules. 0 to 6 starting at Sunday, or sun, mon, tue, wed, thu, fri, sat.
+	 * : For weekly and fortnightly schedules. 0 to 6 starting at Sunday, or sun, mon, tue, wed, thu, fri, sat.
 	 * ---
 	 * default: mon
 	 * ---
@@ -192,7 +192,7 @@ class ScheduleCommand {
 	 * : New name.
 	 *
 	 * [--frequency=<frequency>]
-	 * : daily, weekly or monthly.
+	 * : twicedaily, daily, weekly, fortnightly or monthly.
 	 *
 	 * [--time=<time>]
 	 * : Time of day as HH:MM, 24-hour.
@@ -644,7 +644,7 @@ class ScheduleCommand {
 		$next  = $scheduler->get_next_run( $id );
 		$freq  = (string) ( $schedule['frequency'] ?? 'daily' );
 
-		$day = 'weekly' === $freq ? ( self::DAY_NAMES[ (int) ( $schedule['day_of_week'] ?? 1 ) ] ?? 'mon' ) : '';
+		$day = in_array( $freq, [ 'weekly', 'fortnightly' ], true ) ? ( self::DAY_NAMES[ (int) ( $schedule['day_of_week'] ?? 1 ) ] ?? 'mon' ) : '';
 		if ( 'monthly' === $freq && isset( $schedule['day_of_month'] ) ) {
 			$day = 31 === (int) $schedule['day_of_month'] ? 'last' : (string) (int) $schedule['day_of_month'];
 		}

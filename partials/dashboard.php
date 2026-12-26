@@ -495,8 +495,11 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                                         <div class="date"><?php echo esc_html( ! empty( $backupease_backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backupease_backup['completed_at'] ) ) : '-' ); ?></div>
                                                         <div class="time"><?php echo esc_html( ! empty( $backupease_backup['completed_at'] ) ? date_i18n( get_option( 'time_format' ), strtotime( $backupease_backup['completed_at'] ) ) : '' ); ?></div>
                                                     </div>
-                                                    <div class="backup-label-edit" data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>" data-label="<?php echo esc_attr( $backupease_backup['label'] ?? '' ); ?>">
-													<?php if ( ! empty( $backupease_backup['label'] ) ) { ?>
+													<?php $backupease_is_imported = \BackupEase\Restore\ForeignBackup::TRIGGER === ( $backupease_backup['trigger'] ?? '' ); ?>
+                                                    <div class="backup-label-edit" data-backup-id="<?php echo esc_attr( $backupease_backup['id'] ); ?>" data-label="<?php echo esc_attr( $backupease_backup['label'] ?? '' ); ?>" data-imported="<?php echo esc_attr( $backupease_is_imported ? '1' : '0' ); ?>">
+													<?php if ( ! empty( $backupease_backup['label'] ) && $backupease_is_imported ) { ?>
+                                                        <div class="backupease-point-source"><?php echo esc_html( $backupease_backup['label'] ); ?></div>
+													<?php } elseif ( ! empty( $backupease_backup['label'] ) ) { ?>
                                                         <div class="backup-label-badge"><?php echo esc_html( $backupease_backup['label'] ); ?></div>
 													<?php } ?>
                                                         <button type="button" class="backup-label-edit-btn" title="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>"><span class="dashicons dashicons-edit"></span></button>
@@ -811,7 +814,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                 <div class="pwp-form-card-body">
                                     <div class="pwp-field-group">
                                         <label for="backup-label-input" class="pwp-field-label"><?php esc_html_e( 'Label', 'backupease' ); ?><span class="field-label-optional">(<?php esc_html_e( 'optional', 'backupease' ); ?>)</span></label>
-                                        <input type="text" id="backup-label-input" class="pwp-field-input" placeholder="<?php esc_attr_e( 'e.g. pre-update-snapshot', 'backupease' ); ?>" maxlength="255"/>
+                                        <input type="text" id="backup-label-input" class="pwp-field-input" placeholder="<?php esc_attr_e( 'e.g. pre-update-snapshot', 'backupease' ); ?>" maxlength="255" autocomplete="off"/>
                                     </div>
                                 </div>
                             </div>
@@ -1153,9 +1156,11 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 				$backupease_valid_frequencies = (array) apply_filters(
 					'backupease_valid_schedule_frequencies',
 					[
-						'daily'   => __( 'Daily', 'backupease' ),
-						'weekly'  => __( 'Weekly', 'backupease' ),
-						'monthly' => __( 'Monthly', 'backupease' ),
+						'twicedaily'  => __( 'Every 12 hours', 'backupease' ),
+						'daily'       => __( 'Daily', 'backupease' ),
+						'weekly'      => __( 'Weekly', 'backupease' ),
+						'fortnightly' => __( 'Every two weeks', 'backupease' ),
+						'monthly'     => __( 'Monthly', 'backupease' ),
 					]
 				);
 				
@@ -1242,8 +1247,10 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             <select id="backupease-schedule-frequency"
                                                     name="frequency"
                                                     class="pwp-field-select">
+                                                <option value="twicedaily"><?php esc_html_e( 'Every 12 hours', 'backupease' ); ?></option>
                                                 <option value="daily"><?php esc_html_e( 'Daily', 'backupease' ); ?></option>
                                                 <option value="weekly"><?php esc_html_e( 'Weekly', 'backupease' ); ?></option>
+                                                <option value="fortnightly"><?php esc_html_e( 'Every two weeks', 'backupease' ); ?></option>
                                                 <option value="monthly"><?php esc_html_e( 'Monthly', 'backupease' ); ?></option>
                                             </select>
                                         </div>
@@ -1497,7 +1504,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                             <div class="schedules-empty-state">
 								<?php UiIcons::render( 'schedule', 'be-empty-icon' ); ?>
                                 <p><?php esc_html_e( 'No backup schedules configured yet.', 'backupease' ); ?></p>
-                                <p class="description"><?php esc_html_e( 'Click "New Schedule" above to create your first automated backup.', 'backupease' ); ?></p>
+                                <p class="description"><?php esc_html_e( 'Click "New Schedule" below to create your first automated backup.', 'backupease' ); ?></p>
                             </div>
 						<?php } else { ?>
 							<?php foreach ( $backupease_schedules as $backupease_sched_id => $backupease_sched ) { ?>
@@ -1571,6 +1578,12 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 								
 								if ( 'weekly' === $backupease_sched_freq ) {
 									$backupease_cron_fields = sprintf( '%d %d * * %d', $backupease_cron_min, $backupease_cron_hour, $backupease_cron_dow );
+									$backupease_cron_caveat = '';
+								} elseif ( 'fortnightly' === $backupease_sched_freq ) {
+									$backupease_cron_fields = sprintf( '%d %d * * %d', $backupease_cron_min, $backupease_cron_hour, $backupease_cron_dow );
+									$backupease_cron_caveat = __( 'Crontab cannot repeat every other week, so the line above runs every week on this day. BackupEase itself runs every two weeks.', 'backupease' );
+								} elseif ( 'twicedaily' === $backupease_sched_freq ) {
+									$backupease_cron_fields = sprintf( '%d %d,%d * * *', $backupease_cron_min, $backupease_cron_hour % 12, $backupease_cron_hour % 12 + 12 );
 									$backupease_cron_caveat = '';
 								} elseif ( 'monthly' === $backupease_sched_freq ) {
 									if ( isset( $backupease_sched['day_of_month'] ) ) {
@@ -1692,7 +1705,9 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
 													<?php } ?>
 												<?php } ?>
                                             </div>
-                                            <div class="schedule-meta-item">
+                                            <div class="schedule-meta-item schedule-next-run"
+                                                 data-next-format="<?php /* translators: %s: next run date */ echo esc_attr__( 'Next: %s', 'backupease' ); ?>"
+                                                 data-paused-label="<?php /* translators: %s: next run date */ echo esc_attr( sprintf( __( 'Next: %s', 'backupease' ), __( 'Not scheduled', 'backupease' ) ) ); ?>">
 												<?php UiIcons::render( 'schedule' ); ?>
 												<?php
 												printf(
@@ -1886,6 +1901,8 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                             </div>
                         </div>
                     </div>
+
+					<?php do_action( 'backupease_restore_tab_after_list' ); ?>
 
                 </div>
             </div>
@@ -2212,7 +2229,7 @@ $backupease_theme_attr = ( 'auto' === $backupease_theme ) ? '' : $backupease_the
                                             </div>
                                             <p class="description"><?php esc_html_e( 'Select one or more storage destinations for your backups. You can store backups in multiple locations simultaneously.', 'backupease' ); ?></p>
 											<?php if ( ! Plugin::is_pro_active() ) { ?>
-                                                <p class="description"><?php esc_html_e( 'FTP, SFTP, OneDrive, Dropbox and S3-compatible destinations are part of BackupEase Pro.', 'backupease' ); ?></p>
+                                                <p class="description"><?php esc_html_e( 'FTP, SFTP, OneDrive and Dropbox destinations are part of BackupEase Pro.', 'backupease' ); ?></p>
 											<?php } ?>
                                         </div>
                                     </div>

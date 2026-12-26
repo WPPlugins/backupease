@@ -61,6 +61,21 @@ body {
 	color: inherit;
 }
 
+/* The question a restore or undo form asks before it posts. */
+.pwp-app .be-confirm {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	margin: 16px 0 0;
+}
+
+.pwp-app .be-confirm p {
+	flex: 1 1 100%;
+	margin: 0;
+	color: inherit;
+}
+
 
 /* Forms */
 

@@ -898,7 +898,7 @@ class DatabaseDumper {
 	 * Blank this server's secrets inside a dump, keeping its length.
 	 *
 	 * The working directory secret names the folder every backup sits in, and the
-	 * settings hold the Google Drive tokens and client secret, so a copy of the dump
+	 * settings hold the Google Drive tokens and client secret and the S3 secret key, so a copy of the dump
 	 * must not carry them. A restore keeps the live values (see
 	 * RestoreEngine::capture_preserved_options()), so nothing is lost by blanking them
 	 * here. The fill is the same length as the original, which keeps serialized
@@ -924,7 +924,7 @@ class DatabaseDumper {
 		$sql = preg_replace_callback( '/(backupease-)([A-Za-z0-9]{32})(?![A-Za-z0-9])/', $blank, $sql );
 
 		return preg_replace_callback(
-			'/((?:google_drive_token|google_drive_refresh|google_drive_client_secret)\\\\?";s:(\d+):\\\\?")([^"\\\\\',]+)/',
+			'/((?:google_drive_token|google_drive_refresh|google_drive_client_secret|s3_secret_key)\\\\?";s:(\d+):\\\\?")([^"\\\\\',]+)/',
 			static function ( array $match ): string {
 				$length = min( (int) $match[2], strlen( $match[3] ) );
 
@@ -2191,7 +2191,9 @@ class DatabaseDumper {
 			$charset = 'utf8mb4';
 		}
 
-		$header .= '/*!40101 SET NAMES ' . $charset . " */;\n\n";
+		$header .= '/*!40101 SET NAMES ' . $charset . " */;\n";
+		$header .= "/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;\n";
+		$header .= "/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;\n\n";
 
 		return $header;
 	}
@@ -2209,7 +2211,9 @@ class DatabaseDumper {
 	private function write_sql_footer() {
 		wp_suspend_cache_addition( false );
 
-		$footer = "\n/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n";
+		$footer  = "\n/*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;\n";
+		$footer .= "/*!40014 SET UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS */;\n";
+		$footer .= "/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n";
 		$footer .= "/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;\n";
 		$footer .= "/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;\n";
 

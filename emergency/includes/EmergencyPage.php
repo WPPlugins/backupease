@@ -270,7 +270,7 @@ final class EmergencyPage {
 
 		$user_id = (int) $rows[0]['ID'];
 
-		if ( ! PasswordCheck::matches( $password, (string) $rows[0]['user_pass'] ) ) {
+		if ( ! PasswordCheck::matches_wordpress( $password, (string) $rows[0]['user_pass'] ) ) {
 			return 0;
 		}
 
@@ -570,7 +570,7 @@ final class EmergencyPage {
 
 		echo '<p>' . self::e( __( 'Choose the backup to put back. While it runs, visitors see a short maintenance message. If anything goes wrong, your site is put back the way it was.', 'backupease' ) ) . '</p>';
 
-		echo '<form method="post" action="' . self::e( $this->get_script_name() ) . '" class="be-form" id="be-start" data-confirm="' . self::e( __( 'Restore this backup now? Your current site will be replaced, and you can undo it afterwards.', 'backupease' ) ) . '">';
+		echo '<form method="post" action="' . self::e( $this->get_script_name() ) . '" class="be-form" id="be-start" data-confirm="' . self::e( __( 'Restore this backup now? Your current site will be replaced, and you can undo it afterwards.', 'backupease' ) ) . '"' . $this->confirm_labels() . '>';
 		$this->render_form_fields( 'start' );
 
 		echo '<fieldset class="be-points"><legend>' . self::e( __( 'Backups on this server', 'backupease' ) ) . '</legend>';
@@ -729,7 +729,7 @@ final class EmergencyPage {
 		echo '</form>';
 
 		if ( $state['can_undo'] ) {
-			echo '<form method="post" action="' . self::e( $this->get_script_name() ) . '" id="be-undo" data-confirm="' . self::e( __( 'Undo the restore and put your site back the way it was?', 'backupease' ) ) . '">';
+			echo '<form method="post" action="' . self::e( $this->get_script_name() ) . '" id="be-undo" data-confirm="' . self::e( __( 'Undo the restore and put your site back the way it was?', 'backupease' ) ) . '"' . $this->confirm_labels() . '>';
 			$this->render_form_fields( 'undo' );
 			echo '<button type="submit" class="pwp-btn pwp-btn-ghost">' . self::e( __( 'Undo the restore', 'backupease' ) ) . '</button>';
 			echo '</form>';
@@ -783,6 +783,15 @@ final class EmergencyPage {
 		$this->render_form_fields( 'sign_out' );
 		echo '<button type="submit" class="be-link-button">' . self::e( __( 'Sign out and close this link', 'backupease' ) ) . '</button>';
 		echo '</form>';
+	}
+
+	/**
+	 * Button labels for the in-page question a data-confirm form asks before it posts.
+	 *
+	 * @return string Attributes, escaped, each with a leading space.
+	 */
+	private function confirm_labels(): string {
+		return ' data-confirm-yes="' . self::e( __( 'Yes, continue', 'backupease' ) ) . '" data-confirm-no="' . self::e( __( 'Cancel', 'backupease' ) ) . '"';
 	}
 
 	/**

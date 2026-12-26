@@ -120,7 +120,7 @@ class BackupCommand {
 
 			$trigger = 'scheduled';
 			$options = [
-				'exclusions'      => isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [],
+				'exclusions'      => \BackupEase\Features\Exclusions::with_detected_backup_dirs( isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [] ),
 				'excluded_tables' => isset( $schedule['excluded_tables'] ) ? (array) $schedule['excluded_tables'] : [],
 				'schedule_id'     => $schedule_id,
 			];
@@ -282,6 +282,17 @@ class BackupCommand {
 	}
 
 	/**
+	 * Remove the PHP time limit for the rest of the worker, where the host allows it.
+	 *
+	 * @return void
+	 */
+	private static function lift_time_limit(): void {
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Squiz.PHP.DiscouragedFunctions.Discouraged -- A background worker with no request to finish; some hosts refuse it.
+		}
+	}
+
+	/**
 	 * Warns about the destinations whose upload failed and exits with status 1.
 	 *
 	 * @param array $failed_destinations Destination slugs that failed.
@@ -412,6 +423,8 @@ class BackupCommand {
 		$fresh  = $engine->get_state();
 		$engine->save_state( array_merge( is_array( $fresh ) ? $fresh : $state, $worker ) );
 		$state = array_merge( $state, $worker );
+
+		self::lift_time_limit();
 
 		try {
 			$include_db    = $state['include_db'] ?? true;
@@ -664,7 +677,11 @@ class BackupCommand {
 							continue;
 						}
 
-						$result = $drive->upload_file( $db_file_path, $db_file_name, $file_slot( $slot_map, 'googledrive', 'db' ) );
+						$db_options = $file_slot( $slot_map, 'googledrive', 'db' );
+						if ( ! empty( $state['zip_file'] ) && file_exists( $state['zip_file'] ) ) {
+							$db_options['room_bytes'] = (int) filesize( $db_file_path ) + (int) filesize( $state['zip_file'] );
+						}
+						$result = $drive->upload_file( $db_file_path, $db_file_name, $db_options );
 						if ( is_wp_error( $result ) ) {
 							$err = 'Failed to upload database to Google Drive: ' . $result->get_error_message();
 							\BackupEase\Logger::error( $err );
@@ -812,6 +829,8 @@ class BackupCommand {
 				throw new \Exception( Msg::t( static fn() => __( 'Backup failed: no storage providers succeeded and no local files', 'backupease' ) ) );
 			}
 
+			self::lift_time_limit();
+
 			$state['status']     = 'complete';
 			$state['phase']      = empty( $failed_destinations )
 				? Msg::t( static fn() => __( 'Backup completed successfully', 'backupease' ) )
@@ -874,6 +893,7 @@ class BackupCommand {
 							'failed_destinations'       => $failed_destinations,
 							'googledrive_db_file_id'    => $state['googledrive_db_file_id'] ?? '',
 							'googledrive_zip_file_id'   => $state['googledrive_zip_file_id'] ?? '',
+							'defer_index'               => true,
 						]
 					);
 
@@ -902,7 +922,7 @@ class BackupCommand {
 				}
 			}
 
-			do_action( 'backupease_after_backup_complete', $backup_id, $state );
+			$state = $engine->run_completion_once( $state );
 
 			if ( ! empty( $backup_id ) && ! empty( $failed_destinations ) ) {
 				\BackupEase\Logger::warning( 'Backup completed with errors (upload failed: ' . implode( ', ', $failed_destinations ) . ')' );
@@ -1199,14 +1219,16 @@ class BackupCommand {
 
 		$result = \BackupEase\BackupHistory::cleanup_orphaned_files();
 
-		WP_CLI::success(
-			sprintf(
-				/* translators: 1: number of files removed, 2: size freed. */
-				__( 'Removed %1$d leftover file(s), %2$s freed.', 'backupease' ),
-				$result['count'],
-				\BackupEase\BackupHistory::format_size( $result['size'] )
-			)
+		$message = sprintf(
+			/* translators: 1: number of files removed, 2: size freed. */
+			__( 'Removed %1$d leftover file(s), %2$s freed.', 'backupease' ),
+			$result['count'],
+			\BackupEase\BackupHistory::format_size( $result['size'] )
 		);
+
+		\BackupEase\Logger::info( 'CLI cleanup: ' . $message );
+
+		WP_CLI::success( $message );
 	}
 
 	/**
@@ -1293,6 +1315,156 @@ class BackupCommand {
 		}
 
 		WP_CLI\Utils\format_items( $format, $items, [ 'id', 'date', 'type', 'status', 'size', 'bytes', 'storage' ] );
+	}
+
+	/**
+	 * Show Google Drive free space and the backup files in the folder
+	 *
+	 * Prints the exact total, used and free bytes of the connected Google Drive
+	 * account, then the backup files in the configured folder, newest first. Only
+	 * files named "database-*" or "files-*" are listed, and at most 1000 files are
+	 * returned, so --limit=0 means the newest 1000. An unlimited account shows
+	 * total 0 and free 0 in json (the table prints "unlimited" for both). Nothing in
+	 * Drive is changed.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<number>]
+	 * : Maximum number of files to list. Default 50. Use 0 for the maximum, 1000.
+	 *
+	 * [--format=<format>]
+	 * : Output format. Json gives one object with the quota and the files.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp backupease drive
+	 *     wp backupease drive --format=json
+	 *     wp backupease drive --limit=0 --format=csv
+	 *
+	 * @when after_wp_load
+	 */
+	public function drive( $args, $assoc_args ) {
+		$limit = 50;
+		if ( isset( $assoc_args['limit'] ) ) {
+			if ( ! ctype_digit( (string) $assoc_args['limit'] ) ) {
+				WP_CLI::error( __( '--limit must be a whole number, 0 or more', 'backupease' ) );
+			}
+			$limit = (int) $assoc_args['limit'];
+		}
+		if ( 0 === $limit || $limit > 1000 ) {
+			$limit = 1000;
+		}
+		$format = isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table';
+
+		$drive = $this->get_drive_provider();
+		if ( is_wp_error( $drive ) && 'missing_credentials' !== $drive->get_error_code() ) {
+			WP_CLI::error( $drive->get_error_message() );
+		}
+		if ( is_wp_error( $drive ) || ! $drive->is_authenticated() ) {
+			WP_CLI::error( __( 'Google Drive is not connected', 'backupease' ) );
+		}
+
+		$quota = $drive->get_storage_quota();
+		if ( is_wp_error( $quota ) ) {
+			WP_CLI::error( $quota->get_error_message() );
+		}
+		$total = (int) ( $quota['total'] ?? 0 );
+		$used  = (int) ( $quota['used'] ?? 0 );
+		$free  = (int) ( $quota['free'] ?? 0 );
+		if ( 0 === $total ) {
+			$free = 0;
+		}
+
+		$files = $drive->list_backups( $limit );
+		if ( is_wp_error( $files ) ) {
+			WP_CLI::error( $files->get_error_message() );
+		}
+
+		$items = [];
+		foreach ( (array) $files as $file ) {
+			$bytes   = (int) ( $file['size'] ?? 0 );
+			$items[] = [
+				'id'      => (string) $file['id'],
+				'name'    => (string) $file['name'],
+				'type'    => (string) $file['type'],
+				'bytes'   => $bytes,
+				'size'    => size_format( $bytes ),
+				'created' => (string) $file['created_at'],
+			];
+		}
+
+		if ( 'json' === $format ) {
+			WP_CLI::line(
+				wp_json_encode(
+					[
+						'total' => $total,
+						'used'  => $used,
+						'free'  => $free,
+						'files' => $items,
+					]
+				)
+			);
+			return;
+		}
+
+		if ( 'table' === $format ) {
+			WP_CLI::log(
+				sprintf(
+					/* translators: 1: total space (or "unlimited"), 2: used bytes, 3: free space (or "unlimited") */
+					__( 'Total: %1$s. Used: %2$s bytes. Free: %3$s.', 'backupease' ),
+					0 === $total ? __( 'unlimited', 'backupease' ) : $total . ' bytes',
+					$used,
+					0 === $total ? __( 'unlimited', 'backupease' ) : $free . ' bytes'
+				)
+			);
+			if ( empty( $items ) ) {
+				WP_CLI::log( __( 'No backup files found', 'backupease' ) );
+				return;
+			}
+		}
+
+		WP_CLI\Utils\format_items( $format, $items, [ 'id', 'name', 'type', 'bytes', 'size', 'created' ] );
+	}
+
+	/**
+	 * Creates the Google Drive provider used by the drive command and signs it in with the saved keys.
+	 *
+	 * @return \BackupEase\StorageProviders\GoogleDrive|\WP_Error The signed-in provider, or the sign-in error.
+	 */
+	protected function get_drive_provider() {
+		$drive    = $this->new_drive_provider();
+		$settings = \BackupEase\Plugin::get_settings();
+
+		$auth_result = $drive->authenticate(
+			[
+				'access_token'  => $settings['google_drive_token'] ?? '',
+				'refresh_token' => $settings['google_drive_refresh'] ?? '',
+				'client_id'     => $settings['google_drive_client_id'] ?? '',
+				'client_secret' => $settings['google_drive_client_secret'] ?? '',
+				'folder_id'     => \BackupEase\StorageProviders\GoogleDrive::clean_folder_id( (string) ( $settings['google_drive_folder_id'] ?? '' ) ),
+			]
+		);
+		if ( is_wp_error( $auth_result ) ) {
+			return $auth_result;
+		}
+
+		return $drive;
+	}
+
+	/**
+	 * Builds an empty Google Drive provider. Tests replace this to swap in a fake.
+	 *
+	 * @return \BackupEase\StorageProviders\GoogleDrive
+	 */
+	protected function new_drive_provider() {
+		return new \BackupEase\StorageProviders\GoogleDrive();
 	}
 
 	/**
@@ -1708,6 +1880,9 @@ class BackupCommand {
 		$updated  = 0;
 		$previous = [];
 
+		$database       = __( 'Putting the database back', 'backupease' );
+		$database_shown = false;
+
 		while ( true ) {
 			$result = $engine->process_step();
 
@@ -1725,16 +1900,32 @@ class BackupCommand {
 				WP_CLI::error( $result->get_error_message() );
 			}
 
+			$state = $engine->get_state();
+
+			if (
+				! $database_shown
+				&& ! empty( $state['swapped'] )
+				&& empty( $state['undo_stage'] )
+				&& in_array( $state['status'] ?? '', [ RestoreEngine::STATE_FINALIZING, RestoreEngine::STATE_COMPLETE ], true )
+			) {
+				$database_shown = true;
+				WP_CLI::log( $database );
+			}
+
 			if ( in_array( $result['status'], $ended, true ) ) {
 				return $result;
 			}
 
 			if ( $phase !== $result['phase'] ) {
 				$phase = (string) $result['phase'];
-				WP_CLI::log( $phase );
+
+				if ( $database !== $phase || ! $database_shown ) {
+					WP_CLI::log( $phase );
+				}
+
+				$database_shown = $database_shown || $database === $phase;
 			}
 
-			$state = $engine->get_state();
 			$stamp = (int) ( $state['last_updated_at'] ?? time() );
 
 			if ( ( time() - $stamp ) > 10 * MINUTE_IN_SECONDS ) {

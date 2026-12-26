@@ -803,6 +803,7 @@ final class EmergencyRunner {
 		$state['sql_offset']      = $result['offset'];
 		$state['sql_statements'] += $result['statements'];
 		$state['imported_tables'] = array_values( array_unique( array_merge( $state['imported_tables'], $result['tables'] ) ) );
+		$state['foreign_keys']    = array_replace( (array) ( $state['foreign_keys'] ?? [] ), $result['foreign_keys'] );
 
 		if ( ! empty( $result['warnings'] ) ) {
 			$state['warnings'] = array_slice( array_merge( $state['warnings'], $result['warnings'] ), 0, 20 );
@@ -1009,6 +1010,8 @@ final class EmergencyRunner {
 		$state['restored_tables'] = $result['restored'];
 		$state['added_tables']    = $result['added'];
 		$state['swapped']         = true;
+		$this->save_state( $state );
+		SqlImporter::add_foreign_keys( (array) ( $state['foreign_keys'] ?? [] ), $state['source_prefix'], $result['restored'] );
 
 		Logger::info( sprintf( 'Emergency restore: swapped in %d table(s). The previous tables are kept under the %s prefix.', count( $result['restored'] ), $state['old_prefix'] ) );
 

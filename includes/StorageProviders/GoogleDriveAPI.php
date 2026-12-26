@@ -592,6 +592,33 @@ class GoogleDriveAPI {
 	}
 
 	/**
+	 * Create a folder in the Drive root.
+	 *
+	 * Deliberately does NOT use request_with_retry(), for the same reason as
+	 * upload_simple(): Drive allows two folders with the same name, so a replay
+	 * after a lost response would leave a duplicate folder.
+	 *
+	 * @param string $name Folder name.
+	 *
+	 * @return array|WP_Error Folder data (id, name) or error.
+	 */
+	public function create_folder( string $name ) {
+		$response = wp_remote_post( self::FILES_URL . '?fields=id,name', [
+			'headers' => [
+				'Authorization' => 'Bearer ' . $this->access_token,
+				'Content-Type'  => 'application/json; charset=UTF-8',
+			],
+			'body'    => wp_json_encode( [
+				'name'     => $name,
+				'mimeType' => 'application/vnd.google-apps.folder',
+			] ),
+			'timeout' => 30,
+		] );
+
+		return $this->handle_response( $response );
+	}
+
+	/**
 	 * Get file metadata
 	 *
 	 * @param string $file_id File ID
@@ -599,7 +626,7 @@ class GoogleDriveAPI {
 	 * @return array|WP_Error File metadata or error
 	 */
 	public function get_file_metadata( string $file_id ) {
-		$response = $this->request_with_retry( self::FILES_URL . '/' . $file_id . '?fields=id,name,size,createdTime,modifiedTime,mimeType,md5Checksum', [
+		$response = $this->request_with_retry( self::FILES_URL . '/' . $file_id . '?fields=id,name,size,createdTime,modifiedTime,mimeType,md5Checksum,sha256Checksum', [
 			'method' => 'GET',
 			'headers' => [
 				'Authorization' => 'Bearer ' . $this->access_token,

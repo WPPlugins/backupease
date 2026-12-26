@@ -3,7 +3,7 @@
  * Plugin Name: BackupEase - Scheduled Backup, Restore & Site Migration
  * Plugin URI: https://precisionwp.net/product/backupease/
  * Description: WordPress backups that finish on large sites - WP-CLI and chunked processing mean no more server timeouts.
- * Version: 2.7.0
+ * Version: 2.8.0
  * Author: PrecisionWP
  * Author URI: https://precisionwp.net/
  * License: GPL2
@@ -17,7 +17,7 @@
 defined( 'ABSPATH' ) || exit;
 
 // Plugin constants
-define( 'BACKUPEASE_VERSION', '2.7.0' );
+define( 'BACKUPEASE_VERSION', '2.8.0' );
 define( 'BACKUPEASE_NAME', 'BackupEase' );
 define( 'BACKUPEASE_SLUG', 'backupease' );
 define( 'BACKUPEASE_FILE', __FILE__ );
@@ -90,6 +90,10 @@ if ( ! version_compare( PHP_VERSION, '7.4', '>=' ) ) {
 			new BackupEase\PrivacyPolicy();
 
 			add_action( 'wp_ajax_backupease_revoke_google_drive', [ BackupEase\StorageProviders\GoogleDrive::class, 'ajax_revoke' ] );
+
+			add_action( 'wp_ajax_backupease_list_google_drive_folders', [ BackupEase\StorageProviders\GoogleDrive::class, 'ajax_list_folders' ] );
+			add_action( 'wp_ajax_backupease_create_google_drive_folder', [ BackupEase\StorageProviders\GoogleDrive::class, 'ajax_create_folder' ] );
+			add_action( 'admin_enqueue_scripts', 'backupease_gd_folder_picker_i18n', 20 );
 		}
 	} );
 	
@@ -119,6 +123,45 @@ function backupease_fail_php_version(): void {
 	);
 	
 	echo wp_kses_post( $html_message );
+}
+
+/**
+ * Adds the Google Drive folder picker labels to the script's translated strings.
+ *
+ * The strings are plain text: the browser shows them with .text().
+ *
+ * @param string $hook Current admin page hook.
+ *
+ * @return void
+ */
+function backupease_gd_folder_picker_i18n( string $hook ): void {
+	if ( 'toplevel_page_backupease' !== $hook || ! wp_script_is( BACKUPEASE_NAME, 'enqueued' ) ) {
+		return;
+	}
+
+	$strings = [
+		'gdChooseFolder'     => __( 'Choose folder', 'backupease' ),
+		'gdFolderListLabel'  => __( 'Google Drive folders', 'backupease' ),
+		'gdFolderRoot'       => __( 'My Drive (root)', 'backupease' ),
+		'gdFolderLoading'    => __( 'Loading folders…', 'backupease' ),
+		'gdFolderNone'       => __( 'No folders yet. Create one below.', 'backupease' ),
+		'gdFolderHelp'       => __( 'Only folders made by BackupEase are listed. Google does not let BackupEase use a folder you made yourself in Drive, so create the folder here.', 'backupease' ),
+		'gdNewFolderLabel'   => __( 'New folder name', 'backupease' ),
+		'gdCreateFolder'     => __( 'Create folder', 'backupease' ),
+		'gdFolderCreated'    => __( 'Folder created. Click Save Settings to use it.', 'backupease' ),
+		'gdFolderChosen'     => __( 'Folder chosen. Click Save Settings to use it.', 'backupease' ),
+		'gdFolderNameNeeded' => __( 'Enter a folder name.', 'backupease' ),
+		'gdTestConnection'   => __( 'Test connection', 'backupease' ),
+		'gdTestSaveFirst'    => __( 'Save Settings first, then test.', 'backupease' ),
+		'gdFolderFilter'     => __( 'Filter folders', 'backupease' ),
+		'gdFolderMore'       => __( 'Only the newest 1,000 folders are listed.', 'backupease' ),
+	];
+
+	wp_add_inline_script(
+		BACKUPEASE_NAME,
+		'if ( window.BackupEaseAjaxObj ) { BackupEaseAjaxObj.i18n = Object.assign( BackupEaseAjaxObj.i18n || {}, ' . wp_json_encode( $strings ) . ' ); }',
+		'before'
+	);
 }
 
 /**

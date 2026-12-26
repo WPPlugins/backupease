@@ -67,7 +67,13 @@ final class Features {
 
 		$this->update_hold = Features\UpdateHold::get_instance();
 
+		( new Features\S3Destination() )->register( Plugin::is_pro_active() );
+
 		new SiteHealth();
+
+		Restore\ForeignBackup::init();
+
+		Restore\BackupVerifier::init();
 	}
 
 	/**

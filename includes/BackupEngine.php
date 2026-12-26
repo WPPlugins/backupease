@@ -20,6 +20,11 @@ final class BackupEngine {
 	public const START_LOCK_NAME = 'start-backup.lock';
 
 	/**
+	 * Name of the lock file that lets only one process run a backup's completion work.
+	 */
+	private const COMPLETION_LOCK_NAME = 'completion.lock';
+
+	/**
 	 * Backup process states
 	 */
 	const STATE_IDLE = 'idle';
@@ -260,10 +265,14 @@ final class BackupEngine {
 		}
 		
 		if ( $required_bytes > 0 ) {
-			$space_check = $file_handler->check_disk_space( $required_bytes );
+			$space_check = $this->check_space_after_retention(
+				static function () use ( $file_handler, $required_bytes ) {
+					return $file_handler->check_disk_space( $required_bytes );
+				},
+				$trigger,
+				isset( $options['schedule_id'] ) ? (string) $options['schedule_id'] : ''
+			);
 			if ( is_wp_error( $space_check ) ) {
-				Logger::warning( 'Disk space check failed: ' . $space_check->get_error_message() );
-				
 				return $space_check;
 			}
 		}
@@ -302,7 +311,54 @@ final class BackupEngine {
 
 		return $initial_state;
 	}
-	
+
+	/**
+	 * Check the free disk space, and when it is short apply the local retention rule and check again.
+	 *
+	 * Old local copies that retention never removed can be what fills the disk, and
+	 * refusing every backup then means the site can never free that space by itself.
+	 * Only this run's own source is cleaned, its newest backup is always kept, and a
+	 * source whose local rule is off loses nothing.
+	 *
+	 * @param callable $check       Runs the check: true, or a WP_Error when space is short.
+	 * @param string   $trigger     What started the run.
+	 * @param string   $schedule_id Schedule of the run, or ''.
+	 *
+	 * @return true|WP_Error
+	 */
+	private function check_space_after_retention( callable $check, string $trigger, string $schedule_id ) {
+		$result = $check();
+
+		if ( ! is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		Logger::warning( 'Disk space check failed: ' . $result->get_error_message() );
+
+		$cleanup = BackupHistory::cleanup_backups_by_provider(
+			'local',
+			[
+				'trigger'     => $trigger,
+				'schedule_id' => $schedule_id,
+				'keep_newest' => true,
+			]
+		);
+
+		if ( empty( $cleanup['deleted'] ) ) {
+			return $result;
+		}
+
+		Logger::info( sprintf( 'Local retention removed %d old backup(s) to make room. Checking the disk space again.', (int) $cleanup['deleted'] ) );
+
+		$result = $check();
+
+		if ( is_wp_error( $result ) ) {
+			Logger::warning( 'Disk space check failed again: ' . $result->get_error_message() );
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Start backup using WP-CLI (background process)
 	 *
@@ -1184,6 +1240,8 @@ final class BackupEngine {
 					$state['progress'] = $this->smooth_progress( (float) $gd_last_slot['end_pct'], $state['progress'] ?? 0 );
 					$state['db_uploaded']        = $upload_state['db_uploaded'] ?? false;
 					$state['zip_uploaded']       = $upload_state['zip_uploaded'] ?? false;
+					$state['googledrive_db_file_id']  = $upload_state['googledrive_db_file_id'] ?? ( $state['googledrive_db_file_id'] ?? '' );
+					$state['googledrive_zip_file_id'] = $upload_state['googledrive_zip_file_id'] ?? ( $state['googledrive_zip_file_id'] ?? '' );
 					$this->save_state( $state );
 				} else {
 					$state = array_merge( $state, $upload_state );
@@ -1304,11 +1362,13 @@ final class BackupEngine {
 			$state['completed_at'] = wp_date( 'Y-m-d H:i:s' );
 			$this->save_state( $state );
 
-			if ( ! in_array( 'local', $storage_destinations, true ) && empty( $state['failed_destinations'] ) ) {
-				$this->cleanup_after_upload( $state );
-			}
+			$cleanup_local = ! in_array( 'local', $storage_destinations, true ) && empty( $state['failed_destinations'] );
 
 			if ( ! empty( $state['backup_history_id'] ) ) {
+				if ( $cleanup_local ) {
+					$this->cleanup_after_upload( $state );
+				}
+
 				do_action( 'backupease_after_backup_complete', $state['backup_history_id'], $state );
 
 				return $state;
@@ -1337,12 +1397,16 @@ final class BackupEngine {
 			$state['backup_history_id'] = $backup_id;
 			$this->save_state( $state );
 
+			if ( $cleanup_local ) {
+				$this->cleanup_after_upload( $state );
+			}
+
 			do_action( 'backupease_after_backup_complete', $backup_id, $state );
 		}
 
 		return $state;
 	}
-	
+
 	/**
 	 * Process Google Drive upload
 	 *
@@ -1408,6 +1472,7 @@ final class BackupEngine {
 				[
 					'progress_start' => $db_slot['start_pct'] ?? 75.0,
 					'progress_end'   => $db_slot['end_pct'] ?? 100.0,
+					'room_bytes'     => ! empty( $state['zip_file'] ) ? $this->local_file_size( $state['db_file'] ) + $this->local_file_size( $state['zip_file'] ) : 0,
 				]
 			);
 
@@ -1822,22 +1887,45 @@ final class BackupEngine {
 
 		$this->save_state( $state );
 
+		if ( ! $this->acquire_file_lock( 'save-history.lock' ) ) {
+			return $state;
+		}
+
+		$disk_state = $this->get_state();
+		if ( empty( $state['backup_history_id'] ) && ! empty( $disk_state['backup_history_id'] ) ) {
+			$state['backup_history_id'] = $disk_state['backup_history_id'];
+		}
+
+		if ( empty( $state['backup_history_id'] ) ) {
+			$existing = $this->find_record_for_files( $state );
+
+			if ( $existing > 0 ) {
+				$state['backup_history_id'] = $existing;
+				$this->save_state( $state );
+
+				Logger::info( 'Recovered backup already had a history record, ID: ' . $existing );
+			}
+		}
+
 		if ( empty( $state['backup_history_id'] ) ) {
 			$backup_id = BackupHistory::save_backup(
 				[
-					'started_at'          => $state['started_at'] ?? wp_date( 'Y-m-d H:i:s' ),
-					'completed_at'        => $state['completed_at'],
-					'method'              => ( $state['use_wpcli'] ?? false ) ? 'wpcli' : 'php',
-					'trigger'             => $state['trigger'] ?? 'manual',
-					'label'               => $state['label'] ?? '',
-					'schedule_id'         => $state['schedule_id'] ?? '',
-					'db_file'             => $state['db_file'] ?? '',
-					'zip_file'            => $state['zip_file'] ?? '',
-					'include_db'          => (bool) ( $state['include_db'] ?? true ),
-					'include_files'       => (bool) ( $state['include_files'] ?? true ),
-					'status'              => 'complete',
-					'storage_locations'   => $state['uploads_complete'] ?? [ 'local' ],
-					'failed_destinations' => $state['failed_destinations'] ?? [],
+					'started_at'              => $state['started_at'] ?? wp_date( 'Y-m-d H:i:s' ),
+					'completed_at'            => $state['completed_at'],
+					'method'                  => ( $state['use_wpcli'] ?? false ) ? 'wpcli' : 'php',
+					'trigger'                 => $state['trigger'] ?? 'manual',
+					'label'                   => $state['label'] ?? '',
+					'schedule_id'             => $state['schedule_id'] ?? '',
+					'db_file'                 => $state['db_file'] ?? '',
+					'zip_file'                => $state['zip_file'] ?? '',
+					'include_db'              => (bool) ( $state['include_db'] ?? true ),
+					'include_files'           => (bool) ( $state['include_files'] ?? true ),
+					'status'                  => 'complete',
+					'storage_locations'       => $state['uploads_complete'] ?? [ 'local' ],
+					'failed_destinations'     => $state['failed_destinations'] ?? [],
+					'googledrive_db_file_id'  => $state['googledrive_db_file_id'] ?? '',
+					'googledrive_zip_file_id' => $state['googledrive_zip_file_id'] ?? '',
+					'defer_index'             => true,
 				]
 			);
 
@@ -1847,7 +1935,151 @@ final class BackupEngine {
 			Logger::info( 'Recovered backup saved to history, ID: ' . $backup_id );
 		}
 
+		$this->release_file_lock( 'save-history.lock' );
+
+		if ( ! empty( $state['backup_history_id'] ) ) {
+			$state = $this->run_completion_once( $state );
+		}
+
 		return $state;
+	}
+
+	/**
+	 * The complete record that already points at the files of this run.
+	 *
+	 * @param array $state Backup state.
+	 *
+	 * @return int Record ID, or 0.
+	 */
+	private function find_record_for_files( array $state ): int {
+		$matches = null;
+
+		foreach ( [ 'db_file', 'zip_file' ] as $key ) {
+			if ( empty( $state[ $key ] ) ) {
+				continue;
+			}
+
+			$ids     = BackupHistory::find_by_file( (string) $state[ $key ] );
+			$matches = null === $matches ? $ids : array_intersect( $matches, $ids );
+		}
+
+		foreach ( (array) $matches as $id ) {
+			if ( 'complete' === get_post_meta( (int) $id, '_backupease_status', true ) ) {
+				return (int) $id;
+			}
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Run the work that follows a finished backup, once per run.
+	 *
+	 * The completion action (retention, the email, the remote file keys) never waits on
+	 * a large hash: a small backup is hashed before it, a large cloud-only one after it,
+	 * and a large local one by the cron event. The index is optional: a failure there is
+	 * logged and never stops the completion work. A `completion_fired` flag in the state,
+	 * set under a lock, keeps a second process (a recovery, a second worker) from
+	 * running it again.
+	 *
+	 * Public because the WP-CLI worker (CLI\BackupCommand::run_background()) finishes
+	 * its runs outside this class.
+	 *
+	 * @param array $state Backup state, with backup_history_id when the record was saved.
+	 *
+	 * @return array Updated state.
+	 */
+	public function run_completion_once( array $state ): array {
+		if ( ! $this->acquire_file_lock( self::COMPLETION_LOCK_NAME ) ) {
+			Logger::info( 'Backup completion work skipped: another process is running it' );
+
+			return $state;
+		}
+
+		$disk_state = $this->get_state();
+		$fire       = empty( $state['completion_fired'] ) && empty( $disk_state['completion_fired'] );
+
+		if ( $fire ) {
+			$state['completion_fired'] = true;
+			$this->save_state( $state );
+		}
+
+		$this->release_file_lock( self::COMPLETION_LOCK_NAME );
+
+		if ( ! $fire ) {
+			return $state;
+		}
+
+		$backup_id = $state['backup_history_id'] ?? 0;
+
+		$this->update_restore_point_index( (int) $backup_id, false );
+
+		do_action( 'backupease_after_backup_complete', $backup_id, $state );
+
+		$this->update_restore_point_index( (int) $backup_id, true );
+
+		return $state;
+	}
+
+	/**
+	 * Hash a saved backup and update the restore point index, logging any failure.
+	 *
+	 * @param int  $backup_id    Backup record ID, or 0.
+	 * @param bool $inline_large Whether a large cloud-only backup is hashed now.
+	 *
+	 * @return void
+	 */
+	private function update_restore_point_index( int $backup_id, bool $inline_large ): void {
+		if ( $backup_id <= 0 ) {
+			return;
+		}
+
+		try {
+			Restore\RestorePointIndex::backup_saved( $backup_id, $inline_large );
+		} catch ( \Throwable $e ) {
+			Logger::warning( sprintf( 'Restore point index not updated for backup #%d: %s', $backup_id, $e->getMessage() ) );
+		}
+	}
+
+	/**
+	 * Take an exclusive lock file in the staging directory.
+	 *
+	 * A lock older than 30 seconds, far longer than the work it guards takes, was left
+	 * by a process that died and is cleared first.
+	 *
+	 * @param string $name Lock file name.
+	 *
+	 * @return bool True when this process holds the lock.
+	 */
+	private function acquire_file_lock( string $name ): bool {
+		$lock_file = $this->staging_dir . '/' . $name;
+
+		if ( file_exists( $lock_file ) && ( time() - (int) @filemtime( $lock_file ) ) > 30 ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			wp_delete_file( $lock_file );
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged
+		$handle = @fopen( $lock_file, 'x' );
+
+		if ( false === $handle ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $handle );
+
+		return true;
+	}
+
+	/**
+	 * Release a lock taken by acquire_file_lock().
+	 *
+	 * @param string $name Lock file name.
+	 *
+	 * @return void
+	 */
+	private function release_file_lock( string $name ): void {
+		wp_delete_file( $this->staging_dir . '/' . $name );
 	}
 
 	/**

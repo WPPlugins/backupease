@@ -16,6 +16,7 @@ defined( 'ABSPATH' ) || exit;
 use BackupEase\BackupHistory;
 use BackupEase\Features\UpdatePrompt;
 use BackupEase\Icons;
+use BackupEase\Restore\ForeignBackup;
 use BackupEase\Restore\RestorePoints;
 use BackupEase\UiIcons;
 ?>
@@ -69,8 +70,11 @@ use BackupEase\UiIcons;
 						<div class="date"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'date_format' ), strtotime( $backup['completed_at'] ) ) : '-' ); ?></div>
 						<div class="time"><?php echo esc_html( ! empty( $backup['completed_at'] ) ? date_i18n( get_option( 'time_format' ), strtotime( $backup['completed_at'] ) ) : '' ); ?></div>
 					</div>
-					<div class="backup-label-edit" data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>" data-label="<?php echo esc_attr( $backup['label'] ?? '' ); ?>">
-						<?php if ( ! empty( $backup['label'] ) ) { ?>
+					<?php $is_imported = ForeignBackup::TRIGGER === ( $backup['trigger'] ?? '' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound ?>
+					<div class="backup-label-edit" data-backup-id="<?php echo esc_attr( $backup['id'] ); ?>" data-label="<?php echo esc_attr( $backup['label'] ?? '' ); ?>" data-imported="<?php echo esc_attr( $is_imported ? '1' : '0' ); ?>">
+						<?php if ( ! empty( $backup['label'] ) && $is_imported ) { ?>
+							<div class="backupease-point-source"><?php echo esc_html( $backup['label'] ); ?></div>
+						<?php } elseif ( ! empty( $backup['label'] ) ) { ?>
 							<div class="backup-label-badge"><?php echo esc_html( $backup['label'] ); ?></div>
 						<?php } ?>
 						<button type="button" class="backup-label-edit-btn" title="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>" aria-label="<?php esc_attr_e( 'Edit label', 'backupease' ); ?>"><span class="dashicons dashicons-edit"></span></button>

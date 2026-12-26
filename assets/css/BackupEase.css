@@ -216,6 +216,69 @@
     background: var(--be-surface);
 }
 
+/* Chrome treats the S3 Access Key ID / Secret Access Key pair as a login and
+   paints its own autofill colour (a grey block on the dark scheme). An inset
+   shadow is the only way to cover it; --be-surface is the card colour in both
+   themes, so autofilled fields match the white / transparent ones.
+   Both card ids are listed: #s3compatible-settings is the free card and
+   #backupease-s3compatible-settings is the Pro card. Inputs are matched by
+   type, not class, so the rule does not depend on the card's input class.
+   :autofill sits in its own rules, because a browser that does not know one
+   of the two pseudo-classes drops every selector in the same rule. */
+.backupease-admin-page #s3compatible-settings input[type="text"]:-webkit-autofill,
+.backupease-admin-page #s3compatible-settings input[type="password"]:-webkit-autofill,
+.backupease-admin-page #backupease-s3compatible-settings input[type="text"]:-webkit-autofill,
+.backupease-admin-page #backupease-s3compatible-settings input[type="password"]:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px var(--be-surface) inset;
+    box-shadow: 0 0 0 1000px var(--be-surface) inset;
+    -webkit-text-fill-color: var(--pwp-ink);
+    caret-color: var(--pwp-ink);
+    transition: background-color 9999s;
+}
+
+.backupease-admin-page #s3compatible-settings input[type="text"]:autofill,
+.backupease-admin-page #s3compatible-settings input[type="password"]:autofill,
+.backupease-admin-page #backupease-s3compatible-settings input[type="text"]:autofill,
+.backupease-admin-page #backupease-s3compatible-settings input[type="password"]:autofill {
+    box-shadow: 0 0 0 1000px var(--be-surface) inset;
+    -webkit-text-fill-color: var(--pwp-ink);
+    caret-color: var(--pwp-ink);
+    transition: background-color 9999s;
+}
+
+.backupease-admin-page #s3compatible-settings input[type="text"]:-webkit-autofill:focus,
+.backupease-admin-page #s3compatible-settings input[type="password"]:-webkit-autofill:focus,
+.backupease-admin-page #backupease-s3compatible-settings input[type="text"]:-webkit-autofill:focus,
+.backupease-admin-page #backupease-s3compatible-settings input[type="password"]:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px var(--be-surface) inset, 0 0 0 3px rgba(var(--pwp-moss-rgb), 0.1);
+    box-shadow: 0 0 0 1000px var(--be-surface) inset, 0 0 0 3px rgba(var(--pwp-moss-rgb), 0.1);
+}
+
+.backupease-admin-page #s3compatible-settings input[type="text"]:autofill:focus,
+.backupease-admin-page #s3compatible-settings input[type="password"]:autofill:focus,
+.backupease-admin-page #backupease-s3compatible-settings input[type="text"]:autofill:focus,
+.backupease-admin-page #backupease-s3compatible-settings input[type="password"]:autofill:focus {
+    box-shadow: 0 0 0 1000px var(--be-surface) inset, 0 0 0 3px rgba(var(--pwp-moss-rgb), 0.1);
+}
+
+/* S3 endpoints, regions, buckets and keys are URLs and codes, so every
+   credential field types and aligns left to right, also in RTL admins. */
+.backupease-admin-page #s3compatible-settings input[type="text"],
+.backupease-admin-page #s3compatible-settings input[type="password"],
+.backupease-admin-page #backupease-s3compatible-settings input[type="text"],
+.backupease-admin-page #backupease-s3compatible-settings input[type="password"] {
+    direction: ltr;
+    text-align: left;
+}
+
+/* The shared .description style removes the list indent, so the step numbers
+   hung outside the card edge. This indent keeps them in line with the fields
+   and flips sides by itself in right-to-left languages. */
+.backupease-admin-page #s3compatible-settings ol.description {
+    margin: 0 0 4px;
+    padding-inline-start: 18px;
+}
+
 /* Selects match the white inputs, but only background-COLOR is overridden so
    the dropdown-arrow background-image set on the base rule is preserved. */
 .backupease-admin-page[data-theme="light"] select {
@@ -2033,6 +2096,33 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     margin-top: 4px;
 }
 
+/* Backup log table - checksums and last Verify result below the status pill */
+.backupease-admin-page .be-log-checksums {
+    margin-block-start: 6px;
+    font-size: 11px;
+    color: var(--be-muted);
+}
+
+.backupease-admin-page .be-log-checksum {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-block-end: 4px;
+}
+
+.backupease-admin-page .be-log-checksum code {
+    font-family: var(--be-font-mono), monospace;
+    font-size: 11px;
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
+.backupease-admin-page .be-log-checksum-copy {
+    padding-block: 0;
+    padding-inline: 6px;
+    font-size: 11px;
+}
+
 
 .backupease-admin-page .backup-label-edit {
     display: flex;
@@ -2041,6 +2131,17 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
 }
 
 .backupease-admin-page .backup-label-edit .backup-label-badge {
+    cursor: pointer;
+}
+
+/* Imported backups: the long source label is a plain muted line, as on the Restore tab. */
+.backupease-admin-page .backup-label-edit .backupease-point-source {
+    flex: 0 0 auto;
+    inline-size: max-content;
+    max-inline-size: 22em;
+    margin-block-start: 4px;
+    font-size: 12px;
+    color: var(--be-muted);
     cursor: pointer;
 }
 
@@ -4382,6 +4483,144 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     border-top: 1px solid var(--be-line);
 }
 
+/* Google Drive folder picker, added by BackupEase.js under the connected Folder ID box */
+.backupease-admin-page .gd-settings-panel .gd-folder-pick-btn {
+    align-self: flex-start;
+    margin-block-start: 10px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-block-start: 16px;
+    padding: 16px;
+    border: 1px solid var(--be-line);
+    border-radius: var(--pwp-radius-md);
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-picker[hidden] {
+    display: none;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-picker > .description {
+    margin: 0;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-fieldset legend {
+    padding: 0;
+    margin-block-end: 10px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-list {
+    max-block-size: 240px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-block: 4px;
+    padding-inline: 6px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-list .pwp-alert,
+.backupease-admin-page .gd-settings-panel .gd-folder-list .description {
+    margin: 0;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-block: 4px;
+}
+
+/* Folders hidden by the filter box. */
+.backupease-admin-page .gd-settings-panel .gd-folder-option[hidden] {
+    display: none;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-filter {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-block-end: 6px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-filter label {
+    margin: 0;
+}
+
+/* WordPress admin gives inputs a side margin, which made the full-width filter box wider than the list. */
+.backupease-admin-page .gd-settings-panel .gd-folder-filter input {
+    margin: 0;
+}
+
+/* Long folder names wrap instead of widening the list. */
+.backupease-admin-page .gd-settings-panel .gd-folder-option label {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-filter input:focus-visible {
+    outline: 2px solid var(--be-moss);
+    outline-offset: 2px;
+}
+
+/* The plugin-wide checked rule above draws no mark, so the chosen folder gets a moss dot. */
+.backupease-admin-page .gd-settings-panel .gd-folder-option input[type="radio"] {
+    position: relative;
+    flex-shrink: 0;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-option input[type="radio"]:checked {
+    border-color: var(--be-moss);
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-option input[type="radio"]:checked::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 8px;
+    height: 8px;
+    margin: 0;
+    border-radius: 50%;
+    background: var(--be-moss);
+    transform: translate( -50%, -50% );
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-option input:focus-visible,
+.backupease-admin-page .gd-settings-panel .gd-folder-create input:focus-visible {
+    outline: 2px solid var(--be-moss);
+    outline-offset: 2px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-create {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-create label {
+    flex-basis: 100%;
+    margin: 0;
+}
+
+.backupease-admin-page .gd-settings-panel .gd-folder-create input {
+    flex: 1 1 200px;
+}
+
+/* Empty status line takes no space; it stays rendered so screen readers keep the live region. */
+.backupease-admin-page .gd-settings-panel .gd-folder-status:empty {
+    margin-block-start: -10px;
+}
+
 /* Redirect URI reminder - visible only in advanced mode above Step 5 inputs */
 .backupease-admin-page .gd-redirect-reminder {
     margin-bottom: 20px;
@@ -4413,19 +4652,29 @@ body.backupease-theme-light.backupease-admin-page #wpbody-content {
     align-self: flex-start;
 }
 
-.backupease-admin-page .gd-test-creds-btn {
+/* Test connection under the Drive Connected banner: the banner's 16px
+   margin plus the card body's 20px flex gap already space it, so pull the
+   block up to sit about 12px under the banner. */
+.backupease-admin-page .gd-status-connected + .gd-test-block {
+    margin-block-start: -24px;
+}
+
+.backupease-admin-page .gd-test-creds-btn,
+.backupease-admin-page .gd-test-storage-btn {
     align-self: flex-start;
     display: inline-flex;
     align-items: center;
     gap: 6px;
 }
 
-.backupease-admin-page .gd-test-creds-btn svg {
+.backupease-admin-page .gd-test-creds-btn svg,
+.backupease-admin-page .gd-test-storage-btn svg {
     width: 13px;
     height: 13px;
 }
 
-.backupease-admin-page .gd-test-creds-btn[disabled] {
+.backupease-admin-page .gd-test-creds-btn[disabled],
+.backupease-admin-page .gd-test-storage-btn[disabled] {
     opacity: 0.55;
     cursor: not-allowed;
 }
@@ -4965,6 +5214,16 @@ body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
     gap: 8px;
 }
 
+#backupease-restore-confirm .pwp-field-label.is-disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+#backupease-restore-confirm .pwp-field-label.is-disabled input:disabled {
+    cursor: not-allowed;
+    opacity: 1;
+}
+
 #settings-panel-emergency .emergency-link-field {
     margin: 20px 0;
     max-width: 400px;
@@ -5018,7 +5277,49 @@ body.backupease-theme-light .backupease-review-notice .be-rr-btn-text:focus {
     margin-top: 4px;
 }
 
+#backupease-restore-list .backupease-point-source {
+    margin-block-start: 4px;
+    font-size: 12px;
+    color: var(--be-muted);
+}
+
 #backupease-restore-dismiss,
 #backupease-restore-cancel {
     align-self: flex-start;
+}
+
+/* In-page confirm dialog (BackupEase.confirmAction), used instead of window.confirm(). */
+.backupease-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.5);
+}
+
+.backupease-confirm {
+    width: 100%;
+    max-width: 440px;
+    padding: 20px 24px;
+    border: 1px solid var(--be-line, #dcdcde);
+    border-radius: 8px;
+    background: var(--be-surface, #fff);
+    color: var(--be-ink, #1d2327);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+
+.backupease-confirm-message {
+    margin: 0 0 20px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.backupease-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
 }

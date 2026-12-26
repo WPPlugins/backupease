@@ -38,6 +38,23 @@ final class Scheduler {
 	public const CONNECTION_CHECK_HOOK = 'backupease_check_connections';
 
 	/**
+	 * Cron hook for one more try of a run that landed while another backup or a restore was
+	 * running. Args: schedule id, try number. A separate hook, so the schedule's own event
+	 * (same hook, no args) is never moved, found or cleared by mistake.
+	 */
+	public const RETRY_HOOK = 'backupease_scheduled_retry';
+
+	/**
+	 * Wait before trying a blocked run again.
+	 */
+	private const RETRY_DELAY = 15 * MINUTE_IN_SECONDS;
+
+	/**
+	 * Tries after the first, before the run is reported as failed.
+	 */
+	private const RETRY_MAX = 3;
+
+	/**
 	 * Local retention policies a schedule can use. 'global' follows Settings > Retention.
 	 */
 	public const LOCAL_RETENTION_POLICIES = [ 'global', 'count', 'days', 'both' ];
@@ -123,6 +140,8 @@ final class Scheduler {
 		add_filter( 'pre_unschedule_event', [ $this, 'note_late_event' ], 10, 3 );
 
 		$this->register_cron_callbacks();
+
+		add_action( self::RETRY_HOOK, [ $this, 'run_schedule' ], 10, 2 );
 
 		add_action( 'admin_init', [ $this, 'queue_missing_events' ] );
 
@@ -293,6 +312,13 @@ final class Scheduler {
 			];
 		}
 
+		if ( ! isset( $schedules['fortnightly'] ) ) {
+			$schedules['fortnightly'] = [
+				'interval' => 2 * WEEK_IN_SECONDS,
+				'display'  => esc_html__( 'Every two weeks', 'backupease' ),
+			];
+		}
+
 		if ( ! isset( $schedules['monthly'] ) ) {
 			$schedules['monthly'] = [
 				'interval' => 30 * DAY_IN_SECONDS,
@@ -452,6 +478,7 @@ final class Scheduler {
 		update_option( self::OPTION_KEY, $schedules );
 
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		$this->clear_retries( $id );
 		if ( $entry['enabled'] ) {
 			$this->schedule_cron_event( $id, $entry );
 		}
@@ -476,6 +503,7 @@ final class Scheduler {
 		}
 
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		$this->clear_retries( $id );
 		wp_clear_scheduled_hook( self::FAILED_RETRY_HOOK, [ $id ] );
 
 		unset( $schedules[ $id ] );
@@ -505,6 +533,7 @@ final class Scheduler {
 		update_option( self::OPTION_KEY, $schedules );
 
 		wp_clear_scheduled_hook( self::HOOK_PREFIX . $id );
+		$this->clear_retries( $id );
 		if ( $enabled ) {
 			$this->schedule_cron_event( $id, $schedules[ $id ] );
 		}
@@ -573,9 +602,11 @@ final class Scheduler {
 		}
 
 		return [
-			'daily'   => DAY_IN_SECONDS,
-			'weekly'  => WEEK_IN_SECONDS,
-			'monthly' => 30 * DAY_IN_SECONDS,
+			'twicedaily'  => 12 * HOUR_IN_SECONDS,
+			'daily'       => DAY_IN_SECONDS,
+			'weekly'      => WEEK_IN_SECONDS,
+			'fortnightly' => 2 * WEEK_IN_SECONDS,
+			'monthly'     => 30 * DAY_IN_SECONDS,
 		][ $frequency ] ?? 0;
 	}
 
@@ -820,11 +851,12 @@ final class Scheduler {
 	/**
 	 * Run a single schedule by id (cron callback target).
 	 *
-	 * @param string $id Schedule id.
+	 * @param string $id      Schedule id.
+	 * @param int    $attempt Try number when fired by {@see self::RETRY_HOOK}, 0 for the schedule's own event.
 	 *
 	 * @return bool|\WP_Error True when the run was handed to the engine, WP_Error otherwise.
 	 */
-	public function run_schedule( string $id ) {
+	public function run_schedule( string $id, int $attempt = 0 ) {
 		$schedule = $this->get_schedule( $id );
 
 		if ( null === $schedule ) {
@@ -845,11 +877,13 @@ final class Scheduler {
 			);
 		}
 
-		if ( null !== $this->get_day_of_month( $schedule ) && false === wp_next_scheduled( self::HOOK_PREFIX . $id ) ) {
-			$this->schedule_cron_event( $id, $schedule );
-		}
+		if ( 0 === $attempt ) {
+			if ( null !== $this->get_day_of_month( $schedule ) && false === wp_next_scheduled( self::HOOK_PREFIX . $id ) ) {
+				$this->schedule_cron_event( $id, $schedule );
+			}
 
-		$this->align_next_run( $id, $schedule );
+			$this->align_next_run( $id, $schedule );
+		}
 
 		\BackupEase\Logger::info( sprintf( 'Scheduled backup triggered: %s (id %s)', $schedule['name'] ?? $id, $id ) );
 
@@ -905,7 +939,7 @@ final class Scheduler {
 		$engine = BackupEngine::get_instance();
 
 		$options = [
-			'exclusions'           => isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [],
+			'exclusions'           => Exclusions::with_detected_backup_dirs( isset( $schedule['excluded_files'] ) ? (array) $schedule['excluded_files'] : [] ),
 			'excluded_tables'      => isset( $schedule['excluded_tables'] ) ? (array) $schedule['excluded_tables'] : [],
 			'schedule_id'          => $id,
 			'skipped_destinations' => $blocked_destinations,
@@ -913,10 +947,24 @@ final class Scheduler {
 
 		$result = $engine->start_backup( $usable_destinations, $include_db, $include_files, 'scheduled', '', $options );
 
-		if ( is_wp_error( $result ) && 'backup_running' === $result->get_error_code() ) {
+		$busy = is_wp_error( $result ) && in_array( $result->get_error_code(), [ 'backup_running', 'restore_running' ], true );
+		$running = $busy && \BackupEase\BackupEngine::is_backup_running() ? $engine->get_state() : null;
+		$own     = $busy && 'backup_running' === $result->get_error_code() && ( ( null === $running && 0 === $attempt ) || ( null !== $running && (string) ( $running['schedule_id'] ?? '' ) === $id ) );
+
+		if ( $busy && 'backup_running' === $result->get_error_code() && ( $own || wp_doing_ajax() ) ) {
 			\BackupEase\Logger::info( 'Scheduled backup skipped: a backup is already in progress' );
 
 			return $result;
+		}
+
+		if ( $busy && ! wp_doing_ajax() ) {
+			if ( $id !== $this->get_retry_run_id() && $this->retry_later( $id, $attempt, $result ) ) {
+				return $result;
+			}
+
+			$this->record_blocked_run( $schedule, $id, [], $include_db, $include_files, $result->get_error_message() );
+
+			$this->clear_retries( $id );
 		}
 
 		if ( is_wp_error( $result ) ) {
@@ -927,7 +975,55 @@ final class Scheduler {
 			return $result;
 		}
 
+		$this->clear_retries( $id );
+
 		return true;
+	}
+
+	/**
+	 * Queue one more try of a run that another backup or a restore blocked.
+	 *
+	 * @param string    $id      Schedule id.
+	 * @param int       $attempt Try number of the run that was blocked.
+	 * @param \WP_Error $result  Why it was blocked.
+	 *
+	 * @return bool True when the run is taken care of (a try queued, or the next run comes sooner), false when out of tries.
+	 */
+	private function retry_later( string $id, int $attempt, \WP_Error $result ): bool {
+		$at   = time() + self::RETRY_DELAY;
+		$next = wp_next_scheduled( self::HOOK_PREFIX . $id );
+		$why  = 'restore_running' === $result->get_error_code() ? 'A restore is running' : 'Another backup is running';
+
+		if ( $attempt >= self::RETRY_MAX ) {
+			return false;
+		}
+
+		if ( false !== $next && $next <= $at ) {
+			\BackupEase\Logger::info( sprintf( 'Scheduled backup %s skipped: %s and its next run is sooner than a retry', $id, $why ) );
+
+			return true;
+		}
+
+		if ( false === wp_next_scheduled( self::RETRY_HOOK, [ $id, $attempt + 1 ] ) && false === wp_schedule_single_event( $at, self::RETRY_HOOK, [ $id, $attempt + 1 ] ) ) {
+			return false;
+		}
+
+		\BackupEase\Logger::info( sprintf( 'Scheduled backup %s: %s, trying again in %d minutes (try %d of %d)', $id, $why, self::RETRY_DELAY / MINUTE_IN_SECONDS, $attempt + 1, self::RETRY_MAX ) );
+
+		return true;
+	}
+
+	/**
+	 * Remove every try still waiting for a schedule.
+	 *
+	 * @param string $id Schedule id.
+	 *
+	 * @return void
+	 */
+	private function clear_retries( string $id ): void {
+		for ( $try = 1; $try <= self::RETRY_MAX; $try++ ) {
+			wp_clear_scheduled_hook( self::RETRY_HOOK, [ $id, $try ] );
+		}
 	}
 
 	/**
@@ -1155,7 +1251,7 @@ final class Scheduler {
 			$name = __( 'Backup Schedule', 'backupease' );
 		}
 
-		$valid_frequencies = apply_filters( 'backupease_valid_schedule_frequencies', [ 'daily', 'weekly', 'monthly' ] );
+		$valid_frequencies = apply_filters( 'backupease_valid_schedule_frequencies', [ 'twicedaily', 'daily', 'weekly', 'fortnightly', 'monthly' ] );
 		$frequency         = isset( $data['frequency'] ) ? (string) $data['frequency'] : 'daily';
 		if ( ! in_array( $frequency, $valid_frequencies, true ) ) {
 			return new WP_Error( 'invalid_frequency', esc_html__( 'Invalid frequency.', 'backupease' ) );
@@ -1311,22 +1407,26 @@ final class Scheduler {
 		$hook = self::HOOK_PREFIX . $id;
 		$next = wp_next_scheduled( $hook );
 
-		if ( false === $next || null !== $this->get_day_of_month( $schedule ) || empty( $schedule['enabled'] ) || ! in_array( $schedule['frequency'] ?? '', [ 'daily', 'weekly', 'monthly' ], true ) ) {
+		if ( false === $next || null !== $this->get_day_of_month( $schedule ) || empty( $schedule['enabled'] ) || ! in_array( $schedule['frequency'] ?? '', [ 'twicedaily', 'daily', 'weekly', 'fortnightly', 'monthly' ], true ) ) {
 			return;
 		}
 
 		$parts  = explode( ':', (string) ( $schedule['time'] ?? '02:00' ) );
 		$wanted = null;
 
-		foreach ( [ -1, 0, 1 ] as $offset ) {
-			$candidate = new \DateTime( '@' . $next );
-			$candidate->setTimezone( wp_timezone() );
-			$candidate->modify( sprintf( '%+d day', $offset ) );
-			$candidate->setTime( (int) $parts[0], isset( $parts[1] ) ? (int) $parts[1] : 0, 0 );
-			$stamp = $candidate->getTimestamp();
+		$hours = 'twicedaily' === $schedule['frequency'] ? [ (int) $parts[0], (int) $parts[0] + 12 ] : [ (int) $parts[0] ];
 
-			if ( null === $wanted || abs( $stamp - (int) $next ) < abs( $wanted - (int) $next ) ) {
-				$wanted = $stamp;
+		foreach ( [ -1, 0, 1 ] as $offset ) {
+			foreach ( $hours as $hour ) {
+				$candidate = new \DateTime( '@' . $next );
+				$candidate->setTimezone( wp_timezone() );
+				$candidate->modify( sprintf( '%+d day', $offset ) );
+				$candidate->setTime( $hour, isset( $parts[1] ) ? (int) $parts[1] : 0, 0 );
+				$stamp = $candidate->getTimestamp();
+
+				if ( null === $wanted || abs( $stamp - (int) $next ) < abs( $wanted - (int) $next ) ) {
+					$wanted = $stamp;
+				}
 			}
 		}
 
@@ -1468,6 +1568,8 @@ final class Scheduler {
 			]
 		);
 
+		\BackupEase\Logger::info( 'Retention cleanup after backup: ' . $cleanup_result['message'] );
+
 		$done_id = (string) ( $state['schedule_id'] ?? '' );
 
 		if ( '' !== $done_id ) {
@@ -1526,7 +1628,7 @@ final class Scheduler {
 				$target->modify( 'first day of next month' );
 				$this->set_day_of_month( $target, $day_of_month, $hour, $min );
 			}
-		} elseif ( in_array( $frequency, [ 'weekly', 'monthly' ], true ) && null !== $day ) {
+		} elseif ( in_array( $frequency, [ 'weekly', 'fortnightly', 'monthly' ], true ) && null !== $day ) {
 			$current_dow = (int) $target->format( 'w' );
 			$diff        = ( $day - $current_dow + 7 ) % 7;
 
@@ -1538,6 +1640,17 @@ final class Scheduler {
 		} else {
 			if ( $target <= $now ) {
 				$target->modify( '+1 day' );
+			}
+
+			if ( 'twicedaily' === $frequency ) {
+				$second = clone $now;
+				$second->setTime( ( $hour + 12 ) % 24, $min, 0 );
+				if ( $second <= $now ) {
+					$second->modify( '+1 day' );
+				}
+				if ( $second < $target ) {
+					$target = $second;
+				}
 			}
 		}
 
@@ -1596,8 +1709,8 @@ final class Scheduler {
 	/**
 	 * Send the full-failure notification email (adaptive light/dark template).
 	 *
-	 * Kept separate from send_notification()/build_html_email(), which still
-	 * handle the success and partial-failure states unchanged.
+	 * Kept separate from send_notification()/build_html_email(), which
+	 * handle the success and partial-failure states in the same shell.
 	 *
 	 * @param string $error_message Error message text.
 	 * @param string $trigger       'manual' or 'scheduled'.
@@ -1680,7 +1793,7 @@ final class Scheduler {
 	}
 
 	/**
-	 * Resolve which color theme the failure email should render in.
+	 * Resolve which color theme the notification emails should render in.
 	 *
 	 * The explicit `schedule_email_theme` setting (Settings → Notifications)
 	 * wins when set to 'light' or 'dark'. When it's 'auto' (the default),
@@ -1757,7 +1870,7 @@ final class Scheduler {
 			esc_html__( '[%s] Backup Notification Test', 'backupease' ),
 			wp_specialchars_decode( $site_name, ENT_QUOTES )
 		);
-		$html_body  = $this->build_html_email( $site_name, [ 'success' => true, 'test' => true ], [] );
+		$html_body  = $this->build_html_email( $site_name, [ 'success' => true, 'test' => true ], [], $this->resolve_notification_theme( $addresses[0] ) );
 
 		$sent = wp_mail( $recipients, $subject, $html_body, [ 'Content-Type: text/html; charset=UTF-8' ] );
 
@@ -1846,10 +1959,17 @@ final class Scheduler {
 				$details['storage_locations']   = is_array( $storage_locations ) ? $storage_locations : [];
 				$details['failed_destinations'] = is_array( $failed_destinations ) ? $failed_destinations : [];
 				$details['failed_reasons']      = self::get_failure_reasons( (int) $backup_id );
+				$details['checksums']           = [];
+
+				foreach ( [ 'db', 'zip' ] as $part ) {
+					if ( $details[ $part . '_size' ] > 0 ) {
+						$details['checksums'][ $part ] = (string) get_post_meta( $backup_id, '_backupease_' . $part . '_sha256', true );
+					}
+				}
 			}
 		}
 
-		$html_body = $this->build_html_email( $site_name, $details, is_array( $cleanup_result ) ? $cleanup_result : [] );
+		$html_body = $this->build_html_email( $site_name, $details, is_array( $cleanup_result ) ? $cleanup_result : [], $this->resolve_notification_theme( $admin_email ) );
 
 		$this->send_html_mail( $admin_email, $subject, $html_body );
 	}
@@ -1860,10 +1980,11 @@ final class Scheduler {
 	 * @param string $site_name      The site name.
 	 * @param array  $details        Backup detail fields.
 	 * @param array  $cleanup_result Retention cleanup stats.
+	 * @param string $theme          'light', 'dark', or 'auto' (client `prefers-color-scheme` decides).
 	 *
 	 * @return string
 	 */
-	private function build_html_email( string $site_name, array $details, array $cleanup_result ): string {
+	private function build_html_email( string $site_name, array $details, array $cleanup_result, string $theme = 'auto' ): string {
 		$success          = ! empty( $details['success'] );
 		$has_failures     = ! empty( $details['failed_destinations'] );
 		$started_at       = $details['started_at'] ?? '';
@@ -1877,170 +1998,165 @@ final class Scheduler {
 		$admin_url        = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) );
 		$domain           = wp_parse_url( home_url(), PHP_URL_HOST );
 		$domain           = is_string( $domain ) ? $domain : '';
+		$colors           = $this->get_failure_email_palette( 'dark' === $theme ? 'dark' : 'light' );
 
 		if ( ! empty( $details['test'] ) ) {
-			$header_color = '#3b82f6';
+			$status_kind  = 'info';
 			$status_label = esc_html__( 'Test Email: notifications work', 'backupease' );
 			$status_icon  = '&#10003;';
 		} elseif ( ! $success ) {
-			$header_color = '#ef4444';
+			$status_kind  = 'error';
 			$status_label = esc_html__( 'Backup Failed', 'backupease' );
 			$status_icon  = '&#10007;';
 		} elseif ( $has_failures ) {
-			$header_color = '#f59e0b';
+			$status_kind  = 'warn';
 			$status_label = esc_html__( 'Backup Completed (with upload errors)', 'backupease' );
 			$status_icon  = '&#9888;';
 		} else {
-			$header_color = '#22c55e';
+			$status_kind  = 'ok';
 			$status_label = esc_html__( 'Backup Completed', 'backupease' );
 			$status_icon  = '&#10003;';
 		}
 
-		$rows = '';
+		$rows = [];
 
 		if ( ! empty( $details['trigger_label'] ) ) {
-			$rows .= $this->email_row(
+			$rows[] = [
 				esc_html__( 'Trigger', 'backupease' ),
-				$details['trigger_label']
-			);
+				$details['trigger_label'],
+			];
 		}
 
 		if ( ! empty( $details['label'] ) ) {
-			$rows .= $this->email_row(
+			$rows[] = [
 				esc_html__( 'Label', 'backupease' ),
-				esc_html( $details['label'] )
-			);
+				esc_html( $details['label'] ),
+			];
 		}
 
 		if ( $started_at ) {
-			$rows .= $this->email_row(
+			$started_label = $started_at;
+			$started_ts    = strtotime( $started_at );
+			if ( $started_ts ) {
+				$started_label = date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $started_ts );
+			}
+
+			$rows[] = [
 				esc_html__( 'Started', 'backupease' ),
-				esc_html( $started_at )
-			);
+				esc_html( $started_label ),
+			];
 		}
 
 		if ( $started_at && $completed_at ) {
-			$rows .= $this->email_row(
+			$rows[] = [
 				esc_html__( 'Duration', 'backupease' ),
-				esc_html( $this->format_duration( $started_at, $completed_at ) )
-			);
+				esc_html( $this->format_duration( $started_at, $completed_at ) ),
+			];
 		}
 
 		if ( $method ) {
 			$method_label = ( 'wpcli' === $method ) ? 'WP-CLI' : 'PHP';
-			$rows        .= $this->email_row(
+			$rows[]       = [
 				esc_html__( 'Method', 'backupease' ),
-				esc_html( $method_label )
-			);
+				esc_html( $method_label ),
+			];
 		}
 
 		if ( $db_size > 0 ) {
-			$rows .= $this->email_row(
+			$rows[] = [
 				esc_html__( 'Database', 'backupease' ),
-				esc_html( \BackupEase\BackupHistory::format_size( $db_size ) )
-			);
+				esc_html( \BackupEase\BackupHistory::format_size( $db_size ) ),
+			];
 		}
 
 		if ( $zip_size > 0 ) {
-			$rows .= $this->email_row(
+			$rows[] = [
 				sprintf(
 					/* translators: %s: archive format, e.g. ZIP, TAR.GZ or TAR.ZST */
 					esc_html__( 'Files %s', 'backupease' ),
 					esc_html( \BackupEase\BackupHistory::archive_format_label( (string) ( $details['zip_file'] ?? '' ) ) )
 				),
-				esc_html( \BackupEase\BackupHistory::format_size( $zip_size ) )
-			);
+				esc_html( \BackupEase\BackupHistory::format_size( $zip_size ) ),
+			];
+		}
+
+		foreach ( (array) ( $details['checksums'] ?? [] ) as $part => $checksum ) {
+			$rows[] = [
+				'db' === $part
+					? esc_html__( 'Database checksum (SHA-256)', 'backupease' )
+					: esc_html__( 'Files checksum (SHA-256)', 'backupease' ),
+				'' !== $checksum
+					? '<code class="be-code" style="font-family:\'Courier New\',Courier,monospace;font-size:12px;font-weight:400;word-break:break-all;padding:2px 4px;border-radius:4px;background:' . $colors['code_bg'] . ';color:' . $colors['code_text'] . ';">' . esc_html( $checksum ) . '</code>'
+					: esc_html__( 'pending', 'backupease' ),
+			];
 		}
 
 		if ( ! empty( $storage_locs ) ) {
 			$labels = array_map( [ $this, 'get_storage_label' ], $storage_locs );
-			$rows  .= $this->email_row(
+			$rows[] = [
 				esc_html__( 'Stored at', 'backupease' ),
-				esc_html( implode( ', ', $labels ) )
-			);
+				esc_html( implode( ', ', $labels ) ),
+			];
 		}
 
-		$failure_block = '';
+		$html  = '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
+		$html .= $this->notice_email_box(
+			$status_kind,
+			$status_icon . ' ' . $status_label,
+			( ! $success && $error_message ) ? '<br />' . esc_html__( 'Error:', 'backupease' ) . ' ' . esc_html( self::shorten_error( $error_message ) ) : '',
+			$colors
+		);
+
 		if ( $has_failures ) {
 			$failed_labels  = array_map( [ $this, 'get_storage_label' ], $failed_dests );
 			$failed_reasons = $details['failed_reasons'] ?? [];
-			$failure_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#fff7ed;border-left:4px solid #f59e0b;border-radius:4px;font-size:14px;color:#92400e;">';
-			$failure_block .= '<strong>&#9888; ' . esc_html__( 'Upload failed:', 'backupease' ) . '</strong> ';
-			$failure_block .= esc_html( implode( ', ', $failed_labels ) );
+			$failure_text   = esc_html( implode( ', ', $failed_labels ) );
 			foreach ( $failed_dests as $slug ) {
 				if ( ! empty( $failed_reasons[ $slug ] ) ) {
-					$failure_block .= '<br />' . esc_html( $this->get_storage_label( (string) $slug ) . ': ' . $failed_reasons[ $slug ] );
+					$failure_text .= '<br />' . esc_html( $this->get_storage_label( (string) $slug ) . ': ' . $failed_reasons[ $slug ] );
 				}
 			}
-			$failure_block .= '</div>';
+			$html .= $this->notice_email_box( 'warn', '&#9888; ' . esc_html__( 'Upload failed:', 'backupease' ), $failure_text, $colors );
 		}
 
-		$error_block = '';
-		if ( ! $success && $error_message ) {
-			$error_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#fef2f2;border-left:4px solid #ef4444;border-radius:4px;font-size:14px;color:#991b1b;">';
-			$error_block .= '<strong>' . esc_html__( 'Error:', 'backupease' ) . '</strong> ';
-			$error_block .= esc_html( self::shorten_error( $error_message ) );
-			$error_block .= '</div>';
-		}
-
-		$retention_block = '';
-		if ( ! empty( $cleanup_result['deleted'] ) && $cleanup_result['deleted'] > 0 ) {
-			$retention_block  = '<div style="margin:0 0 20px;padding:12px 16px;background:#f0fdf4;border-left:4px solid #22c55e;border-radius:4px;font-size:14px;color:#166534;">';
-			$retention_block .= '<strong>' . esc_html__( 'Retention Policy:', 'backupease' ) . '</strong> ';
-			$retention_block .= sprintf(
-				/* translators: 1: number of deleted backups, 2: number of kept backups */
-				esc_html__( 'Deleted %1$d old backup(s), kept %2$d backup(s).', 'backupease' ),
-				(int) $cleanup_result['deleted'],
-				(int) $cleanup_result['kept']
-			);
-			$retention_block .= '</div>';
-		}
-
-		$details_table = '';
 		if ( $rows ) {
-			$details_table  = '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 20px;">';
-			$details_table .= $rows;
-			$details_table .= '</table>';
+			$last  = count( $rows ) - 1;
+			$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
+			foreach ( $rows as $index => $row ) {
+				$html .= $this->failure_email_row( $row[0], $row[1], $index !== $last, $colors, 'table_value' );
+			}
+			$html .= '</table>';
+			$html .= '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
 		}
 
-		$html  = '<!DOCTYPE html>';
-		$html .= '<html><head><meta charset="UTF-8" /></head>';
-		$html .= '<body style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,sans-serif;">';
-		$html .= '<table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:32px 16px;">';
-		$html .= '<table width="600" cellpadding="0" cellspacing="0" align="center" style="max-width:600px;width:100%;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.1);">';
+		if ( ! empty( $cleanup_result['deleted'] ) && $cleanup_result['deleted'] > 0 ) {
+			$html .= $this->notice_email_box(
+				'ok',
+				esc_html__( 'Retention Policy:', 'backupease' ),
+				sprintf(
+					/* translators: 1: number of deleted backups, 2: number of kept backups */
+					esc_html__( 'Deleted %1$d old backup(s), kept %2$d backup(s).', 'backupease' ),
+					(int) $cleanup_result['deleted'],
+					(int) $cleanup_result['kept']
+				),
+				$colors
+			);
+		}
 
-		$html .= '<tr><td style="background:#1e293b;padding:20px 28px;">';
-		$html .= '<span style="color:#fff;font-size:18px;font-weight:700;">BackupEase</span>';
-		$html .= '<span style="color:#94a3b8;font-size:14px;margin-left:8px;">&middot; ' . esc_html( $site_name ) . ( '' !== $domain ? ', ' . esc_html( $domain ) : '' ) . '</span>';
-		$html .= '</td></tr>';
-
-		$html .= '<tr><td style="background:' . esc_attr( $header_color ) . ';padding:16px 28px;">';
-		$html .= '<span style="color:#fff;font-size:16px;font-weight:600;">' . $status_icon . ' ' . $status_label . '</span>';
-		$html .= '</td></tr>';
-
-		$html .= '<tr><td style="padding:28px;">';
-		$html .= $error_block;
-		$html .= $failure_block;
-		$html .= $details_table;
-		$html .= $retention_block;
-
-		$html .= '<div style="text-align:center;margin-top:24px;">';
-		$html .= '<a href="' . $admin_url . '" style="display:inline-block;padding:12px 28px;background:#1e293b;color:#fff;text-decoration:none;border-radius:6px;font-size:14px;font-weight:600;">';
-		$html .= esc_html__( 'View Backups', 'backupease' ) . ' &rarr;';
-		$html .= '</a>';
-		$html .= '</div>';
-
-		$html .= '</td></tr>';
-
-		$html .= '<tr><td style="padding:16px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;">';
-		$html .= esc_html__( 'Sent by BackupEase', 'backupease' );
-		$html .= '</td></tr>';
-
-		$html .= '</table>';
+		$html .= '<table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" style="margin:4px auto 0;"><tr>';
+		$html .= '<td class="be-button-bg" style="background:' . $colors['button_bg'] . ';border-radius:10px;">';
+		$html .= '<a href="' . $admin_url . '" class="be-button-text" style="display:inline-block;padding:12px 28px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;color:' . $colors['button_text'] . ';text-decoration:none;">' . esc_html__( 'View Backups', 'backupease' ) . ' &rarr;</a>';
 		$html .= '</td></tr></table>';
-		$html .= '</body></html>';
+		$html .= '</td></tr>';
 
-		return $html;
+		return $this->wrap_notification_email(
+			$status_label,
+			$status_label,
+			$html,
+			$site_name . ( '' !== $domain ? ', ' . $domain : '' ),
+			$colors,
+			$theme
+		);
 	}
 
 	/**
@@ -2064,17 +2180,53 @@ final class Scheduler {
 	 * @return string
 	 */
 	private function build_failure_email_html( string $site_name, string $domain, string $error_message, string $when, string $trigger_label, string $theme = 'auto', bool $retry_planned = false ): string {
-		$admin_url = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) . '#settings:notifications' );
-
 		$colors = $this->get_failure_email_palette( 'dark' === $theme ? 'dark' : 'light' );
-
-		$use_media_override = 'auto' === $theme;
 
 		$preheader = sprintf(
 			/* translators: %s: Site domain */
 			esc_html__( 'A backup for %s failed. Open BackupEase for details.', 'backupease' ),
 			esc_html( $domain )
 		);
+
+		$html  = '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
+		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-error-bg" style="background:' . $colors['error_bg'] . ';border-radius:10px;">';
+		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( self::shorten_error( $error_message ) ) . '</td></tr>';
+		$html .= '</table>';
+		$html .= '<div style="line-height:22px;font-size:22px;">&nbsp;</div>';
+		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . ( $retry_planned ? esc_html__( 'No data was affected. BackupEase will try this backup once more in about 30 minutes.', 'backupease' ) : esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) ) . '</p>';
+		$html .= '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
+
+		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
+		$html .= $this->failure_email_row( esc_html__( 'Site', 'backupease' ), esc_html( $domain ), true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'When', 'backupease' ), $when, true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'Trigger', 'backupease' ), $trigger_label, true, $colors );
+		$html .= $this->failure_email_row( esc_html__( 'Result', 'backupease' ), esc_html__( 'Failed', 'backupease' ), false, $colors );
+		$html .= '</table>';
+		$html .= '</td></tr>';
+
+		return $this->wrap_notification_email( esc_html__( 'Backup Failed', 'backupease' ), $preheader, $html, $site_name, $colors, $theme );
+	}
+
+	/**
+	 * Wrap a notification email body in the shared light/dark shell.
+	 *
+	 * Holds the head, the styles (with the `prefers-color-scheme: dark` block
+	 * when $theme is 'auto'), the BackupEase header and the footer, so every
+	 * notification email looks the same.
+	 *
+	 * @param string                $title     Title text, already escaped.
+	 * @param string                $preheader Inbox preview text, already escaped.
+	 * @param string                $body      Body row markup (`<tr>...</tr>`), already escaped.
+	 * @param string                $site_name Text shown beside the name in the header (escaped here).
+	 * @param array<string, string> $colors    Palette from get_failure_email_palette().
+	 * @param string                $theme     'light', 'dark', or 'auto'.
+	 *
+	 * @return string
+	 */
+	private function wrap_notification_email( string $title, string $preheader, string $body, string $site_name, array $colors, string $theme ): string {
+		$admin_url = esc_url( admin_url( 'admin.php?page=' . BACKUPEASE_SLUG ) . '#settings:notifications' );
+
+		$use_media_override = 'auto' === $theme;
 
 		$color_scheme_meta = $use_media_override ? 'light dark' : $theme;
 
@@ -2086,7 +2238,7 @@ final class Scheduler {
 		$html .= '<meta http-equiv="X-UA-Compatible" content="IE=edge">';
 		$html .= '<meta name="color-scheme" content="' . esc_attr( $color_scheme_meta ) . '">';
 		$html .= '<meta name="supported-color-schemes" content="' . esc_attr( $color_scheme_meta ) . '">';
-		$html .= '<title>' . esc_html__( 'Backup Failed', 'backupease' ) . ' &#8212; BackupEase</title>';
+		$html .= '<title>' . $title . ' &#8212; BackupEase</title>';
 		$html .= '<!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->';
 		$html .= '<style>
 	:root { color-scheme: ' . esc_html( $color_scheme_meta ) . '; supported-color-schemes: ' . esc_html( $color_scheme_meta ) . '; }
@@ -2124,7 +2276,20 @@ final class Scheduler {
 		.be-result-value { color:' . $dark['result_value'] . ' !important; }
 		.be-footer-bg { background:' . $dark['footer_bg'] . ' !important; }
 		.be-footer-title { color:' . $dark['footer_title'] . ' !important; }
-		.be-footer-link { color:' . $dark['footer_link'] . ' !important; }
+		.be-footer-link { color:' . $dark['footer_link'] . ' !important; }';
+
+			foreach ( [ 'ok', 'warn', 'info' ] as $kind ) {
+				$html .= '
+		.be-' . $kind . '-bg { background:' . $dark[ $kind . '_bg' ] . ' !important; }
+		.be-' . $kind . '-border { border-color:' . $dark[ $kind . '_border' ] . ' !important; }
+		.be-' . $kind . '-text { color:' . $dark[ $kind . '_text' ] . ' !important; }
+		.be-' . $kind . '-label { color:' . $dark[ $kind . '_label' ] . ' !important; }';
+			}
+
+			$html .= '
+		.be-code { background:' . $dark['code_bg'] . ' !important; color:' . $dark['code_text'] . ' !important; }
+		.be-button-bg { background:' . $dark['button_bg'] . ' !important; }
+		.be-button-text { color:' . $dark['button_text'] . ' !important; }
 	}';
 		}
 
@@ -2147,21 +2312,7 @@ final class Scheduler {
 		$html .= '</tr></table>';
 		$html .= '</td></tr>';
 
-		$html .= '<tr><td class="px be-card" style="background:' . $colors['card_bg'] . ';padding:28px 30px 30px;">';
-		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-error-bg" style="background:' . $colors['error_bg'] . ';border-radius:10px;">';
-		$html .= '<tr><td class="be-error-border be-error-text" style="padding:14px 18px;border-left:3px solid ' . $colors['error_border'] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors['error_text'] . ';"><span class="be-error-label" style="font-weight:700;color:' . $colors['error_label'] . ';">' . esc_html__( 'Error:', 'backupease' ) . '</span> ' . esc_html( self::shorten_error( $error_message ) ) . '</td></tr>';
-		$html .= '</table>';
-		$html .= '<div style="line-height:22px;font-size:22px;">&nbsp;</div>';
-		$html .= '<p class="be-paragraph" style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:' . $colors['paragraph'] . ';">' . ( $retry_planned ? esc_html__( 'No data was affected. BackupEase will try this backup once more in about 30 minutes.', 'backupease' ) : esc_html__( 'No data was affected. Review the details below, then open BackupEase to retry the backup.', 'backupease' ) ) . '</p>';
-		$html .= '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
-
-		$html .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">';
-		$html .= $this->failure_email_row( esc_html__( 'Site', 'backupease' ), esc_html( $domain ), true, $colors );
-		$html .= $this->failure_email_row( esc_html__( 'When', 'backupease' ), $when, true, $colors );
-		$html .= $this->failure_email_row( esc_html__( 'Trigger', 'backupease' ), $trigger_label, true, $colors );
-		$html .= $this->failure_email_row( esc_html__( 'Result', 'backupease' ), esc_html__( 'Failed', 'backupease' ), false, $colors );
-		$html .= '</table>';
-		$html .= '</td></tr>';
+		$html .= $body;
 
 		$html .= '<tr><td class="px be-footer-bg be-hr" style="background:' . $colors['footer_bg'] . ';padding:20px 30px 24px;border-top:1px solid ' . $colors['hr'] . ';text-align:center;">';
 		$html .= '<div class="be-footer-title" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;color:' . $colors['footer_title'] . ';">' . esc_html__( 'Sent by BackupEase', 'backupease' ) . '</div>';
@@ -2213,6 +2364,22 @@ final class Scheduler {
 				'footer_bg'     => '#101915',
 				'footer_title'  => '#c4d0c8',
 				'footer_link'   => '#4ade80',
+				'ok_bg'         => '#13241a',
+				'ok_border'     => '#4ade80',
+				'ok_text'       => '#c6e9d2',
+				'ok_label'      => '#86efac',
+				'warn_bg'       => '#2a2112',
+				'warn_border'   => '#fbbf24',
+				'warn_text'     => '#f1dcb0',
+				'warn_label'    => '#fcd34d',
+				'info_bg'       => '#131d2c',
+				'info_border'   => '#60a5fa',
+				'info_text'     => '#c7d7ee',
+				'info_label'    => '#93c5fd',
+				'code_bg'       => '#1a2520',
+				'code_text'     => '#e8f0ea',
+				'button_bg'     => '#4ade80',
+				'button_text'   => '#0a0f0c',
 			];
 		}
 
@@ -2238,6 +2405,22 @@ final class Scheduler {
 			'footer_bg'     => '#f4f8f5',
 			'footer_title'  => '#3a4a41',
 			'footer_link'   => '#16a34a',
+			'ok_bg'         => '#ecfdf3',
+			'ok_border'     => '#16a34a',
+			'ok_text'       => '#14532d',
+			'ok_label'      => '#15803d',
+			'warn_bg'       => '#fffbeb',
+			'warn_border'   => '#d97706',
+			'warn_text'     => '#78350f',
+			'warn_label'    => '#b45309',
+			'info_bg'       => '#eff6ff',
+			'info_border'   => '#2563eb',
+			'info_text'     => '#1e3a8a',
+			'info_label'    => '#1d4ed8',
+			'code_bg'       => '#f4f8f5',
+			'code_text'     => '#14201a',
+			'button_bg'     => '#15803d',
+			'button_text'   => '#ffffff',
 		];
 	}
 
@@ -2248,10 +2431,11 @@ final class Scheduler {
 	 * @param string                $value      Row value (already escaped).
 	 * @param bool                  $has_border Whether this row shows the divider (all rows except the last).
 	 * @param array<string, string> $colors     Palette from get_failure_email_palette().
+	 * @param string                $last_color Palette key for the value of the last row, 'result_value' (red) or 'table_value'.
 	 *
 	 * @return string
 	 */
-	private function failure_email_row( string $label, string $value, bool $has_border, array $colors ): string {
+	private function failure_email_row( string $label, string $value, bool $has_border, array $colors, string $last_color = 'result_value' ): string {
 		if ( $has_border ) {
 			$label_class = 'be-muted be-table-divider';
 			$value_class = 'be-table-value be-table-divider';
@@ -2259,9 +2443,9 @@ final class Scheduler {
 			$value_color = $colors['table_value'];
 		} else {
 			$label_class = 'be-muted';
-			$value_class = 'be-result-value';
+			$value_class = 'be-' . str_replace( '_', '-', $last_color );
 			$border      = '1px solid transparent';
-			$value_color = $colors['result_value'];
+			$value_color = $colors[ $last_color ];
 		}
 
 		return '<tr>'
@@ -2271,18 +2455,20 @@ final class Scheduler {
 	}
 
 	/**
-	 * Build a single two-column row for the details table.
+	 * Build a coloured notice box for a notification email.
 	 *
-	 * @param string $label The row label.
-	 * @param string $value The row value (already escaped).
+	 * @param string                $kind   Palette prefix: 'ok', 'warn', 'info' or 'error'.
+	 * @param string                $label  Bold label, already escaped.
+	 * @param string                $text   Text after the label, already escaped.
+	 * @param array<string, string> $colors Palette from get_failure_email_palette().
 	 *
 	 * @return string
 	 */
-	private function email_row( string $label, string $value ): string {
-		return '<tr>'
-			. '<td style="padding:8px 12px 8px 0;width:130px;font-size:14px;color:#64748b;vertical-align:top;border-bottom:1px solid #f1f5f9;">' . $label . '</td>'
-			. '<td style="padding:8px 0;font-size:14px;color:#1e293b;vertical-align:top;border-bottom:1px solid #f1f5f9;">' . $value . '</td>'
-			. '</tr>';
+	private function notice_email_box( string $kind, string $label, string $text, array $colors ): string {
+		return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="be-' . $kind . '-bg" style="background:' . $colors[ $kind . '_bg' ] . ';border-radius:10px;">'
+			. '<tr><td class="be-' . $kind . '-border be-' . $kind . '-text" style="padding:14px 18px;border-left:3px solid ' . $colors[ $kind . '_border' ] . ';border-top-left-radius:10px;border-bottom-left-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:' . $colors[ $kind . '_text' ] . ';"><span class="be-' . $kind . '-label" style="font-weight:700;color:' . $colors[ $kind . '_label' ] . ';">' . $label . '</span>' . ( '' !== $text ? ' ' . $text : '' ) . '</td></tr>'
+			. '</table>'
+			. '<div style="line-height:20px;font-size:20px;">&nbsp;</div>';
 	}
 
 	/**
@@ -2359,9 +2545,11 @@ final class Scheduler {
 		}
 
 		$frequency_labels = [
-			'daily'   => esc_html__( 'Daily', 'backupease' ),
-			'weekly'  => esc_html__( 'Weekly', 'backupease' ),
-			'monthly' => esc_html__( 'Monthly', 'backupease' ),
+			'twicedaily'  => esc_html__( 'Every 12 hours', 'backupease' ),
+			'daily'       => esc_html__( 'Daily', 'backupease' ),
+			'weekly'      => esc_html__( 'Weekly', 'backupease' ),
+			'fortnightly' => esc_html__( 'Every two weeks', 'backupease' ),
+			'monthly'     => esc_html__( 'Monthly', 'backupease' ),
 		];
 
 		if ( ! isset( $frequency_labels[ $frequency ] ) ) {

@@ -362,6 +362,28 @@ final class RestoreEngine {
 			return $this->get_public_state( $state );
 		}
 
+		$fresh = $this->get_state();
+
+		if ( ! is_array( $fresh ) ) {
+			$this->release_step_lock();
+
+			return new WP_Error( 'no_restore', __( 'There is no restore running.', 'backupease' ) );
+		}
+
+		$state = $fresh;
+
+		if ( in_array( $state['status'], [ self::STATE_COMPLETE, self::STATE_ERROR, self::STATE_IDLE ], true ) ) {
+			$this->release_step_lock();
+
+			return $this->get_public_state( $state );
+		}
+
+		if ( ! empty( $state['cancelled'] ) && self::STATE_UNDOING !== $state['status'] ) {
+			$this->release_step_lock();
+
+			return $this->fail( $state, Msg::t( static fn() => __( 'Restore cancelled. Your site was put back the way it was.', 'backupease' ) ) );
+		}
+
 		try {
 			$result = $this->run_step( $state );
 		} catch ( \Throwable $e ) {
@@ -540,6 +562,7 @@ final class RestoreEngine {
 		$state['sql_offset']      = $result['offset'];
 		$state['sql_statements'] += $result['statements'];
 		$state['imported_tables'] = array_values( array_unique( array_merge( $state['imported_tables'], $result['tables'] ) ) );
+		$state['foreign_keys']    = array_replace( (array) ( $state['foreign_keys'] ?? [] ), $result['foreign_keys'] );
 
 		if ( ! empty( $result['warnings'] ) ) {
 			$state['warnings'] = array_slice( array_merge( $state['warnings'], $result['warnings'] ), 0, 20 );
@@ -887,6 +910,8 @@ final class RestoreEngine {
 		$state['restored_tables'] = $result['restored'];
 		$state['added_tables']    = $result['added'];
 		$state['swapped']         = true;
+		$this->save_state( $state );
+		SqlImporter::add_foreign_keys( (array) ( $state['foreign_keys'] ?? [] ), $state['source_prefix'], $result['restored'] );
 
 		Logger::info( sprintf( 'Restore: swapped in %d table(s). The previous tables are kept under the %s prefix.', count( $result['restored'] ), $state['old_prefix'] ) );
 

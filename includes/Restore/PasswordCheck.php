@@ -71,6 +71,34 @@ final class PasswordCheck {
 	}
 
 	/**
+	 * Whether a typed password matches a stored hash the way wp-login.php would accept it.
+	 *
+	 * wp_authenticate() trims the password, and the profile and reset screens store the
+	 * slashed text (a quote becomes \'), so the slashed form is tried first, then the raw
+	 * form that WP-CLI or code writes.
+	 *
+	 * @param string $password Password as typed.
+	 * @param string $hash     Hash from the users table.
+	 *
+	 * @return bool
+	 */
+	public static function matches_wordpress( string $password, string $hash ): bool {
+		$trimmed = trim( $password );
+
+		if ( '' === $trimmed ) {
+			return false;
+		}
+
+		$slashed = addslashes( $trimmed );
+
+		if ( $slashed !== $trimmed && self::matches( $slashed, $hash ) ) {
+			return true;
+		}
+
+		return self::matches( $trimmed, $hash );
+	}
+
+	/**
 	 * Spend the time a real check would, for a user that does not exist.
 	 *
 	 * @param string $password Password as typed.

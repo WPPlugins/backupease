@@ -14,6 +14,14 @@ class BackupHistory {
 	const POST_TYPE = 'backupease_backup';
 
 	/**
+	 * True when the last delete_backup_from_provider() call found every file already gone,
+	 * so it freed no space at the destination.
+	 *
+	 * @var bool
+	 */
+	private static $last_remote_delete_freed_nothing = false;
+
+	/**
 	 * Retention group of the restore points made before updates. Matches the key
 	 * get_retention_group() builds for a run with that trigger.
 	 */
@@ -151,11 +159,54 @@ class BackupHistory {
 			update_post_meta( $post_id, '_backupease_failed_destinations', $data['failed_destinations'] );
 		}
 
-		if ( isset( $data['status'] ) && 'complete' === $data['status'] ) {
+		if ( isset( $data['status'] ) && 'complete' === $data['status'] && empty( $data['defer_index'] ) ) {
 			Restore\RestorePointIndex::backup_saved( $post_id );
 		}
 
 		return $post_id;
+	}
+
+	/**
+	 * Backup records that point at a file, as their database dump or their archive.
+	 *
+	 * @param string $file       Path of the file, as stored or as the backup state holds it.
+	 * @param int    $exclude_id Optional. Record to leave out.
+	 *
+	 * @return int[] Record IDs, newest first.
+	 */
+	public static function find_by_file( string $file, int $exclude_id = 0 ): array {
+		if ( '' === $file ) {
+			return [];
+		}
+
+		$file = wp_normalize_path( $file );
+
+		$ids = get_posts(
+			[
+				'post_type'              => self::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => -1,
+				'orderby'                => 'date',
+				'order'                  => 'DESC',
+				'fields'                 => 'ids',
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Backup records only, a few dozen rows at most.
+				'meta_query'             => [
+					'relation' => 'OR',
+					[
+						'key'   => '_backupease_db_file',
+						'value' => $file,
+					],
+					[
+						'key'   => '_backupease_zip_file',
+						'value' => $file,
+					],
+				],
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+			]
+		);
+
+		return array_values( array_diff( array_map( 'intval', $ids ), [ $exclude_id ] ) );
 	}
 
 	/**
@@ -325,8 +376,8 @@ class BackupHistory {
 
 		if ( $orphaned['count'] > 0 ) {
 			$message .= ' ' . sprintf(
-				/* translators: 1: number of orphaned files removed, 2: total size freed (e.g. "45.3 MB") */
-				__( 'Also removed %1$d orphaned file(s) (%2$s).', 'backupease' ),
+				/* translators: 1: number of unreferenced files removed, 2: total size freed (e.g. "45.3 MB") */
+				__( 'Also removed %1$d unreferenced file(s) from the local backup folder (%2$s). They had no backup record.', 'backupease' ),
 				$orphaned['count'],
 				self::format_size( $orphaned['size'] )
 			);
@@ -595,6 +646,10 @@ class BackupHistory {
 				continue;
 			}
 
+			if ( ! preg_match( '/^(database|files)-.+\.(sql|zip|tar|gz|tgz|zst)$/i', $item ) ) {
+				continue;
+			}
+
 			if ( isset( $referenced_files[ $file_path ] ) || isset( $referenced_files[ $item ] ) ) {
 				continue;
 			}
@@ -612,6 +667,11 @@ class BackupHistory {
 			if ( ! file_exists( $file_path ) ) {
 				$count++;
 				$total_size += ( false !== $file_size ) ? $file_size : 0;
+				Logger::info( sprintf(
+					'Removed unreferenced file from the local backup folder (staging): %s (%s). No backup record uses it. Google Drive is not touched.',
+					$item,
+					self::format_size( ( false !== $file_size ) ? $file_size : 0 )
+				) );
 			}
 		}
 
@@ -646,6 +706,7 @@ class BackupHistory {
 	 *                         plus whatever `backupease_retention_providers` adds.
 	 * @param array  $context  Optional. See cleanup_old_backups(). Only the local
 	 *                         provider uses it; remote retention stays global.
+	 *                         `keep_newest` true never deletes the newest backup of a group.
 	 *
 	 * @return array Stats about cleanup operation
 	 */
@@ -761,13 +822,19 @@ class BackupHistory {
 				continue;
 			}
 
+			$expired = self::select_expired_backups( $group_backups, $group_config );
+
+			if ( ! empty( $context['keep_newest'] ) ) {
+				unset( $expired[ $group_backups[0]->ID ] );
+			}
+
 			$checked_backups    = array_merge( $checked_backups, $group_backups );
-			$backups_to_delete += self::select_expired_backups( $group_backups, $group_config );
+			$backups_to_delete += $expired;
 		}
 
 		$deleted_ids = [];
 		foreach ( $backups_to_delete as $backup_id => $backup ) {
-			if ( true === self::delete_backup_from_provider( $backup_id, $provider ) ) {
+			if ( true === self::delete_backup_from_provider( $backup_id, $provider, 'retention' ) ) {
 				$deleted_ids[] = $backup_id;
 			}
 		}
@@ -933,7 +1000,16 @@ class BackupHistory {
 
 		$oldest = end( $surplus );
 
-		return true === self::delete_backup_from_provider( (int) $oldest->ID, $provider );
+		$deleted = self::delete_backup_from_provider( (int) $oldest->ID, $provider, 'making room for upload' );
+		if ( true !== $deleted ) {
+			return false;
+		}
+
+		if ( self::$last_remote_delete_freed_nothing ) {
+			return self::delete_oldest_for_room( $provider );
+		}
+
+		return true;
 	}
 
 	/**
@@ -1064,13 +1140,18 @@ class BackupHistory {
 	 *
 	 * @param int    $post_id  Post ID
 	 * @param string $provider Storage provider
+	 * @param string $reason   Optional. Why the backup is removed ('retention', 'making room for upload'),
+	 *                         only used in the Google Drive log line.
 	 *
 	 * @return bool|\WP_Error True on success, false on failure, WP_Error when a restore is running
 	 */
-	public static function delete_backup_from_provider( int $post_id, string $provider ) {
+	public static function delete_backup_from_provider( int $post_id, string $provider, string $reason = '' ) {
 		if ( Restore\RestoreEngine::is_restore_running() ) {
 			return new \WP_Error( 'restore_running', __( 'A restore is running. Try again when it has finished.', 'backupease' ) );
 		}
+
+		self::$last_remote_delete_freed_nothing = false;
+		$removed_remote_files                   = 0;
 
 		$post = get_post( $post_id );
 
@@ -1093,12 +1174,19 @@ class BackupHistory {
 			$db_file      = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_db_file', true ) );
 			$zip_file     = Paths::resolve_backup_file_path( get_post_meta( $post_id, '_backupease_zip_file', true ) );
 
-			if ( $db_file && file_exists( $db_file ) ) {
+			$db_shared  = self::is_file_kept_locally( (string) get_post_meta( $post_id, '_backupease_db_file', true ), $post_id );
+			$zip_shared = self::is_file_kept_locally( (string) get_post_meta( $post_id, '_backupease_zip_file', true ), $post_id );
+
+			if ( $db_file && file_exists( $db_file ) && ! $db_shared ) {
 				$file_handler->delete_file( $db_file );
 			}
 
-			if ( $zip_file && file_exists( $zip_file ) ) {
+			if ( $zip_file && file_exists( $zip_file ) && ! $zip_shared ) {
 				$file_handler->delete_file( $zip_file );
+			}
+
+			if ( $db_shared || $zip_shared ) {
+				Logger::info( sprintf( 'Backup #%d: local files kept, another backup record still uses them.', $post_id ) );
 			}
 		} elseif ( 'googledrive' === $provider ) {
 			$db_file_id  = get_post_meta( $post_id, '_backupease_googledrive_db_file_id', true );
@@ -1126,6 +1214,8 @@ class BackupHistory {
 					} else {
 						if ( ! empty( $db_file_id ) ) {
 							$result = $drive->delete_file( $db_file_id );
+							$removed_remote_files += is_wp_error( $result ) ? 0 : 1;
+							self::$last_remote_delete_freed_nothing = 0 === $removed_remote_files;
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
 									Logger::info( sprintf(
@@ -1143,6 +1233,8 @@ class BackupHistory {
 
 						if ( ! empty( $zip_file_id ) ) {
 							$result = $drive->delete_file( $zip_file_id );
+							$removed_remote_files += is_wp_error( $result ) ? 0 : 1;
+							self::$last_remote_delete_freed_nothing = 0 === $removed_remote_files;
 							if ( is_wp_error( $result ) ) {
 								if ( 'not_found' === $result->get_error_code() ) {
 									Logger::info( sprintf(
@@ -1156,6 +1248,23 @@ class BackupHistory {
 									$failure_error = $result;
 								}
 							}
+						}
+
+						if ( ! $delete_failed && $removed_remote_files > 0 ) {
+							$parts = [];
+							if ( ! empty( $db_file_id ) ) {
+								$parts[] = 'database';
+							}
+							if ( ! empty( $zip_file_id ) ) {
+								$parts[] = 'files';
+							}
+							Logger::info( sprintf(
+								'GoogleDrive: removed backup #%d from %s (%s)%s',
+								$post_id,
+								$post->post_date,
+								implode( ' + ', $parts ),
+								'' !== $reason ? ', reason: ' . $reason : ''
+							) );
 						}
 					}
 				} catch ( \Exception $e ) {
@@ -1231,6 +1340,30 @@ class BackupHistory {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether another backup record keeps this file on the server.
+	 *
+	 * @param string $file    Stored path of the file.
+	 * @param int    $post_id Record the file is being deleted for.
+	 *
+	 * @return bool
+	 */
+	private static function is_file_kept_locally( string $file, int $post_id ): bool {
+		foreach ( self::find_by_file( $file, $post_id ) as $other_id ) {
+			if ( 'failed' === get_post_meta( $other_id, '_backupease_status', true ) ) {
+				continue;
+			}
+
+			$locations = get_post_meta( $other_id, '_backupease_storage_locations', true );
+
+			if ( empty( $locations ) || in_array( 'local', (array) $locations, true ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

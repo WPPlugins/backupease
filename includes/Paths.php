@@ -211,17 +211,37 @@ final class Paths {
 	}
 
 	/**
-	 * URL-safe slug of the site's host, for embedding in backup filenames.
+	 * URL-safe slug of the site's host and path, for embedding in backup filenames.
 	 *
-	 * Example: https://tests.odedta.com/ becomes "tests-odedta-com". Lets a
-	 * downloaded backup file be traced back to the site it came from. Falls
+	 * Example: https://tests.odedta.com/ becomes "tests-odedta-com" and
+	 * https://example.com/shop becomes "example-com-shop", so sites sharing a
+	 * domain keep separate names. Only a-z, 0-9 and dashes are kept. Falls
 	 * back to "site" if the host cannot be resolved.
 	 *
-	 * @return string Lowercase, hyphenated, filesystem-safe host slug.
+	 * @return string Lowercase, hyphenated, filesystem-safe slug.
 	 */
 	public static function get_domain_slug(): string {
-		$host = wp_parse_url( home_url(), PHP_URL_HOST );
-		$slug = $host ? sanitize_title( $host ) : '';
+		$parts = wp_parse_url( home_url() );
+		$host  = isset( $parts['host'] ) ? (string) $parts['host'] : '';
+		if ( '' === $host ) {
+			return 'site';
+		}
+
+		if ( function_exists( 'idn_to_ascii' ) ) {
+			$ascii = idn_to_ascii( $host );
+			if ( false !== $ascii ) {
+				$host = $ascii;
+			}
+		}
+
+		if ( preg_match( '/[^\x20-\x7e]/', $host ) ) {
+			$host = 'x' . substr( md5( $host ), 0, 12 );
+		}
+
+		$path = isset( $parts['path'] ) ? trim( (string) $parts['path'], '/' ) : '';
+		$slug = strtolower( remove_accents( $host . '/' . $path ) );
+		$slug = trim( (string) preg_replace( '/[^a-z0-9]+/', '-', $slug ), '-' );
+		$slug = trim( substr( $slug, 0, 60 ), '-' );
 
 		return '' !== $slug ? $slug : 'site';
 	}

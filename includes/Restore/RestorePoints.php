@@ -24,6 +24,12 @@ defined( 'ABSPATH' ) || exit;
 final class RestorePoints {
 
 	/**
+	 * Filter applied to every record get() returns. Add-ons check this constant to
+	 * know the free plugin passes records through it.
+	 */
+	const POINT_FILTER = 'backupease_restore_point';
+
+	/**
 	 * Backups offered on the restore screen.
 	 *
 	 * @param int $limit Maximum number of backups to return.
@@ -54,6 +60,7 @@ final class RestorePoints {
 				$points[] = [
 					'id'         => (int) $backup['id'],
 					'label'      => $backup['label'],
+					'imported'   => ForeignBackup::TRIGGER === ( $backup['trigger'] ?? '' ),
 					'date'       => self::format_date( (string) $backup['completed_at'], $date_format ),
 					'has_db'     => $has_db,
 					'has_zip'    => $has_zip,
@@ -121,7 +128,7 @@ final class RestorePoints {
 		$zip_file = Paths::resolve_backup_file_path( (string) get_post_meta( $backup_id, '_backupease_zip_file', true ) );
 		$storage  = get_post_meta( $backup_id, '_backupease_storage_locations', true );
 
-		return [
+		$record = [
 			'id'                      => $backup_id,
 			'label'                   => (string) get_post_meta( $backup_id, '_backupease_label', true ),
 			'completed_at'            => (string) get_post_meta( $backup_id, '_backupease_completed_at', true ),
@@ -136,6 +143,20 @@ final class RestorePoints {
 			'googledrive_db_file_id'  => (string) get_post_meta( $backup_id, '_backupease_googledrive_db_file_id', true ),
 			'googledrive_zip_file_id' => (string) get_post_meta( $backup_id, '_backupease_googledrive_zip_file_id', true ),
 		];
+
+		/**
+		 * Filters the record of one backup before restore, download or WP-CLI use it.
+		 *
+		 * BackupEase Pro uses it to point a changed-files backup at the archive it
+		 * rebuilds from the full backup it is built on.
+		 *
+		 * @param array $record    Backup record.
+		 * @param int   $backup_id Backup post ID.
+		 */
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- The constant is 'backupease_restore_point'.
+		$filtered = apply_filters( self::POINT_FILTER, $record, $backup_id );
+
+		return is_array( $filtered ) ? $filtered : $record;
 	}
 
 	/**
@@ -355,7 +376,7 @@ final class RestorePoints {
 	 *
 	 * @return \BackupEase\StorageProviders\GoogleDrive|WP_Error
 	 */
-	private static function make_drive() {
+	public static function make_drive() {
 		$settings = Plugin::get_settings();
 		$drive    = new \BackupEase\StorageProviders\GoogleDrive();
 

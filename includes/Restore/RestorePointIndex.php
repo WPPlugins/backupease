@@ -89,11 +89,14 @@ final class RestorePointIndex {
 	/**
 	 * Hash a backup that has just finished and bring the index up to date.
 	 *
-	 * @param int $backup_id Backup post ID.
+	 * @param int  $backup_id    Backup post ID.
+	 * @param bool $inline_large Optional. Whether a large cloud-only backup is hashed now.
+	 *                           False hashes small backups only, for a caller that has
+	 *                           more important work to do first and calls again after it.
 	 *
 	 * @return void
 	 */
-	public static function backup_saved( int $backup_id ): void {
+	public static function backup_saved( int $backup_id, bool $inline_large = true ): void {
 		$files = self::get_local_files( $backup_id );
 		$size  = 0;
 
@@ -101,7 +104,10 @@ final class RestorePointIndex {
 			$size += (int) filesize( $file );
 		}
 
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || $size <= self::INLINE_LIMIT ) {
+		$locations  = get_post_meta( $backup_id, '_backupease_storage_locations', true );
+		$cloud_only = is_array( $locations ) && ! in_array( 'local', $locations, true );
+
+		if ( ( $cloud_only && $inline_large ) || $size <= self::INLINE_LIMIT ) {
 			self::hash_backup( $backup_id );
 		}
 
@@ -263,6 +269,18 @@ final class RestorePointIndex {
 			$has_zip  = '' !== $zip_file && is_file( $zip_file );
 
 			if ( ! $has_db && ! $has_zip ) {
+				continue;
+			}
+
+			/**
+			 * Filters whether a backup is listed on the emergency restore page.
+			 *
+			 * BackupEase Pro leaves out changed-files backups, which that page cannot rebuild.
+			 *
+			 * @param bool $include   Whether the backup is listed.
+			 * @param int  $backup_id Backup post ID.
+			 */
+			if ( ! apply_filters( 'backupease_restore_point_in_index', true, $backup_id ) ) {
 				continue;
 			}
 

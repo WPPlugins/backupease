@@ -221,7 +221,6 @@ final class Plugin {
 			'sftp'         => __( 'SFTP', 'backupease' ),
 			'onedrive'     => __( 'OneDrive', 'backupease' ),
 			'dropbox'      => __( 'Dropbox', 'backupease' ),
-			's3compatible' => __( 'S3 Compatible', 'backupease' ),
 		];
 
 		$upsell_url = apply_filters( 'backupease_pro_upsell_url', 'https://precisionwp.net/product/backupease/' );
@@ -1452,6 +1451,8 @@ final class Plugin {
 						'editSchedule'                => __( 'Edit Schedule', 'backupease' ),
 						'updateSchedule'              => __( 'Update Schedule', 'backupease' ),
 						'confirmDeleteSchedule'       => __( 'Are you sure you want to delete this schedule?', 'backupease' ),
+						'confirmYes'                  => __( 'Yes, continue', 'backupease' ),
+						'confirmNo'                   => __( 'Cancel', 'backupease' ),
 						'scheduleNameRequired'        => __( 'Please enter a schedule name', 'backupease' ),
 						'scheduleTimeRequired'        => __( 'Please select a time for the backup', 'backupease' ),
 						'scheduleOptionRequired'      => __( 'Please select at least one backup option (Database or Files)', 'backupease' ),
@@ -3716,11 +3717,13 @@ final class Plugin {
 	public function ajax_create_emergency_link(): void {
 		$this->verify_restore_request( 'create_emergency_link' );
 
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- A password is compared as typed, never stored or shown; sanitizing would change it. Nonce checked in verify_restore_request().
-		$password = isset( $_POST['password'] ) && is_string( $_POST['password'] ) ? wp_unslash( $_POST['password'] ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.NonceVerification.Missing -- A password is compared as typed, never stored or shown; sanitizing would change it. Nonce checked in verify_restore_request().
+		$password = isset( $_POST['password'] ) && is_string( $_POST['password'] ) ? trim( $_POST['password'] ) : '';
 		$user     = wp_get_current_user();
 
-		if ( '' === $password || ! wp_check_password( $password, $user->user_pass, $user->ID ) ) {
+		$matches = '' !== $password && ( wp_check_password( $password, $user->user_pass, $user->ID ) || ( wp_unslash( $password ) !== $password && wp_check_password( wp_unslash( $password ), $user->user_pass, $user->ID ) ) );
+
+		if ( ! $matches ) {
 			wp_send_json_error( [ 'code' => 'password', 'message' => esc_html__( 'That is not the password for the account you are logged in with. Enter the password you use to log in to this site.', 'backupease' ) ] );
 		}
 
@@ -5913,6 +5916,7 @@ final class Plugin {
 				'progress_start' => 0.0,
 				'progress_end'   => $db_end_pct,
 				'backup_id'      => $backup_id,
+				'room_bytes'     => $zip_exists ? $total_size : 0,
 			] );
 			if ( is_wp_error( $result ) ) {
 				// translators: %s is the upload error message.

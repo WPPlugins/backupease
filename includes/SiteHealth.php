@@ -134,7 +134,7 @@ final class SiteHealth {
 	 *
 	 * @return array{time:int,locations:string[],size:int}|null Null when there is none.
 	 */
-	private function get_last_complete_backup(): ?array {
+	public static function get_last_complete_backup(): ?array {
 		$ids = get_posts(
 			[
 				'post_type'              => BackupHistory::POST_TYPE,
@@ -175,7 +175,7 @@ final class SiteHealth {
 	 *
 	 * @return int
 	 */
-	private function count_enabled_schedules(): int {
+	public static function count_enabled_schedules(): int {
 		$count = 0;
 
 		foreach ( Features\Scheduler::get_instance()->get_all_schedules() as $schedule ) {
@@ -190,7 +190,7 @@ final class SiteHealth {
 	/**
 	 * How many days old the last backup may be before the test turns red.
 	 *
-	 * Follows the slowest switched-on schedule (monthly 31 days, anything else 7), plus one day of grace.
+	 * Follows the slowest switched-on schedule (monthly 31 days, fortnightly 14, anything else 7), plus one day of grace.
 	 *
 	 * @return int
 	 */
@@ -200,6 +200,8 @@ final class SiteHealth {
 		foreach ( Features\Scheduler::get_instance()->get_all_schedules() as $schedule ) {
 			if ( is_array( $schedule ) && ! empty( $schedule['enabled'] ) && isset( $schedule['frequency'] ) && 'monthly' === $schedule['frequency'] ) {
 				$days = max( $days, 31 );
+			} elseif ( is_array( $schedule ) && ! empty( $schedule['enabled'] ) && 'fortnightly' === ( $schedule['frequency'] ?? '' ) ) {
+				$days = max( $days, 14 );
 			}
 		}
 
@@ -322,6 +324,22 @@ final class SiteHealth {
 
 		$when   = wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $last['time'] );
 		$places = $this->describe_locations( $last['locations'] );
+
+		if ( $this->last_backup_failed() ) {
+			$result['status']         = 'recommended';
+			$result['label']          = __( 'The last backup failed', 'backupease' );
+			$result['actions']        = $this->open_link( 'backup-log' );
+			$result['badge']['color'] = 'orange';
+			$result['description']    = '<p>' . esc_html(
+				sprintf(
+					/* translators: %s: date and time of the last complete backup. */
+					__( 'The newest backup did not finish. The last complete backup was on %s. Check the Backup Log to see what went wrong.', 'backupease' ),
+					$when
+				)
+			) . '</p>';
+
+			return $result;
+		}
 
 		if ( 0 === $schedules ) {
 			$result['status']         = 'recommended';

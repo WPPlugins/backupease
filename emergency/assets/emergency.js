@@ -14,16 +14,63 @@
 	const MAX_FAILURES = 20;
 
 	/**
-	 * Ask before forms that change the site.
+	 * Ask before forms that change the site, with a question shown inside the form
+	 * instead of the browser's confirm box. "Yes" posts the form.
 	 *
 	 * @return {void}
 	 */
 	function bindConfirms() {
 		document.querySelectorAll( 'form[data-confirm]' ).forEach( function ( form ) {
 			form.addEventListener( 'submit', function ( event ) {
-				if ( ! window.confirm( form.getAttribute( 'data-confirm' ) ) ) {
-					event.preventDefault();
+				event.preventDefault();
+
+				if ( form.querySelector( '.be-confirm' ) ) {
+					return;
 				}
+
+				const opener = document.activeElement;
+				const box = document.createElement( 'div' );
+				const text = document.createElement( 'p' );
+				const yes = document.createElement( 'button' );
+				const no = document.createElement( 'button' );
+
+				box.className = 'be-confirm pwp-alert pwp-alert-warn';
+				box.setAttribute( 'role', 'alertdialog' );
+				box.id = form.id + '-confirm';
+				text.id = box.id + '-text';
+				box.setAttribute( 'aria-labelledby', text.id );
+				text.textContent = form.getAttribute( 'data-confirm' );
+				yes.type = 'button';
+				yes.className = 'pwp-btn pwp-btn-primary';
+				yes.textContent = form.getAttribute( 'data-confirm-yes' ) || 'Yes, continue';
+				no.type = 'button';
+				no.className = 'pwp-btn pwp-btn-ghost';
+				no.textContent = form.getAttribute( 'data-confirm-no' ) || 'Cancel';
+
+				function close() {
+					box.remove();
+					if ( opener && 'function' === typeof opener.focus ) {
+						opener.focus();
+					}
+				}
+
+				yes.addEventListener( 'click', function () {
+					box.remove();
+					form.submit();
+				} );
+				no.addEventListener( 'click', close );
+				box.addEventListener( 'keydown', function ( keyEvent ) {
+					if ( 'Escape' === keyEvent.key ) {
+						keyEvent.preventDefault();
+						close();
+					}
+				} );
+
+				box.appendChild( text );
+				box.appendChild( no );
+				box.appendChild( yes );
+				form.appendChild( box );
+				no.focus();
 			} );
 		} );
 	}
